@@ -105,7 +105,7 @@ Tron.render = (function () {
     // 右ベクトル = 進行方向を時計回り90度回転（スクリーン座標系）
     var rx = -dy, ry = dx;
 
-    function proj(wx, wy, z) {
+    function proj(wx: number, wy: number, z?: number) {
       var X = wx - self.x, Y = wy - self.y;
       return {
         x: (X * rx + Y * ry) * s + w / 2,
@@ -151,7 +151,7 @@ Tron.render = (function () {
   }
   function lighten(hex: string, f: number): string {
     var c = hexToRgb(hex);
-    function mix(v) { return Math.min(255, Math.round(v + (255 - v) * f)); }
+    function mix(v: number) { return Math.min(255, Math.round(v + (255 - v) * f)); }
     return 'rgb(' + mix(c.r) + ',' + mix(c.g) + ',' + mix(c.b) + ')';
   }
 
@@ -338,16 +338,16 @@ Tron.render = (function () {
   }
 
   function collectItems(state: Tron.GameState, P: Tron.TPSProjector): Tron.DrawItem[] {
-    var items = [];
+    var items: Tron.DrawItem[] = [];
     if (state.ended) return items;
     var v = P.view, MG = 30;
-    function vis(minx, miny, maxx, maxy) {
+    function vis(minx: number, miny: number, maxx: number, maxy: number) {
       return !(maxx < v.x1 - MG || minx > v.x2 + MG || maxy < v.y1 - MG || miny > v.y2 + MG);
     }
 
     // --- 外壁（高さWALL_H）: 4辺 × 10チャンク（7cell間隔） ---
     var CH = ARENA_PX / 10;
-    function wallChunk(x1, y1, x2, y2) {
+    function wallChunk(x1: number, y1: number, x2: number, y2: number) {
       if (!vis(x1, y1, x2, y2)) return;
       var midx = (x1 + x2) / 2, midy = (y1 + y2) / 2;
       items.push({
@@ -364,7 +364,7 @@ Tron.render = (function () {
       wallChunk(ARENA_PX - 6, a, ARENA_PX, b);
     }
     // --- 内部グリッド線（7cell間隔：9×9＋外周） ---
-    function gridLine(x1, y1, x2, y2) {
+    function gridLine(x1: number, y1: number, x2: number, y2: number) {
       if (!vis(x1, y1, x2, y2)) return;
       items.push({
         kind: 'grid', depth: tpsDepth(P, (x1+x2)/2, (y1+y2)/2),
@@ -408,7 +408,7 @@ Tron.render = (function () {
         }
       }
 
-      function addSeg(s, e) {
+      function addSeg(s: Tron.Point, e: Tron.Point) {
         s = { x: cellOf(s.x) * 3, y: cellOf(s.y) * 3 };
         e = { x: cellOf(e.x) * 3, y: cellOf(e.y) * 3 };
         // 同一セル同士のセグメントはスキップ（重複軌跡防止）
@@ -430,7 +430,7 @@ Tron.render = (function () {
           z0: 0, z1: C.WALL_H, color: p.color, alpha: alpha
         });
       }
-      function addPrism(x1, y1, x2, y2, color, al) {
+      function addPrism(x1: number, y1: number, x2: number, y2: number, color: string, al: number) {
         // x1, y1, x2, y2: セル座標 → ピクセル座標に変換
         x1 *= 3; y1 *= 3; x2 *= 3; y2 *= 3;
         if (!vis(x1, y1, x2, y2)) return;

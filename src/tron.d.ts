@@ -259,7 +259,7 @@ declare namespace Tron {
 
   // render.js: 描画アイテム（collectItems の戻り値）
   interface DrawItem {
-    kind: 'prism' | 'bike' | 'boom' | 'grid';
+    kind: string;
     depth: number;
     quad?: { x: number; y: number }[];
     z0?: number;
