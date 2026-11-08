@@ -16,6 +16,7 @@ declare namespace Tron {
     ARENA_PX: number;
     BIKE_LEN: number;
     BIKE_WID: number;
+    BIKE_HEIGHT: number;
     SPAWNS: { x: number; y: number; dir: number }[];
     NEON: string[];
     DIRS: { x: number; y: number }[];
@@ -166,5 +167,41 @@ declare namespace Tron {
     winner: Player | null;
     resultShown: boolean;
     crashLog?: any[];             // game.js logCrash が追加
+  }
+
+  // render.js: ビューポート
+  interface Viewport {
+    id: number;
+    el: HTMLDivElement;
+    canvas: HTMLCanvasElement;
+    ctx: CanvasRenderingContext2D;
+    cssW: number;
+    cssH: number;
+    dpr: number;
+  }
+
+  // render.js: TPSプロジェクタ
+  interface TPSProjector {
+    s: number;
+    proj(wx: number, wy: number, z: number): { x: number; y: number };
+    view: { x1: number; x2: number; y1: number; y2: number };
+    w: number;
+    h: number;
+    self: Player;
+    dir: { x: number; y: number };
+  }
+
+  // render.js: 描画アイテム（collectItems の戻り値）
+  interface DrawItem {
+    kind: 'prism' | 'bike' | 'boom' | 'grid';
+    depth: number;
+    quad?: { x: number; y: number }[];
+    z0?: number;
+    z1?: number;
+    color?: string;
+    alpha?: number;
+    p?: Player;
+    p1?: { x: number; y: number };
+    p2?: { x: number; y: number };
   }
 }
