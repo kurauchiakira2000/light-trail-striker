@@ -24,6 +24,7 @@ build/
 *.min.js
 *.min.css
 *.log
+*.md
 
 # Environment files
 .env
