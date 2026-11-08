@@ -19,6 +19,7 @@ declare namespace Tron {
     BIKE_HEIGHT: number;
     SPAWNS: { x: number; y: number; dir: number }[];
     NEON: string[];
+    NEON_NAMES: string[];
     DIRS: { x: number; y: number }[];
     SPIN_MIN: number;
     SPIN_MAX: number;
@@ -83,6 +84,7 @@ declare namespace Tron {
   // input.js: 操作入力（game.ts で使用するもの）
   interface Input {
     sample(playerId: string, control: string): { dir: number; turn: number };
+    isTouch: boolean;
   }
 
   // ui.js rowData: スロット毎のプレイヤー設定
