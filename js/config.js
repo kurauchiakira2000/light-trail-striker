@@ -125,7 +125,7 @@ Tron.config = (function () {
     //   OFF のときは文字列連結も行われないよう、呼び出し側で Tron.config.DEBUG を確認することを推奨する。
     function dlog(category) {
         if (!DEBUG.enabled || !DEBUG[category])
-            return;
+            return; // TODO(type): category は DEBUG のキー名。DEBUG を添字付き型にして整理する
         var args = Array.prototype.slice.call(arguments, 1);
         console.log.apply(console, args);
     }

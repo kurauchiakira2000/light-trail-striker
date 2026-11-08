@@ -26,10 +26,10 @@ Tron.input = (function () {
   var schemeActive: { [scheme: string]: string | null } = Object.create(null);  // scheme -> 直後に押下された方向 code
   var pendingTurn: { [scheme: string]: number } = Object.create(null);  // scheme -> 押下時に決まった turn（ワンショット）
   var pauseRequested: boolean = false;             // [ESC] キー押下フラグ（ワンショット）
-  var pending: { [playerId: string]: { dir: number; turn: number } } = {};                        // playerId -> {dir, turn} （ワンショット入力）
+  var pending: { [playerId: number]: { dir: number; turn: number } } = {};                        // playerId -> {dir, turn} （ワンショット入力）
   var mouseTurn: number = 0;                       // マウス折り返し（消費されると0に戻る）
   var gamepadTurn: number = 0;                     // ゲームパッド折り返し（-1=左折 / +1=右折）
-  var swipeStart: { id: string; x: number; y: number } | null = null;                   // スワイプ開始座標
+  var swipeStart: { id: number; x: number; y: number } | null = null;                   // スワイプ開始座標
 
   function reset(): void {
     pending = {};
@@ -98,13 +98,13 @@ Tron.input = (function () {
   }
 
   /* ---------------- スマホ（スワイプ / 十字キー） ------------ */
-  function setPending(playerId, val) {
+  function setPending(playerId: number, val: { dir?: number; turn?: number }) {
     var p = pending[playerId] || (pending[playerId] = { dir: -1, turn: 0 });
     if (val.dir >= 0) p.dir = val.dir;
     if (val.turn) p.turn = val.turn;
   }
 
-  function attachSwipe(playerId: string, el: HTMLElement): void {
+  function attachSwipe(playerId: number, el: HTMLElement): void {
     el.addEventListener('touchstart', function (e) {
       var t: Touch = e.changedTouches[0];
       swipeStart = { id: playerId, x: t.clientX, y: t.clientY };
@@ -124,7 +124,7 @@ Tron.input = (function () {
     }, { passive: true });
   }
 
-  function attachDpad(playerId: string, container: HTMLElement): HTMLDivElement {
+  function attachDpad(playerId: number, container: HTMLElement): HTMLDivElement {
     var wrap: HTMLDivElement = document.createElement('div');
     wrap.className = 'touch-dpad';
     var defs: [string, string, number][] = [
@@ -147,7 +147,7 @@ Tron.input = (function () {
 
   /* ---------------- 入力の取り出し ---------------- */
   // 戻り値: { dir: 0..3 or -1, turn: -1(左折) / 0 / +1(右折) }
-  function sample(playerId: string, control: string): { dir: number; turn: number } {
+  function sample(playerId: number, control: string): { dir: number; turn: number } {
     var res: { dir: number; turn: number } = { dir: -1, turn: 0 };
 
     if (KEYMAP[control]) {

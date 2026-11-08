@@ -6,7 +6,7 @@
     "rootDir": "src",
     "outDir": "js",
     "strict": false,
-    "noImplicitAny": false,
+    "noImplicitAny": true,
     "noEmitOnError": false,
     "sourceMap": true,
     "skipLibCheck": true,

@@ -61,11 +61,11 @@ Tron.ui = (function () {
       });
     }
     // 各行の勝利数も更新
-    Array.prototype.forEach.call(document.querySelectorAll('.player-row'), function (row) {
-      var nameInput = row.querySelector('.row-name');
+    Array.prototype.forEach.call(document.querySelectorAll('.player-row'), function (row: HTMLElement) {
+      var nameInput: HTMLInputElement = row.querySelector('.row-name') as HTMLInputElement;
       if (!nameInput) return;
       var b = row.querySelector('.row-wins b');
-      if (b) b.textContent = w[nameInput.value] || 0;
+      if (b) b.textContent = (w[nameInput.value] || 0) as unknown as string;
     });
   }
 
@@ -143,7 +143,7 @@ Tron.ui = (function () {
       var oldIdx = rowData[i].colorIdx;
       if (newIdx === oldIdx) return;
       // ネオンカラーは重複不可 → 衝突した行と入替える
-      Array.prototype.forEach.call(document.querySelectorAll('.player-row'), function (other, j) {
+      Array.prototype.forEach.call(document.querySelectorAll('.player-row'), function (other: HTMLElement, j: number) {
         if (j === i) return;
         var oc = other.querySelector('.row-color') as HTMLSelectElement;
         if (oc && parseInt(oc.value, 10) === newIdx) {

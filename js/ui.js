@@ -58,7 +58,7 @@ Tron.ui = (function () {
                 return;
             var b = row.querySelector('.row-wins b');
             if (b)
-                b.textContent = w[nameInput.value] || 0;
+                b.textContent = (w[nameInput.value] || 0);
         });
     }
     /* ---------------- プレイヤー行の生成 ---------------- */
