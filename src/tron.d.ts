@@ -1,8 +1,16 @@
 // src/tron.d.ts
-declare var Tron: any;   // 値としての Tron（最初は any。後で具体化する）
 
 interface Window {
-  Tron: any;
+  Tron: {
+    config?: Config;
+    audio?: Audio;
+    input?: Input;
+    ai?: AI;
+    game?: Game;
+    render?: Render;
+    ui?: UI;
+    main?: Main;
+  };
   webkitAudioContext?: typeof AudioContext;
 }
 
@@ -74,17 +82,73 @@ declare namespace Tron {
     dlog(category: string, ...args: any[]): void; // TODO(type): config.dlog の引数型
   }
 
+  // audio.js: Web Audio API によるサウンド生成
+  interface Audio {
+    init(): void;
+    ready(): boolean;
+    beep(isGo: boolean): void;
+    startEngine(id: string): void;
+    stopEngine(id: string): void;
+    spin(): void;
+    explosion(): void;
+    stopAll(): void;
+    resume(): void;
+  }
+
   // ai.js: CPUアルゴリズム（game.ts で使用するもの）
   interface AI {
     rollPersonality(): string;
     rollKimagureSub(): string;
+    personalityLabel(p: Player): string;
+    stats: { turn: number; emerg: number; hold: number; margin: number; seedBlocked: number; spiralBlock: number };
     decide(p: Player, state: GameState): number;
   }
 
   // input.js: 操作入力（game.ts で使用するもの）
   interface Input {
+    init(): void;
+    reset(): void;
     sample(playerId: string, control: string): { dir: number; turn: number };
+    samplePause(): boolean;
+    attachSwipe(playerId: string, el: HTMLElement): void;
+    attachDpad(playerId: string, container: HTMLElement): void;
     isTouch: boolean;
+  }
+
+  // game.js: ゲーム状態とロジック
+  interface Game {
+    createGame(settings: any): GameState;
+    step(state: GameState): void;
+    bikeBox(p: Player): { x1: number; x2: number; y1: number; y2: number };
+    trailAlpha(p: Player): number;
+    cellIdx(x: number, y: number): number;
+    cellOf(v: number): number;
+  }
+
+  // render.js: 描画（TPSビュー）
+  interface Render {
+    createViewports(count: number, container: HTMLElement): Viewport[];
+    layout(viewports: Viewport[], totalW: number, totalH: number): void;
+    viewportRects(n: number): { x: number; y: number; w: number; h: number }[];
+    draw(state: GameState, viewports: Viewport[], opts?: { showPersonality?: boolean }): void;
+  }
+
+  // ui.js: 控室（ロビー）/ 結果画面 / 戦績管理
+  interface UI {
+    init(opts: { onStart: (settings: any) => void }): void;
+    getSettings(): { count: number; showPersonality: boolean; players: PlayerRowData[] };
+    showLobby(): void;
+    showStage(): void;
+    setResult(text: string): void;
+    showResult(): void;
+    hideResult(): void;
+    recordWin(name: string): void;
+  }
+
+  // main.js: 起動 / ゲームループ / 画面遷移
+  interface Main {
+    startGame(s: { count: number; showPersonality: boolean; players: PlayerRowData[] }): void;
+    stop(): void;
   }
 
   // ui.js rowData: スロット毎のプレイヤー設定
@@ -207,3 +271,16 @@ declare namespace Tron {
     p2?: { x: number; y: number };
   }
 }
+
+// Tron 全体の値としての型（window.Tron への代入およびプロパティアクセス用）
+// 各モジュールは存在しない場合があるため省略可能（?）とする
+declare var Tron: {
+  config?: Config;
+  audio?: Audio;
+  input?: Input;
+  ai?: AI;
+  game?: Game;
+  render?: Render;
+  ui?: UI;
+  main?: Main;
+};
