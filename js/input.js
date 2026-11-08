@@ -83,7 +83,7 @@ Tron.input = (function () {
             return;
         var pads = navigator.getGamepads();
         for (var i = 0; i < pads.length; i++) {
-            var p = pads[i];
+            var p = pads[i]; // pads[i] は null あり得るが、次の行で null チェック済み
             if (!p)
                 continue;
             var b = p.buttons, ax = p.axes;
@@ -111,7 +111,7 @@ Tron.input = (function () {
     function setPending(playerId, val) {
         var p = pending[playerId] || (pending[playerId] = { dir: -1, turn: 0 });
         if (val.dir >= 0)
-            p.dir = val.dir;
+            p.dir = val.dir; // dir >= 0 チェック後に代入のため undefined でない
         if (val.turn)
             p.turn = val.turn;
     }

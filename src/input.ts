@@ -83,9 +83,9 @@ Tron.input = (function () {
   function pollGamepad(): void {
     gamepadTurn = 0;
     if (!navigator.getGamepads) return;
-    var pads: Gamepad[] = navigator.getGamepads();
+    var pads: (Gamepad | null)[] = navigator.getGamepads();
     for (var i = 0; i < pads.length; i++) {
-      var p: Gamepad = pads[i];
+      var p: Gamepad = pads[i]!;  // pads[i] は null あり得るが、次の行で null チェック済み
       if (!p) continue;
       var b: readonly GamepadButton[] | undefined = p.buttons, ax: readonly number[] | undefined = p.axes;
       if (b && b[14] && b[14].pressed) { gamepadTurn = -1; break; }  // D-Pad左 = 左折
@@ -100,7 +100,7 @@ Tron.input = (function () {
   /* ---------------- スマホ（スワイプ / 十字キー） ------------ */
   function setPending(playerId: number, val: { dir?: number; turn?: number }) {
     var p = pending[playerId] || (pending[playerId] = { dir: -1, turn: 0 });
-    if (val.dir >= 0) p.dir = val.dir;
+    if (val.dir! >= 0) p.dir = val.dir!;  // dir >= 0 チェック後に代入のため undefined でない
     if (val.turn) p.turn = val.turn;
   }
 

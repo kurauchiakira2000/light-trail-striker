@@ -38,7 +38,7 @@ Tron.ai = (function () {
   // 表示用の現在の個性文字列
   function personalityLabel(p: Tron.Player): string {
     if (p.personality === 'きまぐれ型') return 'きまぐれ型(' + p.kimagureSub + ')';
-    return p.personality;
+    return p.personality!;  // personality は startSpin/decide で必ず設定済み
   }
 
   /* ---------------- ユーティリティ ---------------- */
@@ -522,7 +522,7 @@ Tron.ai = (function () {
   function isRevertTurn(self: Tron.Player, state: Tron.GameState, toDir: number) {
     return self.aiLastTurnFrom !== undefined && self.aiLastTurnFrom !== null &&
            toDir === self.aiLastTurnFrom &&
-           (state.frame - self.aiLastTurnFrame) < C.AI_REVERSE_BLOCK;
+           (state.frame - self.aiLastTurnFrame!) < C.AI_REVERSE_BLOCK;  // aiLastTurnFrom が入っていれば aiLastTurnFrame も同時に入る
   }
 
   // 自由走行の次回発火フレーム: 現在フレーム + 5〜20秒（AI_FREERIDE_MIN_SEC〜MAX_SEC）のランダム間隔。
@@ -865,7 +865,7 @@ Tron.ai = (function () {
       };
       var dNow = dist(curPos, lead);
       var dTgtNow = dist(curPos, target);
-      var dTgt = [0, 0, 0];
+      dTgt = [0, 0, 0];
       for (var itg = 0; itg < 3; itg++) {
         dTgt[itg] = dist(nxts[itg], target);
       }
@@ -1076,6 +1076,7 @@ Tron.ai = (function () {
         //   執拗型＝ターゲット本体への接近 / 逃避型＝ターゲットからの距離
         //   標準型・きまぐれ型＝先回り（Boxing）
         var evalTurn = 0, evalStraight = 0;
+        var dTgt: number[] = [0, 0, 0];
         if (target) {
           if (behav === '執拗型') {
             // 【修正2】敵接近評価より自壁・他軌跡回避を優先

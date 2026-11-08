@@ -36,7 +36,7 @@ Tron.main = (function () {
 
     // スマホ操作（タイプA=スワイプ / タイプB=仮想十字ボタン）を自機ビューポートへ
     viewports.forEach(function (vp) {
-      var ps = settings.players[vp.id];
+      var ps = settings!.players[vp.id];  // startGame 後の running 中のみ参照
       if (!ps.isHuman) return;
       if (ps.control === 'swipe') Tron.input.attachSwipe(vp.id, vp.canvas);
       else if (ps.control === 'dpad') Tron.input.attachDpad(vp.id, vp.el);
@@ -58,9 +58,9 @@ Tron.main = (function () {
 
   /* ---------------- 勝敗処理 ---------------- */
   function onGameEnd(): void {
-    if (state.winner) {
-      Tron.ui.recordWin(state.winner.name);
-      Tron.ui.setResult(state.winner.name + ' の勝利！');
+    if (state!.winner) {
+      Tron.ui.recordWin(state!.winner.name);
+      Tron.ui.setResult(state!.winner.name + ' の勝利！');
     } else {
       Tron.ui.setResult('引き分け（DRAW）');
     }
@@ -102,7 +102,7 @@ Tron.main = (function () {
       }
 
       // 描画はロジックと独立に毎フレーム実行（一時停止中も描画継続）
-      Tron.render.draw(state, viewports, { showPersonality: settings.showPersonality });
+      Tron.render.draw(state!, viewports, { showPersonality: settings!.showPersonality });  // running 中は state/settings が非 null
     } else {
       last = now;
     }

@@ -33,7 +33,7 @@ Tron.main = (function () {
         viewports = Tron.render.createViewports(settings.count, container);
         // スマホ操作（タイプA=スワイプ / タイプB=仮想十字ボタン）を自機ビューポートへ
         viewports.forEach(function (vp) {
-            var ps = settings.players[vp.id];
+            var ps = settings.players[vp.id]; // startGame 後の running 中のみ参照
             if (!ps.isHuman)
                 return;
             if (ps.control === 'swipe')
@@ -97,7 +97,7 @@ Tron.main = (function () {
                 last = now;
             }
             // 描画はロジックと独立に毎フレーム実行（一時停止中も描画継続）
-            Tron.render.draw(state, viewports, { showPersonality: settings.showPersonality });
+            Tron.render.draw(state, viewports, { showPersonality: settings.showPersonality }); // running 中は state/settings が非 null
         }
         else {
             last = now;

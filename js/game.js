@@ -65,7 +65,7 @@ Tron.game = (function () {
             // スピン中: 回転方向を長軸とした45度回転の外接矩形
             var e = (C.BIKE_LEN + C.BIKE_WID) / (2 * Math.SQRT2);
             var scx = p.x + p.spinCX * (C.BIKE_LEN / 2);
-            var scy = p.y + p.spinCY * (C.BIKE_LEN / 2);
+            var scy = p.y + p.spinCY * (C.BIKE_LEN / 2); // spin 状態では startSpin で spinCX/spinCY とも設定済み
             return { x1: scx - e, x2: scx + e, y1: scy - e, y2: scy + e };
         }
         // 基準座標 (p.x, p.y) は軌跡生成点 (= 軌跡の出力点 / 後端から1px後ろ) とする。
@@ -412,10 +412,10 @@ Tron.game = (function () {
     function advanceSpin(state, p) {
         // 軌跡出力点＝後端から1px後ろ（startSpin の p.path.push と同一基準）
         var px = p.x - C.DIRS[p.dir].x * 1, py = p.y - C.DIRS[p.dir].y * 1;
-        p.x += p.spinCX * C.SPIN_SPEED;
-        p.y += p.spinCY * C.SPIN_SPEED;
+        p.x += p.spinCX * C.SPIN_SPEED; // spin 状態では startSpin で設定済み
+        p.y += p.spinCY * C.SPIN_SPEED; // 同上
         p.spinMoved += C.SPIN_SPEED;
-        p.spinAngle += 0.5; // 毎フレーム0.5ラジアン回転（約28.6度/フレーム、12フレームで1周）
+        p.spinAngle += 0.5; // spin 状態では startSpin で設定済み
         // 衝突点から新しい位置まで Bresenham 線分で斜め軌跡をラスタライズ（縦横方向の不要セルを出さない）
         // また p.path にも軌跡セルを記録して render.js の collectItems で正しく描画されるようにする
         var x0 = cellOf(px), y0 = cellOf(py);
@@ -431,7 +431,7 @@ Tron.game = (function () {
                 if (state.grid[idx] === 0)
                     state.grid[idx] = p.id + 1;
                 if (p.spinCells.indexOf(idx) < 0)
-                    p.spinCells.push(idx);
+                    p.spinCells.push(idx); // spin 状態では startSpin で初期化済み
                 // p.path にも軌跡セルを記録（render.js の collectItems で軌跡描画に使用するため）
                 // ピクセル座標で保存（render.js で cellOf() 適用済みのため）
                 var lastPath = p.path[p.path.length - 1];
@@ -452,7 +452,7 @@ Tron.game = (function () {
             }
         }
         // スピン中は毎フレームスピン音を再生する（繰り返し感を出す）
-        p.spinSoundCount++;
+        p.spinSoundCount++; // spin 状態では startSpin で設定済み
         if (p.spinSoundCount % 1 === 0) {
             if (Tron.audio)
                 Tron.audio.spin();

@@ -95,7 +95,7 @@ Tron.ui = (function () {
 
   function escapeHtml(s: string): string {
     return String(s).replace(/[&<>"]/g, function (c) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c] as string;  // TODO(type): c は置換対象文字のみなので未定義キーはありえない
     });
   }
 

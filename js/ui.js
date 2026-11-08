@@ -84,7 +84,7 @@ Tron.ui = (function () {
     }
     function escapeHtml(s) {
         return String(s).replace(/[&<>"]/g, function (c) {
-            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; // TODO(type): c は置換対象文字のみなので未定義キーはありえない
         });
     }
     function buildRows(count) {
