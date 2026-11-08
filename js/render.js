@@ -28,7 +28,7 @@ Tron.render = (function () {
             container.appendChild(el);
             list.push({
                 id: i, el: el, canvas: canvas,
-                ctx: canvas.getContext('2d'),
+                ctx: canvas.getContext('2d'), // canvas 要素から 2D コンテキストを取得
                 cssW: 0, cssH: 0, dpr: 1
             });
         }
@@ -282,11 +282,11 @@ Tron.render = (function () {
     }
     /* ---------------- 描画アイテム収集 & Zソート ---------------- */
     function bikeFrame(p) {
-        var ux, uy;
+        var ux, uy; // spin 状態では startSpin で p.spinCX/spinCY とも設定済み
         if (p.state === 'spin' && p.spinCX != null) {
             ux = p.spinCX;
             uy = p.spinCY;
-        }
+        } // startSpin で必ず設定
         else {
             ux = C.DIRS[p.dir].x;
             uy = C.DIRS[p.dir].y;
@@ -601,7 +601,7 @@ Tron.render = (function () {
             if (p.state !== 'ride' && p.state !== 'spin')
                 continue;
             var text = p.name;
-            if (opts.showPersonality && !p.isHuman && p.personality) {
+            if (opts.showPersonality && !p.isHuman && p.personality) { // draw() で opts || {} を必ず渡す
                 // Tron.ai が存在しない場合のフォールバック
                 if (typeof Tron.ai === 'undefined' || typeof Tron.ai.personalityLabel === 'undefined') {
                     text += ' 性格: ' + p.personality;
@@ -923,19 +923,19 @@ Tron.render = (function () {
         for (var i = 0; i < items.length; i++) {
             var it = items[i];
             if (it.kind === 'prism')
-                drawPrism(ctx, P, it.quad, it.z0, it.z1, it.color, it.alpha, false);
+                drawPrism(ctx, P, it.quad, it.z0, it.z1, it.color, it.alpha, false); // kind ごとに必ず設定済み
             else if (it.kind === 'bike')
-                drawTronBike(ctx, P, it.p, it);
+                drawTronBike(ctx, P, it.p, it); // kind ごとに必ず設定済み
             else if (it.kind === 'boom')
-                drawBoom(ctx, P, state, it.p);
+                drawBoom(ctx, P, state, it.p); // kind ごとに必ず設定済み
             else if (it.kind === 'grid') {
                 // 内部グリッド線を描画
                 ctx.beginPath();
-                var p1 = P.proj(it.p1.x, it.p1.y, 0);
-                var p2 = P.proj(it.p2.x, it.p2.y, 0);
+                var p1 = P.proj(it.p1.x, it.p1.y, 0); // kind === 'grid' では p1/p2 必ず設定済み
+                var p2 = P.proj(it.p2.x, it.p2.y, 0); // kind === 'grid' では p1/p2 必ず設定済み
                 ctx.strokeStyle = '#222222';
                 ctx.lineWidth = 0.5;
-                ctx.globalAlpha = it.alpha;
+                ctx.globalAlpha = it.alpha; // kind === 'grid' では alpha 必ず設定済み
                 ctx.moveTo(p1.x, p1.y);
                 ctx.lineTo(p2.x, p2.y);
                 ctx.stroke();

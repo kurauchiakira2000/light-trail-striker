@@ -27,31 +27,31 @@ Tron.audio = (function () {
     enabled = true;
   }
 
-  function ready(): boolean { return enabled && ctx && ctx.state === 'running'; }
+  function ready(): boolean | null { return enabled && ctx && ctx.state === 'running'; } // ready() が true なら ctx/master は非 null
 
   /* --- 1. カウント音 --------------------------------------- */
   function beep(isGo: boolean): void {
     if (!ready()) return;
-    var t: number = ctx.currentTime;
-    var osc: OscillatorNode = ctx.createOscillator();
-    var g: GainNode = ctx.createGain();
+    var t: number = ctx!.currentTime; // ready() で ctx は非 null
+    var osc: OscillatorNode = ctx!.createOscillator(); // ready() で ctx は非 null
+    var g: GainNode = ctx!.createGain(); // ready() で ctx は非 null
     osc.type = 'square';
     osc.frequency.value = isGo ? 523.2 : 261.6;   // GO は1オクターブ高いド(C5)
     g.gain.setValueAtTime(0.0001, t);
     g.gain.exponentialRampToValueAtTime(0.22, t + 0.01);
     g.gain.exponentialRampToValueAtTime(0.0001, t + 0.28);
-    osc.connect(g); g.connect(master);
+    osc.connect(g); g.connect(master!); // ready() で master は非 null
     osc.start(t); osc.stop(t + 0.3);
   }
 
   /* --- 2. 走行音（低音エレクトロニクロープ） --------------- */
   function startEngine(id: number): void {
     if (!ready() || engines[id]) return;
-    var t: number = ctx.currentTime;
-    var osc: OscillatorNode = ctx.createOscillator();
-    var sub: OscillatorNode = ctx.createOscillator();
-    var lp: BiquadFilterNode = ctx.createBiquadFilter();
-    var g: GainNode = ctx.createGain();
+    var t: number = ctx!.currentTime; // ready() で ctx は非 null
+    var osc: OscillatorNode = ctx!.createOscillator(); // ready() で ctx は非 null
+    var sub: OscillatorNode = ctx!.createOscillator(); // ready() で ctx は非 null
+    var lp: BiquadFilterNode = ctx!.createBiquadFilter(); // ready() で ctx は非 null
+    var g: GainNode = ctx!.createGain(); // ready() で ctx は非 null
     osc.type = 'sawtooth';
     osc.frequency.value = 58 + (id % 3) * 4;       // 控えめな低音
     sub.type = 'square';
@@ -60,7 +60,7 @@ Tron.audio = (function () {
     lp.frequency.value = 320;
     g.gain.setValueAtTime(0.0001, t);
     g.gain.exponentialRampToValueAtTime(0.035, t + 0.15);  // 音量は控えめ
-    osc.connect(lp); sub.connect(lp); lp.connect(g); g.connect(master);
+    osc.connect(lp); sub.connect(lp); lp.connect(g); g.connect(master!); // ready() で master は非 null
     osc.start(t); sub.start(t);
     engines[id] = { osc: osc, sub: sub, gain: g };
   }
@@ -68,7 +68,7 @@ Tron.audio = (function () {
   function stopEngine(id: number | string): void {
     var e = engines[id];
     if (!e || !ctx) { delete engines[id]; return; }
-    var t: number = ctx.currentTime;
+    var t: number = ctx!.currentTime; // !ctx で早期 return 済み
     try {
       e.gain.gain.cancelScheduledValues(t);
       e.gain.gain.setValueAtTime(Math.max(e.gain.gain.value, 0.0001), t);
@@ -81,12 +81,12 @@ Tron.audio = (function () {
   /* --- 3. スピン音（ブレーキをかけたような「キュルキュル」摩擦音） ---- */
   function spin(): void {
     if (!ready()) return;
-    var t: number = ctx.currentTime;
+    var t: number = ctx!.currentTime; // ready() で ctx は非 null
 
     // 複数のオシレーターで「キュルキュル」摩擦音を模す
-    var osc1: OscillatorNode = ctx.createOscillator();
-    var osc2: OscillatorNode = ctx.createOscillator();
-    var g: GainNode = ctx.createGain();
+    var osc1: OscillatorNode = ctx!.createOscillator(); // ready() で ctx は非 null
+    var osc2: OscillatorNode = ctx!.createOscillator(); // ready() で ctx は非 null
+    var g: GainNode = ctx!.createGain(); // ready() で ctx は非 null
 
     osc1.type = 'sawtooth';
     osc2.type = 'square';
@@ -108,7 +108,7 @@ Tron.audio = (function () {
     g.gain.exponentialRampToValueAtTime(0.17, t + 0.01);
     g.gain.exponentialRampToValueAtTime(0.0001, t + 0.26);
 
-    osc1.connect(g); osc2.connect(g); g.connect(master);
+    osc1.connect(g); osc2.connect(g); g.connect(master!); // ready() で master は非 null
     osc1.start(t); osc1.stop(t + 0.28);
     osc2.start(t); osc2.stop(t + 0.28);
   }
@@ -117,8 +117,8 @@ Tron.audio = (function () {
   var noiseBuf: AudioBuffer | null = null;
   function getNoise(): AudioBuffer {
     if (noiseBuf) return noiseBuf;
-    var len: number = Math.floor(ctx.sampleRate * 1.0);
-    noiseBuf = ctx.createBuffer(1, len, ctx.sampleRate);
+    var len: number = Math.floor(ctx!.sampleRate * 1.0); // getNoise は explosion() から呼ばれ、ready() チェック済み
+    noiseBuf = ctx!.createBuffer(1, len, ctx!.sampleRate); // 同様
     var d: Float32Array = noiseBuf.getChannelData(0);
     for (var i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
     return noiseBuf;
@@ -126,41 +126,41 @@ Tron.audio = (function () {
 
   function explosion(): void {
     if (!ready()) return;
-    var t: number = ctx.currentTime;
+    var t: number = ctx!.currentTime; // ready() で ctx は非 null
 
     // ノイズ（低域を強調してドカンと重く）
-    var src: AudioBufferSourceNode = ctx.createBufferSource();
+    var src: AudioBufferSourceNode = ctx!.createBufferSource(); // ready() で ctx は非 null
     src.buffer = getNoise();
-    var lp: BiquadFilterNode = ctx.createBiquadFilter();
+    var lp: BiquadFilterNode = ctx!.createBiquadFilter(); // ready() で ctx は非 null
     lp.type = 'lowpass';
     lp.frequency.setValueAtTime(1500, t);
     lp.frequency.exponentialRampToValueAtTime(70, t + 1.0);
-    var g: GainNode = ctx.createGain();
+    var g: GainNode = ctx!.createGain(); // ready() で ctx は非 null
     g.gain.setValueAtTime(0.55, t);
     g.gain.exponentialRampToValueAtTime(0.0001, t + 1.0);
-    src.connect(lp); lp.connect(g); g.connect(master);
+    src.connect(lp); lp.connect(g); g.connect(master!); // ready() で master は非 null
     src.start(t); src.stop(t + 1.05);
 
     // 低音1: 超重低音ドーン（40Hz〜15Hz、最も重い）
-    var osc1: OscillatorNode = ctx.createOscillator();
-    var og1: GainNode = ctx.createGain();
+    var osc1: OscillatorNode = ctx!.createOscillator(); // ready() で ctx は非 null
+    var og1: GainNode = ctx!.createGain(); // ready() で ctx は非 null
     osc1.type = 'sine';
     osc1.frequency.setValueAtTime(40, t);
     osc1.frequency.exponentialRampToValueAtTime(15, t + 0.9);
     og1.gain.setValueAtTime(0.7, t);
     og1.gain.exponentialRampToValueAtTime(0.0001, t + 1.0);
-    osc1.connect(og1); og1.connect(master);
+    osc1.connect(og1); og1.connect(master!); // ready() で master は非 null
     osc1.start(t); osc1.stop(t + 1.05);
 
     // 低音2: 中低域インパクト（80Hz〜30Hz）
-    var osc2: OscillatorNode = ctx.createOscillator();
-    var og2: GainNode = ctx.createGain();
+    var osc2: OscillatorNode = ctx!.createOscillator(); // ready() で ctx は非 null
+    var og2: GainNode = ctx!.createGain(); // ready() で ctx は非 null
     osc2.type = 'sine';
     osc2.frequency.setValueAtTime(80, t);
     osc2.frequency.exponentialRampToValueAtTime(30, t + 0.7);
     og2.gain.setValueAtTime(0.45, t);
     og2.gain.exponentialRampToValueAtTime(0.0001, t + 0.8);
-    osc2.connect(og2); og2.connect(master);
+    osc2.connect(og2); og2.connect(master!); // ready() で master は非 null
     osc2.start(t); osc2.stop(t + 0.85);
   }
 
@@ -170,14 +170,14 @@ Tron.audio = (function () {
     Object.keys(engines).forEach(function (id: string) { stopEngine(id); });
     // 効果音は master を一時的にミュートして消音
     try {
-      master.gain.cancelScheduledValues(ctx.currentTime);
-      master.gain.setValueAtTime(0.0001, ctx.currentTime);
+      master!.gain.cancelScheduledValues(ctx!.currentTime); // !ctx で早期 return 済み
+      master!.gain.setValueAtTime(0.0001, ctx!.currentTime); // 同様
     } catch (e: any) { /* noop */ } // TODO(type): catch 変数の型
   }
 
   function resume(): void { // 次のゲーム開始時にマスターを戻す
     if (!ctx) return;
-    try { master.gain.cancelScheduledValues(ctx.currentTime); master.gain.setValueAtTime(0.9, ctx.currentTime); } catch (e: any) {} // TODO(type): catch 変数の型
+    try { master!.gain.cancelScheduledValues(ctx!.currentTime); master!.gain.setValueAtTime(0.9, ctx!.currentTime); } catch (e: any) {} // !ctx で早期 return 済み // TODO(type): catch 変数の型
   }
 
   return {
