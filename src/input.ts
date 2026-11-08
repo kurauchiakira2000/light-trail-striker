@@ -1,0 +1,209 @@
+/* ============================================================
+ * input.js - 操作入力（PC / ゲームパッド / マウス / スマホ）
+ *  6.1 PC操作（重複不可・デフォルト順、進行方向に対する相対回転）
+ *   1.[カーソルキー ←=左折 / →=右折]
+ *   2.[A=左折 / D=右折]
+ *   3.[テンキー4=左折 / 6=右折]
+ *   4.[J=左折 / L=右折]
+ *   5.[ゲームパッドD-Pad 左=左折 / 右=右折]
+ *   6.[マウス左クリック=左折 / 右クリック=右折]
+ *  6.2 スマホ: タイプA=スワイプ / タイプB=仮想十字ボタン
+ * ============================================================ */
+window.Tron = window.Tron || {};
+
+Tron.input = (function () {
+  'use strict';
+
+  // キーボード: スキーム -> {左折, 右折} の code
+  var KEYMAP: { [scheme: string]: { l: string; r: string } } = {
+    arrows:  { l: 'ArrowLeft',  r: 'ArrowRight' },
+    wasd:    { l: 'KeyA',       r: 'KeyD' },
+    numpad:  { l: 'Numpad4',    r: 'Numpad6' },
+    ijkl:    { l: 'KeyJ',       r: 'KeyL' }
+  };
+
+  var pressed: { [code: string]: boolean } = Object.create(null);       // code -> true
+  var schemeActive: { [scheme: string]: string | null } = Object.create(null);  // scheme -> 直後に押下された方向 code
+  var pendingTurn: { [scheme: string]: number } = Object.create(null);  // scheme -> 押下時に決まった turn（ワンショット）
+  var pauseRequested: boolean = false;             // [ESC] キー押下フラグ（ワンショット）
+  var pending: { [playerId: string]: { dir: number; turn: number } } = {};                        // playerId -> {dir, turn} （ワンショット入力）
+  var mouseTurn: number = 0;                       // マウス折り返し（消費されると0に戻る）
+  var gamepadTurn: number = 0;                     // ゲームパッド折り返し（-1=左折 / +1=右折）
+  var swipeStart: { id: string; x: number; y: number } | null = null;                   // スワイプ開始座標
+
+  function reset(): void {
+    pending = {};
+    mouseTurn = 0;
+    gamepadTurn = 0;
+    schemeActive = Object.create(null);
+    pendingTurn = Object.create(null);
+  }
+
+  /* ---------------- キーボード ---------------- */
+  function onKeyDown(e: KeyboardEvent): void {
+    var code: string = e.code;
+    if (code === 'Escape') {
+      pauseRequested = true;  // 一時停止/再開トグル要求（ワンショット）
+      e.preventDefault();
+      return;
+    }
+    if (pressed[code]) return;   // キーリピート（押しっぱなし）は無視して連続入力を抑止
+    pressed[code] = true;
+    for (var scheme in KEYMAP) {
+      var m: { l: string; r: string } = KEYMAP[scheme];
+      if (code === m.l || code === m.r) {
+        schemeActive[scheme] = code;  // 現在押されている方向キーを記録（最後に押した方を採用）
+        // 押下1回 = 1回の旋回として扱う（押しっぱなしの連続を防ぐ）
+        pendingTurn[scheme] = (code === m.l) ? -1 : 1;
+        e.preventDefault();
+      }
+    }
+    if (code.indexOf('Arrow') === 0 || code.indexOf('Numpad') === 0 || code === 'Space') e.preventDefault();
+  }
+
+  function onKeyUp(e: KeyboardEvent): void {
+    var code: string = e.code;
+    delete pressed[code];
+    for (var scheme in KEYMAP) {
+      if (schemeActive[scheme] === code) {
+        schemeActive[scheme] = null;
+        pendingTurn[scheme] = 0;
+      }
+    }
+  }
+
+  /* ---------------- マウス ---------------- */
+  function onMouseDown(e: MouseEvent): void {
+    if (e.button === 0) mouseTurn = -1;        // 左クリック = 進行方向に対して左折
+    else if (e.button === 2) mouseTurn = 1;    // 右クリック = 右折
+  }
+  function onContext(e: MouseEvent): void { e.preventDefault(); }
+
+  /* ---------------- ゲームパッド ---------------- */
+  function pollGamepad(): void {
+    gamepadTurn = 0;
+    if (!navigator.getGamepads) return;
+    var pads: Gamepad[] = navigator.getGamepads();
+    for (var i = 0; i < pads.length; i++) {
+      var p: Gamepad = pads[i];
+      if (!p) continue;
+      var b: readonly GamepadButton[] | undefined = p.buttons, ax: readonly number[] | undefined = p.axes;
+      if (b && b[14] && b[14].pressed) { gamepadTurn = -1; break; }  // D-Pad左 = 左折
+      if (b && b[15] && b[15].pressed) { gamepadTurn = 1; break; }   // D-Pad右 = 右折
+      if (ax && ax.length >= 2) {
+        if (ax[0] < -0.5) { gamepadTurn = -1; break; }  // スティック左 = 左折
+        if (ax[0] > 0.5) { gamepadTurn = 1; break; }    // スティック右 = 右折
+      }
+    }
+  }
+
+  /* ---------------- スマホ（スワイプ / 十字キー） ------------ */
+  function setPending(playerId, val) {
+    var p = pending[playerId] || (pending[playerId] = { dir: -1, turn: 0 });
+    if (val.dir >= 0) p.dir = val.dir;
+    if (val.turn) p.turn = val.turn;
+  }
+
+  function attachSwipe(playerId: string, el: HTMLElement): void {
+    el.addEventListener('touchstart', function (e) {
+      var t: Touch = e.changedTouches[0];
+      swipeStart = { id: playerId, x: t.clientX, y: t.clientY };
+    }, { passive: true });
+    el.addEventListener('touchmove', function (e) { e.preventDefault(); }, { passive: false });
+    el.addEventListener('touchend', function (e) {
+      if (!swipeStart || swipeStart.id !== playerId) return;
+      var t: Touch = e.changedTouches[0];
+      var dx: number = t.clientX - swipeStart.x;
+      var dy: number = t.clientY - swipeStart.y;
+      swipeStart = null;
+      if (Math.abs(dx) < 24 && Math.abs(dy) < 24) return;   // 24px未満は無視
+      var dir: number;
+      if (Math.abs(dx) >= Math.abs(dy)) dir = dx > 0 ? 1 : 3;   // 右 / 左
+      else dir = dy > 0 ? 2 : 0;                                 // 下 / 上
+      setPending(playerId, { dir: dir });
+    }, { passive: true });
+  }
+
+  function attachDpad(playerId: string, container: HTMLElement): HTMLDivElement {
+    var wrap: HTMLDivElement = document.createElement('div');
+    wrap.className = 'touch-dpad';
+    var defs: [string, string, number][] = [
+      ['d-up', '▲', 0], ['d-down', '▼', 2], ['d-left', '◀', 3], ['d-right', '▶', 1]
+    ];
+    defs.forEach(function (d) {
+      var b: HTMLButtonElement = document.createElement('button');
+      b.type = 'button';
+      b.className = d[0];
+      b.textContent = d[1];
+      b.addEventListener('pointerdown', function (e) {
+        e.preventDefault();
+        setPending(playerId, { dir: d[2] });
+      });
+      wrap.appendChild(b);
+    });
+    container.appendChild(wrap);
+    return wrap;
+  }
+
+  /* ---------------- 入力の取り出し ---------------- */
+  // 戻り値: { dir: 0..3 or -1, turn: -1(左折) / 0 / +1(右折) }
+  function sample(playerId: string, control: string): { dir: number; turn: number } {
+    var res: { dir: number; turn: number } = { dir: -1, turn: 0 };
+
+    if (KEYMAP[control]) {
+      var m: { l: string; r: string } = KEYMAP[control];
+      var turnVal: number | undefined = pendingTurn[control];
+      // 押下1回 = 1回の旋回として扱う（押しっぱなしの連続を防ぐ）
+      // pendingTurn は sample() で消費して 0 に戻す
+      if (turnVal !== 0 && turnVal !== undefined) {
+        pendingTurn[control] = 0;
+        res.turn = turnVal;
+      }
+      return res;
+    }
+
+    if (control === 'gamepad') {
+      pollGamepad();
+      res.turn = gamepadTurn;
+      gamepadTurn = 0;  // ワンショット: 1フレームに1回だけ
+      return res;
+    }
+
+    if (control === 'mouse') {
+      if (mouseTurn) { res.turn = mouseTurn; mouseTurn = 0; }
+      return res;
+    }
+
+    if (control === 'swipe' || control === 'dpad') {
+      var p: { dir: number; turn: number } | undefined = pending[playerId];
+      if (p) {
+        if (p.dir >= 0) { res.dir = p.dir; p.dir = -1; }
+        if (p.turn) { res.turn = p.turn; p.turn = 0; }
+      }
+      return res;
+    }
+
+    return res;
+  }
+
+  function init(): void {
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('contextmenu', onContext);
+    window.addEventListener('blur', function () { pressed = Object.create(null); });
+  }
+
+  // [ESC] キーの一時停止/再開要求をサンプル（消費）する
+  function samplePause(): boolean {
+    var p: boolean = pauseRequested;
+    pauseRequested = false;
+    return p;
+  }
+
+  return {
+    init: init, reset: reset, sample: sample, samplePause: samplePause,
+    attachSwipe: attachSwipe, attachDpad: attachDpad,
+    isTouch: ('ontouchstart' in window) || navigator.maxTouchPoints > 0
+  };
+})();
