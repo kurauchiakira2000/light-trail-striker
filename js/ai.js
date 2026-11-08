@@ -141,33 +141,6 @@ Tron.ai = (function () {
         if (b.x1 < qb.x2 && b.x2 > qb.x1 && b.y1 < qb.y2 && b.y2 > qb.y1) return true;
     }
     return false;
-    // 先読みステップ数分だけ他機の移動を予測する（対向衝突の回避）
-    var fo = frameOffset || 0;
-    for (var i = 0; i < state.players.length; i++) {
-      var o = state.players[i];
-      if (o === self) continue;
-      if (o.state !== 'ride' && o.state !== 'spin') continue;
-      var ox = o.x, oy = o.y;
-      if (o.state === 'ride') {
-        var od = C.DIRS[o.dir];
-        ox += od.x * fo; oy += od.y * fo;
-      }
-      var ob = bikeBox({ x: ox, y: oy }, o.dir);
-      if (!(b.x2 < ob.x1 || b.x1 > ob.x2 || b.y2 < ob.y1 || b.y1 > ob.y2)) return true;
-    }
-    // 爆発範囲の回避（5.2: 爆発範囲を可能な限り回避）
-    // 爆発は毎サイクル1px拡大するため先読み分の拡大も織り込む
-    for (var i = 0; i < state.players.length; i++) {
-      var o = state.players[i];
-      if (o === self) continue;
-      if (o.state !== 'explode') continue;
-      var er = o.expl.r + (o.expl.growing ? fo : 0);
-      if (er > o.expl.max) er = o.expl.max;
-      var dx = b.x1 + (b.x2 - b.x1) / 2 - o.expl.x;
-      var dy = b.y1 + (b.y2 - b.y1) / 2 - o.expl.y;
-      if (Math.sqrt(dx * dx + dy * dy) < er + 4) return true;
-    }
-    return false;
   }
 
   // 他プレイヤーとの近接ペナルティ（0 = ペナルティなし、正の値 = 安全ステップを減らすステップ数）
@@ -573,6 +546,9 @@ Tron.ai = (function () {
 
   function decideCore(self, state) {
     var dir = self.dir;
+    var bestDir = dir;
+    var chosenTurn = false;
+    var stage = 'none';   // 検証用: どの段階で旋回が決まったか
     // 自由走行評価用: 次回発火フレームの初期化（game.js で -1 に設定されているため）
     if (self.nextFreeRideFrame === -1) self.nextFreeRideFrame = nextFreeRideAt(state.frame);
     // 検証用: このフレームに実際の評価（候補計算）が行われたか
@@ -761,8 +737,8 @@ Tron.ai = (function () {
     self.lastEvalDeepSafes = [deepSafes[0], deepSafes[1], deepSafes[2]];
     self.lastEvalAreas = [0, 0, 0];
     self.lastEvalSelfAhead = [-1, -1, -1];
-    // areas は緊急時強制ターン（546行目以降）より前も参照するため、
-    // ここで先に宣言しておく。実際の面積値は 643行目以降で再計算される。
+    // areas は緊急時強制ターンより前も参照するため、
+    // ここで先に宣言しておく。実際の面積値は 後で再計算される。
     var areas = [0, 0, 0];
     if (bestS <= 0) return dir;   // 回避不能なら現方向を維持（逆走は絶対禁止）
 
@@ -931,9 +907,6 @@ Tron.ai = (function () {
     //   段階3 ターゲット接近: 同格安全・同格面積で明確な接近優位がある場合のみ
     //   どの段階でも有意差が付かない場合は直進を維持（無駄な旋回・ジグザグ防止）
     //   乱数は完全同点時のタイブレークのみに使用（5.2-6）
-    var bestDir = dir;
-    var chosenTurn = false;
-    var stage = 'none';   // 検証用: どの段階で旋回が決まったか
 
     // 直進側の指標
     //   安全性比較には safes（他機・爆発・自機軌跡込み）を使う。
@@ -1108,7 +1081,7 @@ Tron.ai = (function () {
             // 【修正2】敵接近評価より自壁・他軌跡回避を優先
             //   安全度が低い候補では追跡重みを大幅に下げ、衝突回避を優先する
             var chaseWeight = 3.0;
-            if (safes[turnIdx] <= C.AI_SELF_BLOCK || deepSafes[turnIdx] <= C.AI_EMERGENCY / 2) {
+            if (safes[turnIdx] <= C.AI_SELF_BLOCK || deepSafes[turnIdx] <= C.AI_TURN_EMERGENCY / 2) {
               chaseWeight = 0.5;
             }
             evalTurn = -dTgt[turnIdx] * chaseWeight;

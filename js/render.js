@@ -12,12 +12,12 @@ window.Tron = window.Tron || {};
 
 Tron.render = (function () {
   'use strict';
-  function cellIdx(x, y) { return y * ARENA_CELL + x; }
-  function cellOf(v) { return Math.floor(v / 3 + 0.5); }   // ピクセル→セルインデックス（1cell=3px）
-
   var C = Tron.config;
   var ARENA_CELL = C.ARENA;               // グリッドサイズ（70 cell）
   var ARENA_PX = ARENA_CELL * 3;          // アリーナの物理サイズ（210 px）
+
+  function cellIdx(x, y) { return y * ARENA_CELL + x; }
+  function cellOf(v) { return Math.floor(v / 3 + 0.5); }   // ピクセル→セルインデックス（1cell=3px）
 
   /* ---------------- ビューポート管理 ---------------- */
   function createViewports(count, container) {
@@ -534,6 +534,7 @@ Tron.render = (function () {
   function drawTronBike(ctx, P, p, item) {
     var fr = bikeFrame(p);
     var center = P.proj(fr.cx, fr.cy, C.BIKE_HEIGHT / 2);
+    var ux = fr.ux, uy = fr.uy;
     if (C.DEBUG.enabled && C.DEBUG.RENDER) {
       console.log('[BIKE-DEBUG] p=' + p.id + ' dir=' + p.dir +
         ' base=(' + p.x + ',' + p.y + ')' +
@@ -553,7 +554,7 @@ Tron.render = (function () {
       ctx.translate(-center.x, -center.y);
     }
 
-    var ux = fr.ux, uy = fr.uy, px = fr.px, py = fr.py;
+    var px = fr.px, py = fr.py;
     var cx = fr.cx, cy = fr.cy;
 
     var wheelOffset = C.BIKE_LEN * (4.0 / 9);   // 車輪の中心を前後へずらす距離
