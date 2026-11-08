@@ -11,12 +11,12 @@
  *     （出力セル＝経路距離0＝現在の後端セルのみ）を衝突対象から
  *     除外して出力直後の自機直下セルとの重複による自爆を防止する。
  * ============================================================ */
-window.Tron = window.Tron || {};
+window.LTS = window.LTS || {};
 
-Tron.game = (function () {
+LTS.game = (function () {
   'use strict';
 
-  var C: Tron.Config = Tron.config;
+  var C: LTS.Config = LTS.config;
   var ARENA_CELL: number = C.ARENA;               // グリッドサイズ（70 cell）
   var ARENA_PX: number = ARENA_CELL * 3;          // アリーナの物理サイズ（210 px）
   var SIZE: number = ARENA_CELL * ARENA_CELL;
@@ -25,7 +25,7 @@ Tron.game = (function () {
   function cellIdx(x: number, y: number): number { return y * ARENA_CELL + x; }
   function cellOf(v: number): number { return Math.floor(v / 3 + 0.5); }   // ピクセル→セルインデックス（1cell=3px）
 
-  function markCell(state: Tron.GameState, x: number, y: number, id: number): void {
+  function markCell(state: LTS.GameState, x: number, y: number, id: number): void {
     if (x < 0 || x >= ARENA_CELL || y < 0 || y >= ARENA_CELL) return;
     var idx = cellIdx(x, y);
     if (state.grid[idx] === 0) {
@@ -39,7 +39,7 @@ Tron.game = (function () {
   }
 
   // 屈曲点間の軸平行セル列を記録（描画パスと衝突セルを1サイクル内で同期）
-  function markSegment(state: Tron.GameState, a: Tron.Point, b: Tron.Point, id: number): void {
+  function markSegment(state: LTS.GameState, a: LTS.Point, b: LTS.Point, id: number): void {
     var dx = b.x > a.x ? 1 : (b.x < a.x ? -1 : 0);
     var dy = b.y > a.y ? 1 : (b.y < a.y ? -1 : 0);
     var x = a.x, y = a.y;
@@ -63,7 +63,7 @@ Tron.game = (function () {
 
   // バイク本体の論理バウンディングボックス（3×9px）
   // 位置座標は後端（最後尾）基準: ボックス中心 = 座標 + 進行方向×6px
-  function bikeBox(p: Tron.Player): { x1: number; x2: number; y1: number; y2: number } {
+  function bikeBox(p: LTS.Player): { x1: number; x2: number; y1: number; y2: number } {
     if (p.state === 'spin' && p.spinCX != null) {
       // スピン中: 回転方向を長軸とした45度回転の外接矩形
       var e = (C.BIKE_LEN + C.BIKE_WID) / (2 * Math.SQRT2);
@@ -111,7 +111,7 @@ Tron.game = (function () {
   // 直進中に蓄積しうる ±1px 以内のずれを、旋回時点で 1grid(3px) のセルセンターに
   // スナップしてリセットする。これにより turn path が grid 上の L 字に揃い、
   // 方向転換時のでこぼこ(斜めジャンプ)を防ぐ。
-  function turnJump(pos: Tron.Point, fromDir: number, toDir: number, playerId: number): Tron.Point {
+  function turnJump(pos: LTS.Point, fromDir: number, toDir: number, playerId: number): LTS.Point {
     var sx = Math.round(pos.x / 3) * 3;   // セルセンター(3pxの倍数)へスナップ
     var sy = Math.round(pos.y / 3) * 3;
     var b = C.DIRS[toDir];
@@ -129,7 +129,7 @@ Tron.game = (function () {
 
   /* ---------------- ゲーム生成 ---------------- */
   // settings: { count, showPersonality, players:[{name,colorIdx,control,isHuman}] }
-  function createGame(settings: any): Tron.GameState { // TODO(type): settings の型定義
+  function createGame(settings: any): LTS.GameState { // TODO(type): settings の型定義
     // 初期位置・初期方向: ①〜⑥から重複なしでランダム割り当て
     // 4人以下は①〜④（0〜3）、5〜6人は①〜⑥（0〜5）から重複なく選出
     var spawnCount = settings.count <= 4 ? 4 : settings.count;
@@ -140,7 +140,7 @@ Tron.game = (function () {
       var t: number = pool[i]; pool[i] = pool[j]; pool[j] = t;
     }
 
-    var state: Tron.GameState = {
+    var state: LTS.GameState = {
       phase: 'countdown',       // countdown | playing | ended
       frame: 0,
       playFrame: 0,             // 走行フレーム（カウントダウンを含まない。テールウィンドウ判定基準）
@@ -157,7 +157,7 @@ Tron.game = (function () {
     for (var k = 0; k < settings.count; k++) {
       var ps = settings.players[k];
       var sp = C.SPAWNS[pool[k]];
-      var p: Tron.Player = {
+      var p: LTS.Player = {
         id: k,
         name: ps.name,
         colorIdx: ps.colorIdx,
@@ -188,8 +188,8 @@ Tron.game = (function () {
 
       // 5.3 個性システム: CPUは開始時に各25%で抽選（前回結果は引き継がない）
       if (!ps.isHuman) {
-        // Tron.ai が存在しない場合のフォールバック（スクリプト読み込み順やキャッシュ不整合時の保険）
-        if (typeof Tron.ai === 'undefined') {
+        // LTS.ai が存在しない場合のフォールバック（スクリプト読み込み順やキャッシュ不整合時の保険）
+        if (typeof LTS.ai === 'undefined') {
           var r = Math.random();
           if (r < 0.25) p.personality = '標準型';
           else if (r < 0.50) p.personality = '執拗型';
@@ -198,8 +198,8 @@ Tron.game = (function () {
           p.kimagureSub = null;
           p.kimagureAt = 0;
         } else {
-          p.personality = Tron.ai.rollPersonality();
-          p.kimagureSub = p.personality === 'きまぐれ型' ? Tron.ai.rollKimagureSub() : null;
+          p.personality = LTS.ai.rollPersonality();
+          p.kimagureSub = p.personality === 'きまぐれ型' ? LTS.ai.rollKimagureSub() : null;
           p.kimagureAt = 0;
         }
       }
@@ -215,36 +215,36 @@ Tron.game = (function () {
    * 「３」→「２」→「１」→「ＧＯ！」を1秒ごとに表示。
    * カウントダウン中も描画対象（自機・方向ベクトル）は維持される。
    * GO! の表示と同時に走行開始。カウント音: 3/2/1=C4, GO!=C5。 */
-  function updateCountdown(state: Tron.GameState): void {
+  function updateCountdown(state: LTS.GameState): void {
     var cf = state.countFrame;
     if (cf > 0 && cf % C.COUNT_STEP === 0 && cf < C.COUNT_STEPS * C.COUNT_STEP) {
-      if (Tron.audio) Tron.audio.beep(cf >= C.COUNT_START_PLAY);
+      if (LTS.audio) LTS.audio.beep(cf >= C.COUNT_START_PLAY);
     } else if (cf === 0) {
-      if (Tron.audio) Tron.audio.beep(false);
+      if (LTS.audio) LTS.audio.beep(false);
     }
     if (cf === C.COUNT_START_PLAY) {
       state.phase = 'playing';
       // 走行音ループを開始
-      if (Tron.audio) state.players.forEach(function (p) { Tron.audio.startEngine(p.id); });
+      if (LTS.audio) state.players.forEach(function (p) { LTS.audio.startEngine(p.id); });
     }
     state.countFrame++;
   }
 
   /* ---------------- 入力適用（人間 / CPU） ---------------- */
-  function applyInputs(state: Tron.GameState): void {
+  function applyInputs(state: LTS.GameState): void {
     for (var i = 0; i < state.players.length; i++) {
       var p = state.players[i];
       if (p.state !== 'ride') continue;   // 衝突時は即操作不能（Input Lock）
 
       var targetDir = -1;
       if (p.isHuman) {
-        var cmd = Tron.input.sample(p.id, p.control);
+        var cmd = LTS.input.sample(p.id, p.control);
         if (cmd.dir >= 0) targetDir = cmd.dir;
         else if (cmd.turn) targetDir = (p.dir + (cmd.turn < 0 ? 3 : 1)) % 4;
       } else {
-        // Tron.ai が存在しない場合のフォールバック：直進を維持
-        if (typeof Tron.ai !== 'undefined' && typeof Tron.ai.decide !== 'undefined') {
-          targetDir = Tron.ai.decide(p, state);
+        // LTS.ai が存在しない場合のフォールバック：直進を維持
+        if (typeof LTS.ai !== 'undefined' && typeof LTS.ai.decide !== 'undefined') {
+          targetDir = LTS.ai.decide(p, state);
         } else {
           targetDir = p.dir;   // AI なし: 直進維持
         }
@@ -281,7 +281,7 @@ Tron.game = (function () {
   }
 
   /* ---------------- 移動・軌跡生成 ---------------- */
-  function moveRiders(state: Tron.GameState): void {
+  function moveRiders(state: LTS.GameState): void {
     for (var i = 0; i < state.players.length; i++) {
       var p = state.players[i];
       // 方向転換エフェクトのカウントダウン（5フレーム）
@@ -357,7 +357,7 @@ Tron.game = (function () {
   /* ---------------- スピン処理（衝突時） ----------------
    * ランダムな8方向（45度刻み）のいずれかに10〜20pxスピン移動。
    * スピン中のみ斜めの移動経路に沿って斜めの軌跡を描画する。 */
-  function startSpin(state: Tron.GameState, p: Tron.Player): void {
+  function startSpin(state: LTS.GameState, p: LTS.Player): void {
     if (p.state !== 'ride') return;
     p.state = 'spin';
     // スピン開始点がアリーナ範囲外にならないようクランプ（起動直後に -1 などが混入するのを防止）
@@ -377,10 +377,10 @@ Tron.game = (function () {
     p.spinCells = [];
     p.spinAngle = 0;   // バイクの回転角度（ラジアン）
     p.spinSoundCount = 0;   // スピン音の繰り返しカウンタ
-    if (Tron.audio) { Tron.audio.spin(); Tron.audio.stopEngine(p.id); }
+    if (LTS.audio) { LTS.audio.spin(); LTS.audio.stopEngine(p.id); }
   }
 
-  function advanceSpin(state: Tron.GameState, p: Tron.Player): void {
+  function advanceSpin(state: LTS.GameState, p: LTS.Player): void {
     // 軌跡出力点＝後端から1px後ろ（startSpin の p.path.push と同一基準）
     var px = p.x - C.DIRS[p.dir].x * 1, py = p.y - C.DIRS[p.dir].y * 1;
     p.x += p.spinCX! * C.SPIN_SPEED;  // spin 状態では startSpin で設定済み
@@ -418,7 +418,7 @@ Tron.game = (function () {
     // スピン中は毎フレームスピン音を再生する（繰り返し感を出す）
     p.spinSoundCount!++;  // spin 状態では startSpin で設定済み
     if (p.spinSoundCount! % 1 === 0) {
-      if (Tron.audio) Tron.audio.spin();
+      if (LTS.audio) LTS.audio.spin();
     }
 
     if (p.spinMoved >= p.spinDist) startExplosion(state, p);  // スピン移動完了後、爆発へ
@@ -429,7 +429,7 @@ Tron.game = (function () {
   /* ---------------- 衝突診断ログ ----------------
    * 検証ツール（tools/simulate.js 等）が衝突原因を正確に把握できるよう、
    * スピン開始時に原因を記録する。ゲームロジックには影響しない。 */
-  function logCrash(state: Tron.GameState, p: Tron.Player, cause: string, hitIdx?: number): void {
+  function logCrash(state: LTS.GameState, p: LTS.Player, cause: string, hitIdx?: number): void {
     if (!state.crashLog) state.crashLog = [];
     var hitAge = (hitIdx != null && hitIdx >= 0)
       ? ((state.playFrame - state.trailSeq[hitIdx]) & 0xFFFF) : -1;
@@ -441,7 +441,7 @@ Tron.game = (function () {
     });
   }
 
-  function startExplosion(state: Tron.GameState, p: Tron.Player): void {
+  function startExplosion(state: LTS.GameState, p: LTS.Player): void {
     if (p.state === 'explode' || p.state === 'fade' || p.state === 'gone') return;
     p.state = 'explode';
     p.expl = {
@@ -450,10 +450,10 @@ Tron.game = (function () {
       growing: true
     };
     p.turnDir = null;
-    if (Tron.audio) { Tron.audio.explosion(); Tron.audio.stopEngine(p.id); }
+    if (LTS.audio) { LTS.audio.explosion(); LTS.audio.stopEngine(p.id); }
   }
 
-  function updateExplosions(state: Tron.GameState): void {
+  function updateExplosions(state: LTS.GameState): void {
     for (var i = 0; i < state.players.length; i++) {
       var p = state.players[i];
       if (p.state !== 'explode') continue;
@@ -490,7 +490,7 @@ Tron.game = (function () {
 
   /* ---------------- 衝突判定 ----------------
    * 対象: アリーナ外壁 / 他プレイヤー・自分の軌跡の壁 / 他プレイヤーのバイク本体 */
-  function checkCollisions(state: Tron.GameState): void {
+  function checkCollisions(state: LTS.GameState): void {
     var i, j, p, q;
 
     for (i = 0; i < state.players.length; i++) {
@@ -558,13 +558,13 @@ Tron.game = (function () {
   /* ---------------- 軌跡の消滅（脱落後処理） ----------------
    * 爆発終了の瞬間から1秒間（30サイクル）で Alpha 1.0 → 0.0。
    * Alpha ≦ 0.5 に達した瞬間に当たり判定を抹消。 */
-  function clearTrail(state: Tron.GameState, p: Tron.Player): void {
+  function clearTrail(state: LTS.GameState, p: LTS.Player): void {
     for (var i = 0; i < state.grid.length; i++) {
       if (state.grid[i] === p.id + 1) state.grid[i] = 0;
     }
   }
 
-  function updateFade(state: Tron.GameState): void {
+  function updateFade(state: LTS.GameState): void {
     for (var i = 0; i < state.players.length; i++) {
       var p = state.players[i];
       if (p.state !== 'fade') continue;
@@ -579,19 +579,19 @@ Tron.game = (function () {
   }
 
   // 軌跡の描画アルファ（フェードアウト中は1.0→0.0）
-  function trailAlpha(p: Tron.Player): number {
+  function trailAlpha(p: LTS.Player): number {
     if (p.fadeT < 0) return 1;
     return Math.max(0, 1 - p.fadeT / C.FADE_CYCLES);
   }
   /* ---------------- 勝利条件 ---------------- */
-  function endGame(state: Tron.GameState, winner: Tron.Player | null): void {
+  function endGame(state: LTS.GameState, winner: LTS.Player | null): void {
     state.ended = true;
     state.winner = winner;
     state.phase = 'ended';
-    if (Tron.audio) Tron.audio.stopAll();   // 勝者確定時に全走行音・効果音を停止
+    if (LTS.audio) LTS.audio.stopAll();   // 勝者確定時に全走行音・効果音を停止
   }
 
-  function checkEnd(state: Tron.GameState): void {
+  function checkEnd(state: LTS.GameState): void {
     if (state.ended) return;
     var alive = [];
     for (var i = 0; i < state.players.length; i++) {
@@ -606,7 +606,7 @@ Tron.game = (function () {
   }
 
   /* ---------------- メイン更新（1サイクル = 1/30秒） ---------------- */
-  function step(state: Tron.GameState): void {
+  function step(state: LTS.GameState): void {
     if (state.ended) return;
     state.frame++;
 

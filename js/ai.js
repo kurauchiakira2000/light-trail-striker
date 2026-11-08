@@ -6,10 +6,10 @@
  *  5.2 ターゲット認識（半径20px）/ Boxing / 広域走行（Flood Fill）
  *  5.3 個性システム（標準型・執拗型・逃避型・きまぐれ型 各25%）
  * ============================================================ */
-window.Tron = window.Tron || {};
-Tron.ai = (function () {
+window.LTS = window.LTS || {};
+LTS.ai = (function () {
     'use strict';
-    var C = Tron.config;
+    var C = LTS.config;
     var ARENA_CELL = C.ARENA; // グリッドサイズ（70 cell）
     var ARENA_PX = ARENA_CELL * 3; // アリーナの物理サイズ（210 px）
     // 判定分岐の統計（検証用）

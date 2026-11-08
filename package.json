@@ -1,7 +1,7 @@
 {
-  "name": "tron_4th_model2",
+  "name": "LIGHT-TRAIL_Striker",
   "version": "1.0.0",
-  "description": "映画『トロン』のライトサイクルバトルをベースとした、クォータービュー（アイソメトリック視点）のリアルタイム対戦アクションゲーム。\r 仕様は `TRON_3rd_next_2.md` に準拠しています（位置座標＝後端＝軌跡の出力点基準 / バイクは地上から高さ14px）。",
+  "description": "サーバー空間にて低空ドローンを使用したリアルタイム対戦アクションゲーム。",
   "main": "index.js",
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1"

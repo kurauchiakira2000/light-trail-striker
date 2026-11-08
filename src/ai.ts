@@ -5,12 +5,12 @@
  *  5.2 ターゲット認識（半径20px）/ Boxing / 広域走行（Flood Fill）
  *  5.3 個性システム（標準型・執拗型・逃避型・きまぐれ型 各25%）
  * ============================================================ */
-window.Tron = window.Tron || {};
+window.LTS = window.LTS || {};
 
-Tron.ai = (function () {
+LTS.ai = (function () {
   'use strict';
 
-  var C: Tron.Config = Tron.config;
+  var C: LTS.Config = LTS.config;
   var ARENA_CELL: number = C.ARENA;          // グリッドサイズ（70 cell）
   var ARENA_PX: number = ARENA_CELL * 3;     // アリーナの物理サイズ（210 px）
 
@@ -36,7 +36,7 @@ Tron.ai = (function () {
   }
 
   // 表示用の現在の個性文字列
-  function personalityLabel(p: Tron.Player): string {
+  function personalityLabel(p: LTS.Player): string {
     if (p.personality === 'きまぐれ型') return 'きまぐれ型(' + p.kimagureSub + ')';
     return p.personality!;  // personality は startSpin/decide で必ず設定済み
   }
@@ -50,7 +50,7 @@ Tron.ai = (function () {
   //   - 前端 = 基準座標 + 進行方向×7px
   //   - 後端 = 基準座標 + 進行方向×1px
   //   - 左右 = 基準座標 ± 1px (横幅3px)
-  function bikeBox(pos: Tron.Point, dir: number): { x1: number; x2: number; y1: number; y2: number } {
+  function bikeBox(pos: LTS.Point, dir: number): { x1: number; x2: number; y1: number; y2: number } {
     var x1, x2, y1, y2;
     if (dir === 0) { // 上向き: 前端=上(pos.y-7), 後端=下(pos.y-1)
       x1 = pos.x - 1; x2 = pos.x + 1;
@@ -69,7 +69,7 @@ Tron.ai = (function () {
   }
 
   // pos から dir に1px進んだ位置（直進）
-  function step(pos: Tron.Point, dir: number): Tron.Point {
+  function step(pos: LTS.Point, dir: number): LTS.Point {
     var d = C.DIRS[dir];
     return { x: pos.x + d.x, y: pos.y + d.y };
   }
@@ -78,7 +78,7 @@ Tron.ai = (function () {
   // 基準座標(軌跡生成点)から新しい進行方向に1px進んだ点が新しい基準座標となる
   // 直進中に蓄積しうる ±1px 以内のずれを、旋回時点で 1grid(3px) のセルセンターに
   // スナップしてリセットする（game.js turnJump と同一計算）。
-  function turnStep(pos: Tron.Point, fromDir: number, toDir: number): Tron.Point {
+  function turnStep(pos: LTS.Point, fromDir: number, toDir: number): LTS.Point {
     var sx = Math.round(pos.x / 3) * 3;
     var sy = Math.round(pos.y / 3) * 3;
     var b = C.DIRS[toDir];
@@ -98,7 +98,7 @@ Tron.ai = (function () {
   // strictSelf: true の場合、自機軌跡を「テールウィンドウ例外なし」で障害物扱いする
   //              （＝AIが自機の軌跡に looping して自滅するのを防ぐ）。
   //              ゲーム本体の判定には strictSelf を渡さない（描画・判定の同一性を保つ）。
-  function hits(pos: Tron.Point, dir: number, self: Tron.Player | null, state: Tron.GameState, frameOffset: number, strictSelf: boolean): boolean {
+  function hits(pos: LTS.Point, dir: number, self: LTS.Player | null, state: LTS.GameState, frameOffset: number, strictSelf: boolean): boolean {
     var b = bikeBox(pos, dir);
     if (b.x1 <= 0 || b.x2 >= ARENA_PX || b.y1 <= 0 || b.y2 >= ARENA_PX) return true;
     var cx1 = cellOf(b.x1), cx2 = cellOf(b.x2);
@@ -146,7 +146,7 @@ Tron.ai = (function () {
   // 他プレイヤーとの近接ペナルティ（0 = ペナルティなし、正の値 = 安全ステップを減らすステップ数）
   // 他プレイヤーのバイク本体が近すぎると、すれ違い衝突のリスクが高まるため、
   // 安全ステップ数を過大評価しないようペナルティを課す。
-  function nearOpponentPenalty(pos: Tron.Point, self: Tron.Player, state: Tron.GameState) {
+  function nearOpponentPenalty(pos: LTS.Point, self: LTS.Player, state: LTS.GameState) {
     var minDist = Infinity;
     for (var k = 0; k < state.players.length; k++) {
       var q = state.players[k];
@@ -168,7 +168,7 @@ Tron.ai = (function () {
 
   // 袋路検出: 指定位置からの3方向（直進・左折・右折）すべてが衝突するかチェック
   // 3方向すべて衝突する場合、その位置は袋路（デッドエンド）とみなす。
-  function isDeadEnd(pos: Tron.Point, dir: number, self: Tron.Player, state: Tron.GameState, frameOffset: number) {
+  function isDeadEnd(pos: LTS.Point, dir: number, self: LTS.Player, state: LTS.GameState, frameOffset: number) {
     var cands = [dir, (dir + 3) % 4, (dir + 1) % 4];
     for (var c = 0; c < cands.length; c++) {
       var cd = cands[c];
@@ -185,7 +185,7 @@ Tron.ai = (function () {
   // 袋路の入り口では前方が安全なので isDeadEnd だけでは検出できず、
   // 袋路に入り込んでから検出するでは手遅れになるため、
   // 袋路の手前で打ち切るために使用する。
-  function isAheadDeadEnd(pos: Tron.Point, dir: number, self: Tron.Player, state: Tron.GameState, frameOffset: number, maxAhead: number) {
+  function isAheadDeadEnd(pos: LTS.Point, dir: number, self: LTS.Player, state: LTS.GameState, frameOffset: number, maxAhead: number) {
     var checkPos = { x: pos.x, y: pos.y };
     for (var j = 1; j <= maxAhead; j++) {
       checkPos = step(checkPos, dir);
@@ -206,7 +206,7 @@ Tron.ai = (function () {
   //   自機軌跡の袋路（デッドエンド）を見抜けないため、
   //   詳細評価では AI_SAFE_LOOKAHEAD(48) まで先読みする。
   // strictSelf: true で自機軌跡も衝突対象とする（shallow でも古い軌跡への突入を防ぐ）。
-  function safeSteps(fromPos: Tron.Point, dir: number, self: Tron.Player, state: Tron.GameState, checkStart?: boolean, limit?: number) {
+  function safeSteps(fromPos: LTS.Point, dir: number, self: LTS.Player, state: LTS.GameState, checkStart?: boolean, limit?: number) {
     var lim = limit || C.AI_LOOKAHEAD;
     var pos = fromPos;
     // 3pxステップ（セル境界）でのみ当たり判定を行う（ゲーム側と同じ仕組み）。
@@ -260,7 +260,7 @@ Tron.ai = (function () {
 
   // 静的障害物（外壁・軌跡グリッド）のみを見る当たり判定。
   //   他機バイク・爆発は含めない（遠方では挙動が予測できず外挿が誤判定になるため）。
-  function hitsStatic(pos: Tron.Point, dir: number, self: Tron.Player | null, state: Tron.GameState, frameOffset: number, strictSelf: boolean) {
+  function hitsStatic(pos: LTS.Point, dir: number, self: LTS.Player | null, state: LTS.GameState, frameOffset: number, strictSelf: boolean) {
     var b = bikeBox(pos, dir);
     if (b.x1 <= 0 || b.x2 >= ARENA_PX || b.y1 <= 0 || b.y2 >= ARENA_PX) return true;
     var cx1 = cellOf(b.x1), cx2 = cellOf(b.x2);
@@ -285,7 +285,7 @@ Tron.ai = (function () {
 
   // 静的障害物だけを見る「深い先読み」安全ステップ数。
   //   袋路（デッドエンド）を視認するために AI_SAFE_LOOKAHEAD まで先読みする。
-  function safeStepsStatic(fromPos: Tron.Point, dir: number, self: Tron.Player, state: Tron.GameState, checkStart?: boolean, limit?: number) {
+  function safeStepsStatic(fromPos: LTS.Point, dir: number, self: LTS.Player, state: LTS.GameState, checkStart?: boolean, limit?: number) {
     var lim = limit || C.AI_SAFE_LOOKAHEAD;
     var pos = fromPos;
     // 3pxステップ（セル境界）でのみ当たり判定を行う（ゲーム側と同じ仕組み）。
@@ -340,7 +340,7 @@ Tron.ai = (function () {
    *     実際は塞がれている方向を「広い」と誤判定 →
    *     CPUが同じ方向へ旋回し続けて螺旋状に袋小路へ嵌まる（3回右折→軌跡衝突）。
    *     したがって壁に当たった時点で null（開放空間なし）を返す。 */
-  function floodSeed(nxt: Tron.Point, dir: number, state: Tron.GameState) {
+  function floodSeed(nxt: LTS.Point, dir: number, state: LTS.GameState) {
     var d = C.DIRS[dir];
     // 先端から前方へ最大 AI_FAR_LOOKAHEAD まで走査して最初の空きセルを探す
     for (var k = 0; k <= C.AI_FAR_LOOKAHEAD; k++) {
@@ -360,7 +360,7 @@ Tron.ai = (function () {
   // seed: floodSeed の戻り値（空きセル）
   // 戻り値: 半径 AI_FLOOD_RADIUS 以内の自由セル数（= 前方の広さ）
   // 自分自身の直近軌跡（テールウィンドウ内）はゲーム上は障害物ではないので通過可とする。
-  function floodArea(seed: Tron.Point | null, state: Tron.GameState, self: Tron.Player) {
+  function floodArea(seed: LTS.Point | null, state: LTS.GameState, self: LTS.Player) {
     if (!seed) return 0;
     var sx = cellOf(seed.x), sy = cellOf(seed.y);
     if (sx < 0 || sx >= ARENA_CELL || sy < 0 || sy >= ARENA_CELL) return 0;
@@ -407,7 +407,7 @@ Tron.ai = (function () {
    *       「入った後は自機の軌跡が後方を塞ぐ」ことの近似で、入る前に袋小路を判定できる。
    *       ラインは両側へ AI_POCKET_BLOCK_HALF セルまで、障害物に当たるまで伸ばす。
    *   戻り値が小さい＝入ると閉じ込められる領域。 */
-  function pocketSize(seed: Tron.Point | null, pos: Tron.Point, dir: number, state: Tron.GameState, self: Tron.Player, cap: number) {
+  function pocketSize(seed: LTS.Point | null, pos: LTS.Point, dir: number, state: LTS.GameState, self: LTS.Player, cap: number) {
     if (!seed) return 0;
     var sx = cellOf(seed.x), sy = cellOf(seed.y);
     if (sx < 0 || sx >= ARENA_CELL || sy < 0 || sy >= ARENA_CELL) return 0;
@@ -448,7 +448,7 @@ Tron.ai = (function () {
   // 自機軌跡の近接リスク（自作の袋小路防止・5.2-6）:
   //   旋回先の周囲。自機軌跡が近い（＝視界が塞がれている）ほどリスクが高い。
   //   単位は「周囲何セルが自機軌跡で埋まっているか」。
-  function selfTrailRisk(pos: Tron.Point, self: Tron.Player, state: Tron.GameState) {
+  function selfTrailRisk(pos: LTS.Point, self: LTS.Player, state: LTS.GameState) {
     var cx = cellOf(pos.x), cy = cellOf(pos.y);
     var r = 4;   // 半径4セル（≒12px）圏内
     var n = 0;
@@ -467,7 +467,7 @@ Tron.ai = (function () {
    *   候補方向の真正面にある自機軌跡までの距離を安全距離の追加考慮に入れる。
    *   これにより「自分で袋小路を作ってから閉じる」事態を事前に回避できる。
    *   戻り値: ステップ数（0=直後衝突、-1=AI_FAR_LOOKAHEAD内に存在しない）。 */
-  function selfTrailAhead(pos: Tron.Point, dir: number, self: Tron.Player, state: Tron.GameState) {
+  function selfTrailAhead(pos: LTS.Point, dir: number, self: LTS.Player, state: LTS.GameState) {
     var p = pos;
     for (var i = 1; i <= C.AI_FAR_LOOKAHEAD; i++) {
       p = step(p, dir);
@@ -491,7 +491,7 @@ Tron.ai = (function () {
 
   /* ---------------- ターゲット認識 ---------------- */
   // アリーナ全体の他プレイヤーのうち、距離が最も近い者をターゲットとする
-  function findTarget(self: Tron.Player, state: Tron.GameState) {
+  function findTarget(self: LTS.Player, state: LTS.GameState) {
     var best = null, bestD = Infinity;
     for (var i = 0; i < state.players.length; i++) {
       var o = state.players[i];
@@ -508,7 +508,7 @@ Tron.ai = (function () {
   // 戻り値: 移動先の方向 (0..3)。180度反転は絶対に返さない。
   // decide のラッパー: 旋回が確定した時点で履歴（旋回前の向き・フレーム）を記録する。
   //   game.js の prevDir は生成時にしか設定されず旋回履歴として使えないため、AI側で保持する。
-  function decide(self: Tron.Player, state: Tron.GameState) {
+  function decide(self: LTS.Player, state: LTS.GameState) {
     var before = self.dir;
     var d = decideCore(self, state);
     if (d !== before && d !== (before + 2) % 4) {
@@ -519,7 +519,7 @@ Tron.ai = (function () {
   }
 
   // 直前の旋回で来た元の向きへ戻る旋回か（逆回転＝ジグザグ）。猶予フレーム内のみ true。
-  function isRevertTurn(self: Tron.Player, state: Tron.GameState, toDir: number) {
+  function isRevertTurn(self: LTS.Player, state: LTS.GameState, toDir: number) {
     return self.aiLastTurnFrom !== undefined && self.aiLastTurnFrom !== null &&
            toDir === self.aiLastTurnFrom &&
            (state.frame - self.aiLastTurnFrame!) < C.AI_REVERSE_BLOCK;  // aiLastTurnFrom が入っていれば aiLastTurnFrame も同時に入る
@@ -534,7 +534,7 @@ Tron.ai = (function () {
   // 早期 return する旋回（emerg-force / s0-dead）用の [AI_TURN] ログ。
   //   通常経路の [AI_TURN]（関数末尾）と同じ書式に、逆回転かどうかを示す revert=0/1 を付加する。
   //   出力は C.DEBUG（config.js）の enabled と AI の両方が true のときのみ。
-  function logEarlyTurn(self: Tron.Player, state: Tron.GameState, fromDir: number, toDir: number, stage: string, emergency: boolean, safes: number[], deepSafes: number[], areas: number[]) {
+  function logEarlyTurn(self: LTS.Player, state: LTS.GameState, fromDir: number, toDir: number, stage: string, emergency: boolean, safes: number[], deepSafes: number[], areas: number[]) {
     if (!(C.DEBUG.enabled && C.DEBUG.AI)) return;
     C.dlog('AI', '[AI_TURN] p=' + self.id + ' @f' + state.frame + ' from=' + fromDir + ' to=' + toDir +
       ' stage=' + stage + ' emergency=' + emergency +
@@ -544,7 +544,7 @@ Tron.ai = (function () {
       ' areas=[S:' + areas[0] + ',L:' + areas[1] + ',R:' + areas[2] + ']');
   }
 
-  function decideCore(self: Tron.Player, state: Tron.GameState) {
+  function decideCore(self: LTS.Player, state: LTS.GameState) {
     var dir = self.dir;
     var bestDir = dir;
     var chosenTurn = false;
@@ -657,7 +657,7 @@ Tron.ai = (function () {
     //（自滅目的の直進強制・袋小路判定は撤廃: 衝突回避を第一基準とし、最安全候補間でのみ選抜する）
 
     // (1) 第一段階: 衝突安全性（安全に進めると予測できる距離）を算出
-    var nxts: Tron.Point[] = [], safes: number[] = [], deepSafes: number[] = [];
+    var nxts: LTS.Point[] = [], safes: number[] = [], deepSafes: number[] = [];
     for (var i0 = 0; i0 < cands.length; i0++) {
       var cd0 = cands[i0];
       var np = cd0 === dir ? step(curPos, cd0) : turnStep(curPos, dir, cd0);
@@ -1216,8 +1216,8 @@ Tron.ai = (function () {
     return bestDir;
   }
 
-  function dist(a: Tron.Point, b: Tron.Point) { var dx = a.x - b.x, dy = a.y - b.y; return Math.sqrt(dx * dx + dy * dy); }
-  function distCenter(p: Tron.Point) {
+  function dist(a: LTS.Point, b: LTS.Point) { var dx = a.x - b.x, dy = a.y - b.y; return Math.sqrt(dx * dx + dy * dy); }
+  function distCenter(p: LTS.Point) {
     var dx = p.x - ARENA_CELL / 2, dy = p.y - ARENA_CELL / 2;
     return Math.sqrt(dx * dx + dy * dy);
   }

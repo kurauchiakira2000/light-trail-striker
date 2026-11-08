@@ -9,10 +9,10 @@
  *   - 外壁 / 軌跡の壁 / バイク本体 を前方距離ベースでZソート描画
  *  7.4 脱落時: ビューポートは全体拡大ミニマップへ切替（矢印は消去）
  * ============================================================ */
-window.Tron = window.Tron || {};
-Tron.render = (function () {
+window.LTS = window.LTS || {};
+LTS.render = (function () {
     'use strict';
-    var C = Tron.config;
+    var C = LTS.config;
     var ARENA_CELL = C.ARENA; // グリッドサイズ（70 cell）
     var ARENA_PX = ARENA_CELL * 3; // アリーナの物理サイズ（210 px）
     function cellIdx(x, y) { return y * ARENA_CELL + x; }
@@ -382,7 +382,7 @@ Tron.render = (function () {
         // --- 軌跡の壁（高さWALL_H）とスピンの斜め軌跡 ---
         for (var pi = 0; pi < state.players.length; pi++) {
             var p = state.players[pi];
-            var alpha = Tron.game.trailAlpha(p);
+            var alpha = LTS.game.trailAlpha(p);
             if (alpha <= 0.02 || !p.path.length)
                 continue;
             var pts = p.path;
@@ -473,10 +473,10 @@ Tron.render = (function () {
         return items;
     }
     /* ---------------- 個別描画 ---------------- */
-    /* ---------------- Movie Tron 風バイク（サイドプロファイル：前後2車輪＋低車体＋キャノピー） ---------------- */
+    /* ---------------- Movie LTS 風バイク（サイドプロファイル：前後2車輪＋低車体＋キャノピー） ---------------- */
     // ローカル(u=前方, w=右方向)座標で4点の四角形を世界座標で返す
     // 四頂点を Math.round で整数ピxelに整列し、drawPrism 内の丸め誤差による左右ずれを防止
-    function tronPanel(cx, cy, ux, uy, px, py, l1, w1, l2, w2) {
+    function ltsPanel(cx, cy, ux, uy, px, py, l1, w1, l2, w2) {
         return [
             { x: Math.round(cx + ux * l1 + px * (-w1)), y: Math.round(cy + uy * l1 + py * (-w1)) },
             { x: Math.round(cx + ux * l2 + px * (-w2)), y: Math.round(cy + uy * l2 + py * (-w2)) },
@@ -485,7 +485,7 @@ Tron.render = (function () {
         ];
     }
     // 車輪1本（スクリーン上で縦方向に立つ楕円：タイヤ＋ネオンリム＋ハブ＋スポーク）
-    function drawTronWheelEllipse(ctx, P, wx, wy, ux, uy, px, py, r, flatten, color) {
+    function drawLtsWheelEllipse(ctx, P, wx, wy, ux, uy, px, py, r, flatten, color) {
         var ws = P.proj(wx, wy, 2.5);
         var sx = r * P.s;
         var sy = r * P.s * flatten;
@@ -526,8 +526,8 @@ Tron.render = (function () {
         }
         ctx.restore();
     }
-    // バイク本体を Movie Tron 風に描画（サイドプロファイル + スピン時の画面回転）
-    function drawTronBike(ctx, P, p, item) {
+    // バイク本体を Movie LTS 風に描画（サイドプロファイル + スピン時の画面回転）
+    function drawLtsBike(ctx, P, p, item) {
         var fr = bikeFrame(p);
         var center = P.proj(fr.cx, fr.cy, C.BIKE_HEIGHT / 2);
         var ux = fr.ux, uy = fr.uy;
@@ -554,16 +554,16 @@ Tron.render = (function () {
         var wheelR = C.BIKE_LEN * (5.0 / 9); // 車輪半径（論理ピクセル）
         var flatten = 0.3; // 車輪の縦方向圧縮率
         // ---- 前後2車輪（車体を挟んで前後に配置）----
-        drawTronWheelEllipse(ctx, P, cx + ux * (-wheelOffset), cy + uy * (-wheelOffset), ux, uy, px, py, wheelR, flatten, col);
-        drawTronWheelEllipse(ctx, P, cx + ux * (wheelOffset), cy + uy * (wheelOffset), ux, uy, px, py, wheelR, flatten, col);
+        drawLtsWheelEllipse(ctx, P, cx + ux * (-wheelOffset), cy + uy * (-wheelOffset), ux, uy, px, py, wheelR, flatten, col);
+        drawLtsWheelEllipse(ctx, P, cx + ux * (wheelOffset), cy + uy * (wheelOffset), ux, uy, px, py, wheelR, flatten, col);
         // ---- シャーシ（下部フレーム、z=0〜1.5）----
-        drawPrism(ctx, P, tronPanel(cx, cy, ux, uy, px, py, -C.BIKE_LEN * (3.5 / 9), C.BIKE_WID * (1.6 / 3), C.BIKE_LEN * (3.5 / 9), C.BIKE_WID * (1.6 / 3)), 0, 1.5, grey, 1, false);
+        drawPrism(ctx, P, ltsPanel(cx, cy, ux, uy, px, py, -C.BIKE_LEN * (3.5 / 9), C.BIKE_WID * (1.6 / 3), C.BIKE_LEN * (3.5 / 9), C.BIKE_WID * (1.6 / 3)), 0, 1.5, grey, 1, false);
         // ---- 車体ボディ（プレイヤーカラー、z=1.5〜3.5）----
-        drawPrism(ctx, P, tronPanel(cx, cy, ux, uy, px, py, -C.BIKE_LEN * (3.0 / 9), C.BIKE_WID * (2.2 / 3), C.BIKE_LEN * (3.0 / 9), C.BIKE_WID * (2.2 / 3)), 1.5, 3.5, col, 1, true);
+        drawPrism(ctx, P, ltsPanel(cx, cy, ux, uy, px, py, -C.BIKE_LEN * (3.0 / 9), C.BIKE_WID * (2.2 / 3), C.BIKE_LEN * (3.0 / 9), C.BIKE_WID * (2.2 / 3)), 1.5, 3.5, col, 1, true);
         // ---- キャノピー（ウィンドシールド、暗色、z=3.5〜6.0）----
-        drawPrism(ctx, P, tronPanel(cx, cy, ux, uy, px, py, -C.BIKE_LEN * (2.2 / 9), C.BIKE_WID * (1.4 / 3), C.BIKE_LEN * (2.2 / 9), C.BIKE_WID * (1.4 / 3)), 3.5, 6.0, dark, 1, true);
+        drawPrism(ctx, P, ltsPanel(cx, cy, ux, uy, px, py, -C.BIKE_LEN * (2.2 / 9), C.BIKE_WID * (1.4 / 3), C.BIKE_LEN * (2.2 / 9), C.BIKE_WID * (1.4 / 3)), 3.5, 6.0, dark, 1, true);
         // ---- ノーズ先端ライト（ヘッドライト風、z=3.5〜4.5）----
-        drawPrism(ctx, P, tronPanel(cx, cy, ux, uy, px, py, C.BIKE_LEN * (3.2 / 9), C.BIKE_WID * (0.6 / 3), C.BIKE_LEN * (4.2 / 9), C.BIKE_WID * (0.3 / 3)), 3.5, 4.5, lighten(col, 0.8), 1, true);
+        drawPrism(ctx, P, ltsPanel(cx, cy, ux, uy, px, py, C.BIKE_LEN * (3.2 / 9), C.BIKE_WID * (0.6 / 3), C.BIKE_LEN * (4.2 / 9), C.BIKE_WID * (0.3 / 3)), 3.5, 4.5, lighten(col, 0.8), 1, true);
         if (p.state === 'spin' && p.spinAngle != null) {
             ctx.restore();
         }
@@ -602,12 +602,12 @@ Tron.render = (function () {
                 continue;
             var text = p.name;
             if (opts.showPersonality && !p.isHuman && p.personality) { // draw() で opts || {} を必ず渡す
-                // Tron.ai が存在しない場合のフォールバック
-                if (typeof Tron.ai === 'undefined' || typeof Tron.ai.personalityLabel === 'undefined') {
+                // LTS.ai が存在しない場合のフォールバック
+                if (typeof LTS.ai === 'undefined' || typeof LTS.ai.personalityLabel === 'undefined') {
                     text += ' 性格: ' + p.personality;
                 }
                 else {
-                    text += ' ' + Tron.ai.personalityLabel(p);
+                    text += ' ' + LTS.ai.personalityLabel(p);
                 }
             }
             var fr = bikeFrame(p);
@@ -691,7 +691,7 @@ Tron.render = (function () {
         // 軌跡（プレイヤーカラー）+ スピン中の斜め軌跡
         for (var i = 0; i < state.players.length; i++) {
             var p = state.players[i];
-            var alpha = Tron.game.trailAlpha(p);
+            var alpha = LTS.game.trailAlpha(p);
             if (alpha <= 0.02)
                 continue;
             ctx.globalAlpha = alpha;
@@ -854,7 +854,7 @@ Tron.render = (function () {
     function drawIndicators(ctx, P, state, self, w, h) {
         var M = 24; // 画面端マージン
         var cx = w / 2, cy = h / 2;
-        var box = Tron.game.bikeBox(self);
+        var box = LTS.game.bikeBox(self);
         // (a) 壁の索敵 → 白色の矢印（画面外に見える外壁のみ警告表示）
         var walls = [
             { dist: box.x1, tx: 0, ty: self.y },
@@ -925,7 +925,7 @@ Tron.render = (function () {
             if (it.kind === 'prism')
                 drawPrism(ctx, P, it.quad, it.z0, it.z1, it.color, it.alpha, false); // kind ごとに必ず設定済み
             else if (it.kind === 'bike')
-                drawTronBike(ctx, P, it.p, it); // kind ごとに必ず設定済み
+                drawLtsBike(ctx, P, it.p, it); // kind ごとに必ず設定済み
             else if (it.kind === 'boom')
                 drawBoom(ctx, P, state, it.p); // kind ごとに必ず設定済み
             else if (it.kind === 'grid') {

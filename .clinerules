@@ -1,12 +1,12 @@
-# tron_4th_model2 開発ルール
+# LIGHT-TRAIL_Striker_v1 開発ルール
 
 ## プロジェクト構成
 - ソースは src/*.ts（編集対象）。js/*.js は tsc の生成物なので直接編集しない
-- 型定義は src/tron.d.ts に集約する（Tron.Player / Tron.GameState / Tron.Config など）
+- 型定義は src/lts.d.ts に集約する（LTS.Player / LTS.GameState / LTS.Config など）
 - index.html は <script src="js/xxx.js"> の読み込み順に依存する（config → audio → input → ai → game → render → ui → main）。順序を変える変更は事前に相談する
 
 ## 言語・方式
-- グローバル名前空間 window.Tron に登録する IIFE 方式を維持する。import / export は使わない（トップレベルに書かない）
+- グローバル名前空間 window.LTS に登録する IIFE 方式を維持する。import / export は使わない（トップレベルに書かない）
 - 既存コードに合わせて var を使う（let/const への一括置換はしない。新規コードでの let/const は可）
 - 外部ライブラリは追加しない（ブラウザ標準APIのみ）
 - 日本語コメントは削除・改変しない。新規コードにも意図が分かる日本語コメントを付ける
@@ -15,8 +15,8 @@
 - tsconfig は strict: true / noImplicitReturns: true。この設定を緩めない
 - 新規コードは最初から型を付ける。any は避け、やむを得ない場合のみ // TODO(type): 理由 を付ける
 - 非nullアサーション（!）は、値が入っている根拠を短いコメントで残す
-- 新しいプロパティ・設定値を追加したら src/tron.d.ts も更新する
-  （例: config.ts に定数を足したら Tron.Config にも追記）
+- 新しいプロパティ・設定値を追加したら src/lts.d.ts も更新する
+  （例: config.ts に定数を足したら LTS.Config にも追記）
 - as unknown as ... の多用は避ける
 
 ## 作業手順
@@ -30,7 +30,7 @@
 ## ゲーム仕様に関わる注意
 - ロジックは 30FPS 固定ステップ。描画とは独立している
 - 座標系: 1cell = 3px、アリーナ 70cell（210px）。ピクセルとセルの混同に注意
-- 状態は state.grid（軌跡セル）と Tron.Player の各プロパティで管理する
+- 状態は state.grid（軌跡セル）と LTS.Player の各プロパティで管理する
 - AI の閾値は config.ts の AI_* 定数に集約されている。マジックナンバーを ai.ts に直書きしない
 - 乱数を使う処理（Math.random）の変更は、挙動の再現性に影響するため報告する
 

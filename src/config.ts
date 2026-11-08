@@ -1,9 +1,9 @@
 /* ============================================================
  * config.js - 定数・仕様値の定義
  * ============================================================ */
-window.Tron = window.Tron || {};
+window.LTS = window.LTS || {};
 
-Tron.config = (function () {
+LTS.config = (function () {
   'use strict';
 
   var FPS = 30;                       // 固定ロジックFPS
@@ -109,7 +109,7 @@ var AI_REVERSE_BLOCK = 8;           // 逆回転禁止フレーム数: 直前の
 var AI_POCKET_CAP = 400;            // 袋小路判定の面積計算の上限（これ以上は十分広いとして打ち切る）
 var AI_POCKET_BLOCK_HALF = 6;       // 仮想壁（入場後に自機軌跡が後方を塞ぐことの近似）の片側長さ（セル）
 var AI_POCKET_INTERVAL = 4;         // クールダウン中の袋小路監視間隔（フレーム）
-var AI_FREERIDE_MIN_SEC = 5;        // 自由走行の発火間隔（下限・秒）: 仕様書 TRON_4th_2.md「5～20秒毎(ランダム)」
+var AI_FREERIDE_MIN_SEC = 5;        // 自由走行の発火間隔（下限・秒）: 仕様書に記載の秒毎(ランダム)」
 var AI_FREERIDE_MAX_SEC = 20;       // 自由走行の発火間隔（上限・秒）
 var AI_SPIRAL_RUN = 2;             // 螺旋防止: 同じ方向への旋回がこの回数以上連続したら、同方向への追加旋回を禁止する（自己軌跡で自分を囲む螺旋 Tracy 事故の防止）
 
@@ -128,7 +128,7 @@ var AI_SPIRAL_RUN = 2;             // 螺旋防止: 同じ方向への旋回が�
    *   TRAIL : 軌跡セルの記録ログ（[TRAIL]。最も大量に出力される）
    *   EVAL  : AI評価の詳細ログ（[DEBUG] AI decide / [DEBUG] AI free ride / [TRAIL-SEG]。毎フレーム出力されうる）
    * 実行時（コンソール）からも切替可能:
-   *   Tron.config.DEBUG.enabled = true;  Tron.config.DEBUG.AI = true;
+   *   LTS.config.DEBUG.enabled = true;  LTS.config.DEBUG.AI = true;
    */
   var DEBUG = {
     enabled: false,   // 総括スイッチ（false なら全カテゴリ出力なし）
@@ -140,8 +140,8 @@ var AI_SPIRAL_RUN = 2;             // 螺旋防止: 同じ方向への旋回が�
   };
 
   // カテゴリ別ログ出力。引数は console.log と同じ（先頭にカテゴリ名を渡す）。
-  //   例: Tron.config.dlog('AI', '[AI_TURN] ...')
-  //   OFF のときは文字列連結も行われないよう、呼び出し側で Tron.config.DEBUG を確認することを推奨する。
+  //   例: LTS.config.dlog('AI', '[AI_TURN] ...')
+  //   OFF のときは文字列連結も行われないよう、呼び出し側で LTS.config.DEBUG を確認することを推奨する。
   function dlog(category: string) {
     if (!DEBUG.enabled || !(DEBUG as any)[category]) return; // TODO(type): category は DEBUG のキー名。DEBUG を添字付き型にして整理する
     var args = Array.prototype.slice.call(arguments, 1);

@@ -1,7 +1,7 @@
-// src/tron.d.ts
+// src/lts.d.ts
 
 interface Window {
-  Tron: {
+  LTS: {
     config?: Config;
     audio?: Audio;
     input?: Input;
@@ -14,7 +14,7 @@ interface Window {
   webkitAudioContext?: typeof AudioContext;
 }
 
-declare namespace Tron {
+declare namespace LTS {
 
   interface Point { x: number; y: number; }
 
@@ -272,9 +272,9 @@ declare namespace Tron {
   }
 }
 
-// Tron 全体の値としての型（window.Tron への代入およびプロパティアクセス用）
+// LTS 全体の値としての型（window.LTS への代入およびプロパティアクセス用）
 // 各モジュールは存在しない場合があるため省略可能（?）とする
-declare var Tron: {
+declare var LTS: {
   config?: Config;
   audio?: Audio;
   input?: Input;

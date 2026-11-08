@@ -12,10 +12,10 @@
  *     （出力セル＝経路距離0＝現在の後端セルのみ）を衝突対象から
  *     除外して出力直後の自機直下セルとの重複による自爆を防止する。
  * ============================================================ */
-window.Tron = window.Tron || {};
-Tron.game = (function () {
+window.LTS = window.LTS || {};
+LTS.game = (function () {
     'use strict';
-    var C = Tron.config;
+    var C = LTS.config;
     var ARENA_CELL = C.ARENA; // グリッドサイズ（70 cell）
     var ARENA_PX = ARENA_CELL * 3; // アリーナの物理サイズ（210 px）
     var SIZE = ARENA_CELL * ARENA_CELL;
@@ -193,8 +193,8 @@ Tron.game = (function () {
             };
             // 5.3 個性システム: CPUは開始時に各25%で抽選（前回結果は引き継がない）
             if (!ps.isHuman) {
-                // Tron.ai が存在しない場合のフォールバック（スクリプト読み込み順やキャッシュ不整合時の保険）
-                if (typeof Tron.ai === 'undefined') {
+                // LTS.ai が存在しない場合のフォールバック（スクリプト読み込み順やキャッシュ不整合時の保険）
+                if (typeof LTS.ai === 'undefined') {
                     var r = Math.random();
                     if (r < 0.25)
                         p.personality = '標準型';
@@ -208,8 +208,8 @@ Tron.game = (function () {
                     p.kimagureAt = 0;
                 }
                 else {
-                    p.personality = Tron.ai.rollPersonality();
-                    p.kimagureSub = p.personality === 'きまぐれ型' ? Tron.ai.rollKimagureSub() : null;
+                    p.personality = LTS.ai.rollPersonality();
+                    p.kimagureSub = p.personality === 'きまぐれ型' ? LTS.ai.rollKimagureSub() : null;
                     p.kimagureAt = 0;
                 }
             }
@@ -226,18 +226,18 @@ Tron.game = (function () {
     function updateCountdown(state) {
         var cf = state.countFrame;
         if (cf > 0 && cf % C.COUNT_STEP === 0 && cf < C.COUNT_STEPS * C.COUNT_STEP) {
-            if (Tron.audio)
-                Tron.audio.beep(cf >= C.COUNT_START_PLAY);
+            if (LTS.audio)
+                LTS.audio.beep(cf >= C.COUNT_START_PLAY);
         }
         else if (cf === 0) {
-            if (Tron.audio)
-                Tron.audio.beep(false);
+            if (LTS.audio)
+                LTS.audio.beep(false);
         }
         if (cf === C.COUNT_START_PLAY) {
             state.phase = 'playing';
             // 走行音ループを開始
-            if (Tron.audio)
-                state.players.forEach(function (p) { Tron.audio.startEngine(p.id); });
+            if (LTS.audio)
+                state.players.forEach(function (p) { LTS.audio.startEngine(p.id); });
         }
         state.countFrame++;
     }
@@ -249,16 +249,16 @@ Tron.game = (function () {
                 continue; // 衝突時は即操作不能（Input Lock）
             var targetDir = -1;
             if (p.isHuman) {
-                var cmd = Tron.input.sample(p.id, p.control);
+                var cmd = LTS.input.sample(p.id, p.control);
                 if (cmd.dir >= 0)
                     targetDir = cmd.dir;
                 else if (cmd.turn)
                     targetDir = (p.dir + (cmd.turn < 0 ? 3 : 1)) % 4;
             }
             else {
-                // Tron.ai が存在しない場合のフォールバック：直進を維持
-                if (typeof Tron.ai !== 'undefined' && typeof Tron.ai.decide !== 'undefined') {
-                    targetDir = Tron.ai.decide(p, state);
+                // LTS.ai が存在しない場合のフォールバック：直進を維持
+                if (typeof LTS.ai !== 'undefined' && typeof LTS.ai.decide !== 'undefined') {
+                    targetDir = LTS.ai.decide(p, state);
                 }
                 else {
                     targetDir = p.dir; // AI なし: 直進維持
@@ -404,9 +404,9 @@ Tron.game = (function () {
         p.spinCells = [];
         p.spinAngle = 0; // バイクの回転角度（ラジアン）
         p.spinSoundCount = 0; // スピン音の繰り返しカウンタ
-        if (Tron.audio) {
-            Tron.audio.spin();
-            Tron.audio.stopEngine(p.id);
+        if (LTS.audio) {
+            LTS.audio.spin();
+            LTS.audio.stopEngine(p.id);
         }
     }
     function advanceSpin(state, p) {
@@ -454,8 +454,8 @@ Tron.game = (function () {
         // スピン中は毎フレームスピン音を再生する（繰り返し感を出す）
         p.spinSoundCount++; // spin 状態では startSpin で設定済み
         if (p.spinSoundCount % 1 === 0) {
-            if (Tron.audio)
-                Tron.audio.spin();
+            if (LTS.audio)
+                LTS.audio.spin();
         }
         if (p.spinMoved >= p.spinDist)
             startExplosion(state, p); // スピン移動完了後、爆発へ
@@ -488,9 +488,9 @@ Tron.game = (function () {
             growing: true
         };
         p.turnDir = null;
-        if (Tron.audio) {
-            Tron.audio.explosion();
-            Tron.audio.stopEngine(p.id);
+        if (LTS.audio) {
+            LTS.audio.explosion();
+            LTS.audio.stopEngine(p.id);
         }
     }
     function updateExplosions(state) {
@@ -639,8 +639,8 @@ Tron.game = (function () {
         state.ended = true;
         state.winner = winner;
         state.phase = 'ended';
-        if (Tron.audio)
-            Tron.audio.stopAll(); // 勝者確定時に全走行音・効果音を停止
+        if (LTS.audio)
+            LTS.audio.stopAll(); // 勝者確定時に全走行音・効果音を停止
     }
     function checkEnd(state) {
         if (state.ended)

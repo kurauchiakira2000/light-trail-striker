@@ -3,13 +3,13 @@
  *  7.1 参加人数(2〜6) / 名前・操作タイプ・ネオンカラー・人間/CPU
  *      戦績（勝利数）表示 / 個性の表示ON/OFF / ゲームスタート
  * ============================================================ */
-window.Tron = window.Tron || {};
+window.LTS = window.LTS || {};
 
-Tron.ui = (function () {
+LTS.ui = (function () {
   'use strict';
 
-  var C: Tron.Config = Tron.config;
-  var STORE_KEY: string = 'tron3rd_next_wins_v1';
+  var C: LTS.Config = LTS.config;
+  var STORE_KEY: string = 'lts_wins_v1';
 
   var els: {
     lobby: HTMLElement;
@@ -24,7 +24,7 @@ Tron.ui = (function () {
     retryBtn: HTMLButtonElement;
     backBtn: HTMLButtonElement;
   };
-  var rowData: Tron.PlayerRowData[] = [];      // スロット毎の設定（人数変更時も保持）
+  var rowData: LTS.PlayerRowData[] = [];      // スロット毎の設定（人数変更時も保持）
   var onStartCb: ((settings: any) => void) | null = null;
 
   /* ---------------- 戦績（localStorage） ---------------- */
@@ -70,8 +70,8 @@ Tron.ui = (function () {
   }
 
   /* ---------------- プレイヤー行の生成 ---------------- */
-  function defaultData(i: number): Tron.PlayerRowData {
-    var isTouch = Tron.input.isTouch;
+  function defaultData(i: number): LTS.PlayerRowData {
+    var isTouch = LTS.input.isTouch;
     return {
       name: (i === 0 ? 'プレイヤー1' : 'CPU' + i),
       isHuman: i === 0,
@@ -176,7 +176,7 @@ Tron.ui = (function () {
   }
 
   /* ---------------- 設定の収集 ---------------- */
-  function getSettings(): { count: number; showPersonality: boolean; players: Tron.PlayerRowData[] } {
+  function getSettings(): { count: number; showPersonality: boolean; players: LTS.PlayerRowData[] } {
     var count = parseInt(els.count.value, 10);
     var players = [];
     for (var i = 0; i < count; i++) {
@@ -238,7 +238,7 @@ Tron.ui = (function () {
     });
     els.backBtn.addEventListener('click', function () {
       showLobby();
-      if (Tron.main && Tron.main.stop) Tron.main.stop();
+      if (LTS.main && LTS.main.stop) LTS.main.stop();
     });
 
     buildRows(parseInt(els.count.value, 10));

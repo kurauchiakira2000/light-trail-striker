@@ -10,8 +10,8 @@
  *   6.[マウス左クリック=左折 / 右クリック=右折]
  *  6.2 スマホ: タイプA=スワイプ / タイプB=仮想十字ボタン
  * ============================================================ */
-window.Tron = window.Tron || {};
-Tron.input = (function () {
+window.LTS = window.LTS || {};
+LTS.input = (function () {
     'use strict';
     // キーボード: スキーム -> {左折, 右折} の code
     var KEYMAP = {

@@ -6,9 +6,9 @@
  *  4. 爆発音: ノイズ交じりの電子爆発音
  *  5. 勝者確定時: 全走行音・効果音を停止（消音）
  * ============================================================ */
-window.Tron = window.Tron || {};
+window.LTS = window.LTS || {};
 
-Tron.audio = (function () {
+LTS.audio = (function () {
   'use strict';
 
   var ctx: AudioContext | null = null;

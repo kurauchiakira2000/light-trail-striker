@@ -3,10 +3,10 @@
  * main.js - 起動 / 固定タイムステップのゲームループ / 画面遷移
  *  2. 30FPS固定デルタタイム（1/30秒）でロジック更新、描画は独立
  * ============================================================ */
-window.Tron = window.Tron || {};
-Tron.main = (function () {
+window.LTS = window.LTS || {};
+LTS.main = (function () {
     'use strict';
-    var C = Tron.config;
+    var C = LTS.config;
     var DT_MS = 1000 / C.FPS; // 約33.33ms
     var state = null;
     var settings = null;
@@ -20,29 +20,29 @@ Tron.main = (function () {
         console.clear(); // ゲームスタート時にコンソールをクリア
         settings = s;
         // Web Audio はユーザー操作（スタート押下）で初期化
-        if (Tron.audio) {
-            Tron.audio.init();
-            Tron.audio.resume();
+        if (LTS.audio) {
+            LTS.audio.init();
+            LTS.audio.resume();
         }
-        if (Tron.input)
-            Tron.input.reset();
+        if (LTS.input)
+            LTS.input.reset();
         // 個性の抽選・初期位置のランダム決定は createGame 内（リトライ時も再抽選）
-        state = Tron.game.createGame(settings);
+        state = LTS.game.createGame(settings);
         var container = document.getElementById('viewports');
         container.innerHTML = '';
-        viewports = Tron.render.createViewports(settings.count, container);
+        viewports = LTS.render.createViewports(settings.count, container);
         // スマホ操作（タイプA=スワイプ / タイプB=仮想十字ボタン）を自機ビューポートへ
         viewports.forEach(function (vp) {
             var ps = settings.players[vp.id]; // startGame 後の running 中のみ参照
             if (!ps.isHuman)
                 return;
             if (ps.control === 'swipe')
-                Tron.input.attachSwipe(vp.id, vp.canvas);
+                LTS.input.attachSwipe(vp.id, vp.canvas);
             else if (ps.control === 'dpad')
-                Tron.input.attachDpad(vp.id, vp.el);
+                LTS.input.attachDpad(vp.id, vp.el);
         });
-        Tron.ui.showStage();
-        Tron.ui.hideResult();
+        LTS.ui.showStage();
+        LTS.ui.hideResult();
         layout();
         acc = 0;
         last = performance.now();
@@ -52,25 +52,25 @@ Tron.main = (function () {
         if (!viewports.length)
             return;
         var stage = document.getElementById('stage');
-        Tron.render.layout(viewports, stage.clientWidth, stage.clientHeight);
+        LTS.render.layout(viewports, stage.clientWidth, stage.clientHeight);
     }
     /* ---------------- 勝敗処理 ---------------- */
     function onGameEnd() {
         if (state.winner) {
-            Tron.ui.recordWin(state.winner.name);
-            Tron.ui.setResult(state.winner.name + ' の勝利！');
+            LTS.ui.recordWin(state.winner.name);
+            LTS.ui.setResult(state.winner.name + ' の勝利！');
         }
         else {
-            Tron.ui.setResult('引き分け（DRAW）');
+            LTS.ui.setResult('引き分け（DRAW）');
         }
-        Tron.ui.showResult();
+        LTS.ui.showResult();
     }
     /* ---------------- 固定ループ ---------------- */
     function loop(now) {
         requestAnimationFrame(loop);
         // [ESC] で一時停止/再開をトグル
-        if (running && state && Tron.input && typeof Tron.input.samplePause === 'function') {
-            if (Tron.input.samplePause()) {
+        if (running && state && LTS.input && typeof LTS.input.samplePause === 'function') {
+            if (LTS.input.samplePause()) {
                 paused = !paused;
             }
         }
@@ -81,7 +81,7 @@ Tron.main = (function () {
                 // 1/30秒刻みの固定間隔でロジック更新（デバイス性能に依存しない）
                 var iter = 0;
                 while (acc >= DT_MS && iter < 5) {
-                    Tron.game.step(state);
+                    LTS.game.step(state);
                     acc -= DT_MS;
                     iter++;
                 }
@@ -97,7 +97,7 @@ Tron.main = (function () {
                 last = now;
             }
             // 描画はロジックと独立に毎フレーム実行（一時停止中も描画継続）
-            Tron.render.draw(state, viewports, { showPersonality: settings.showPersonality }); // running 中は state/settings が非 null
+            LTS.render.draw(state, viewports, { showPersonality: settings.showPersonality }); // running 中は state/settings が非 null
         }
         else {
             last = now;
@@ -105,8 +105,8 @@ Tron.main = (function () {
     }
     /* ---------------- 起動 ---------------- */
     function boot() {
-        Tron.input.init();
-        Tron.ui.init({ onStart: startGame });
+        LTS.input.init();
+        LTS.ui.init({ onStart: startGame });
         window.addEventListener('resize', function () { layout(); });
         window.addEventListener('orientationchange', function () { setTimeout(layout, 100); });
         requestAnimationFrame(loop);
