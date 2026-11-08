@@ -1,0 +1,21 @@
+========================================
+AI benchmark  games=60  seedBase=20260101  gamesPerN=12
+----------------------------------------
+TOTAL CRASHES      : 206  (3.43 per game)
+  other-trail   : 112  (186.7% of games)
+  other-bike    : 84  (140.0% of games)
+  explosion     : 8  (13.3% of games)
+  self-trail    : 2  (3.3% of games)
+  wall          : 0  (0.0% of games)
+SELF-TRAIL RATE    : 2  (0.033 per game)  <= MINIMIZE
+----------------------------------------
+turns / game       : 6.4   <= lower = less zigzag
+avg leg (frames)   : 81.8   (min 1)
+leg histogram      : 1-4:15 / 5-8:1 / 9-12:0 / 13+:337   (spec 5.2-6: legs < 12 must be rare)
+short legs (<12)   : 16  (4.5% of legs)
+avg game frames    : 415  (13.8s)
+wins/draws/timeout : 40 / 20 / 0
+----------------------------------------
+SPEC 5.2 AVOIDABLE : 116 of 206 crashes   (0 is ideal)
+AI stats           : turn=382 emerg=0 hold=36215 margin=5191
+========================================

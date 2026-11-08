@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>ライトサイクルバトル</title>
+<link rel="stylesheet" href="css/style.css?v=2">
+</head>
+<body>
+<div id="app">
+
+  <!-- ================= 控室（ロビー画面） ================= -->
+  <section id="lobby" class="screen">
+    <div class="lobby-panel">
+      <h1 class="lobby-title">ライトサイクルバトル</h1>
+      <p class="lobby-sub">TRON LIGHT CYCLE — TPSビュー・リアルタイム対戦</p>
+
+      <div class="lobby-row global-row">
+        <label class="field">
+          <span class="field-label">参加人数</span>
+          <select id="playerCount">
+            <option value="2">2人</option>
+            <option value="3">3人</option>
+            <option value="4" selected>4人</option>
+            <option value="5">5人</option>
+            <option value="6">6人</option>
+          </select>
+        </label>
+        <label class="check-field">
+          <input type="checkbox" id="showPersonality" checked>
+          <span>個性の表示 ON / OFF</span>
+        </label>
+      </div>
+
+      <div id="playerRows" class="player-rows"><!-- JSで生成 --></div>
+
+      <div class="wins-box">
+        <h2 class="wins-title">これまでの戦績（勝利数）</h2>
+        <ul id="winsList" class="wins-list"></ul>
+      </div>
+
+      <button id="startBtn" class="neon-btn" type="button">ゲームスタート</button>
+    </div>
+  </section>
+
+  <!-- ================= ゲーム画面 ================= -->
+  <section id="stage" class="screen hidden">
+    <div id="viewports"></div>
+    <div id="resultOverlay" class="result-overlay hidden">
+      <div class="result-panel">
+        <div id="resultText" class="result-text"></div>
+        <div class="result-buttons">
+          <button id="retryBtn" class="neon-btn" type="button">もう一度</button>
+          <button id="backLobbyBtn" class="neon-btn secondary" type="button">控室へ戻る</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</div>
+
+<script src="js/config.js?v=7"></script>
+<script src="js/audio.js?v=2"></script>
+<script src="js/input.js?v=3"></script>
+<script src="js/ai.js?v=29"></script>
+<script src="js/game.js?v=8"></script>
+<script src="js/render.js?v=18"></script>
+<script src="js/ui.js?v=2"></script>
+<script src="js/main.js?v=3"></script>
+</body>
+</html>

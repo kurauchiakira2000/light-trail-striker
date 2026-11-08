@@ -1,0 +1,10 @@
+self-trail crashes      : 31
+missed deep-safe alt    : 23  (74.2% of self-trail crashes)
+  p1 crash@615 missed@465 deepS=18,45,11 ahead=18,-1,11 chose=1
+  p1 crash@1410 missed@1232 deepS=7,11,45 ahead=7,11,-1 chose=0
+  p3 crash@1429 missed@1267 deepS=8,3,48 ahead=8,3,-1 chose=3
+  p3 crash@697 missed@515 deepS=7,6,30 ahead=7,6,30 chose=0
+  p0 crash@542 missed@385 deepS=11,11,44 ahead=11,11,-1 chose=3
+  p1 crash@871 missed@721 deepS=20,38,27 ahead=-1,-1,-1 chose=2
+  p0 crash@510 missed@357 deepS=11,48,13 ahead=-1,-1,-1 chose=2
+  p1 crash@869 missed@699 deepS=11,48,11 ahead=-1,-1,-1 chose=2
