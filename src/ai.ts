@@ -1171,8 +1171,8 @@ Tron.ai = (function () {
             frIdx = safeIndices[Math.floor(Math.random() * safeIndices.length)];
           }
           var frNxt: number = cands[frIdx];
-          var frSafe = safeSteps(frNxt as unknown as Tron.Point, frNxt, self, state, false); // TODO(type): frNxt is direction number, not Point; original JS passes number as fromPos
-          var frDeep = safeStepsStatic(frNxt as unknown as Tron.Point, frNxt, self, state, false, C.AI_DEEP_SAFE_LOOKAHEAD); // TODO(type): same as above
+          var frSafe = safeSteps(nxts[frIdx], frNxt, self, state, false);
+          var frDeep = safeStepsStatic(nxts[frIdx], frNxt, self, state, false, C.AI_DEEP_SAFE_LOOKAHEAD);
           // 安全な自由走行方向のみ評価（3ステップ以内の衝突を回避）
           if (frSafe > 2 && frDeep > 10) {
             bestDir = frNxt;
