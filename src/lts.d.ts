@@ -133,10 +133,10 @@ declare namespace LTS {
   interface Input {
     init(): void;
     reset(): void;
-    sample(playerId: string, control: string): { dir: number; turn: number };
+    sample(playerId: number, control: string): { dir: number; turn: number };
     samplePause(): boolean;
-    attachSwipe(playerId: string, el: HTMLElement): void;
-    attachDpad(playerId: string, container: HTMLElement): void;
+    attachSwipe(playerId: number, el: HTMLElement): void;
+    attachDpad(playerId: number, container: HTMLElement): void;
     isTouch: boolean;
   }
 
@@ -158,6 +158,8 @@ declare namespace LTS {
     layout(viewports: Viewport[], totalW: number, totalH: number): void;
     viewportRects(n: number): { x: number; y: number; w: number; h: number }[];
     draw(state: GameState, viewports: Viewport[], opts?: { showPersonality?: boolean }): void;
+    onTurnEvent(id: number, fromDir: number, toDir: number, frame: number): void;
+    resetView(): void;
   }
 
   // ui.js: 控室（ロビー）/ 結果画面 / 戦績管理
@@ -273,15 +275,7 @@ declare namespace LTS {
     dpr: number;
   }
 
-  // render.js: 描画側のビュー状態
-  interface Render {
-    onTurnEvent(id: number, fromDir: number, toDir: number): void;
-    resetView(): void;
-    draw(state: GameState, viewports: Viewport[], opts?: { showPersonality?: boolean }): void;
-    createViewports(count: number, container: HTMLElement): Viewport[];
-    layout(viewports: Viewport[], totalW: number, totalH: number): void;
-    viewportRects(n: number): { x: number; y: number; w: number; h: number }[];
-  }
+
 
   // render.js: TPSプロジェクタ
   interface TPSProjector {

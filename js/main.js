@@ -74,17 +74,17 @@ LTS.main = (function () {
                 continue;
             switch (ev.type) {
                 case 'turn':
-                    LTS.render.onTurnEvent(ev.id, ev.fromDir, ev.toDir);
+                    LTS.render.onTurnEvent(ev.id, ev.fromDir, ev.toDir, state.frame);
                     break; // turn は audio 未定義でも処理
                 case 'beep':
                     LTS.audio.beep(ev.isGo);
-                    break; // beep イベントでは isGo が必ず設定済み
+                    break;
                 case 'engineStart':
                     LTS.audio.startEngine(ev.id);
-                    break; // engineStart では id が必ず設定済み
+                    break;
                 case 'engineStop':
                     LTS.audio.stopEngine(ev.id);
-                    break; // engineStop では id が必ず設定済み
+                    break;
                 case 'spin':
                     LTS.audio.spin();
                     break;

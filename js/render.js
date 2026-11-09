@@ -19,7 +19,6 @@ LTS.render = (function () {
     // game.ts から 'turn' イベント経由で onTurnEvent() が呼ばれて設定される。
     var viewTurn = {};
     // 直前の draw() で見た state.frame（onTurnEvent 呼び出し時に使用）。
-    var currentFrame = 0;
     function cellIdx(x, y) { return y * ARENA_CELL + x; }
     function cellOf(v) { return Math.floor(v / 3 + 0.5); } // ピクセル→セルインデックス（1cell=3px）
     /* ---------------- ビューポート管理 ---------------- */
@@ -964,16 +963,15 @@ LTS.render = (function () {
         drawIndicators(ctx, P, state, self, w, h);
     }
     // プレイヤーの方向転換イベントを受け取り、表示用の回転エフェクト状態を設定する。
-    // dispatchEvents() から呼ばれる。currentFrame は draw() の直前で state.frame に更新済み。
-    function onTurnEvent(id, fromDir, toDir) {
-        viewTurn[id] = { frames: C.TURN_EFFECT_FRAMES, toDir: toDir, fromDir: fromDir, frame: currentFrame };
+    // dispatchEvents() から呼ばれる。
+    function onTurnEvent(id, fromDir, toDir, frame) {
+        viewTurn[id] = { frames: C.TURN_EFFECT_FRAMES, toDir: toDir, fromDir: fromDir, frame: frame };
     }
     // 表示状態をクリアする（ゲーム開始時などに呼ばれる）。
     function resetView() {
         viewTurn = {};
     }
     function draw(state, viewports, opts) {
-        currentFrame = state.frame;
         for (var i = 0; i < viewports.length; i++) {
             drawViewport(state, viewports[i], opts || {});
         }

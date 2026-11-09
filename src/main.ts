@@ -74,10 +74,10 @@ function dispatchEvents(state: LTS.GameState): void {
     var ev = state.events[i];
     if (!LTS.audio && ev.type !== 'turn') continue;
     switch (ev.type) {
-      case 'turn': LTS.render.onTurnEvent(ev.id, ev.fromDir, ev.toDir); break; // turn は audio 未定義でも処理
-      case 'beep': LTS.audio.beep(ev.isGo!); break; // beep イベントでは isGo が必ず設定済み
-      case 'engineStart': LTS.audio.startEngine(ev.id!); break; // engineStart では id が必ず設定済み
-      case 'engineStop': LTS.audio.stopEngine(ev.id!); break; // engineStop では id が必ず設定済み
+      case 'turn': LTS.render.onTurnEvent(ev.id, ev.fromDir, ev.toDir, state.frame); break; // turn は audio 未定義でも処理
+      case 'beep': LTS.audio.beep(ev.isGo); break;
+      case 'engineStart': LTS.audio.startEngine(ev.id); break;
+      case 'engineStop': LTS.audio.stopEngine(ev.id); break;
       case 'spin': LTS.audio.spin(); break;
       case 'explosion': LTS.audio.explosion(); break;
       case 'stopAll': LTS.audio.stopAll(); break;
