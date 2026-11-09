@@ -9,6 +9,8 @@ const FILES = ['config.js', 'rng.js', 'ai.js', 'game.js', 'driver.js'];
 const QUICK = process.argv.includes('--quick');
 const COUNTS = QUICK ? [2, 4] : [2, 3, 4, 6];
 const SEEDS  = QUICK ? 3 : 10;
+const STATS_SEEDS = 100;
+const STATS_COUNT = 4;
 const BASELINE = path.join(__dirname, QUICK ? 'baseline-quick.json' : 'baseline.json');
 
 // ブラウザ環境の最小限の代用(ソースは `window.LTS = window.LTS || {}` で始まるため)
@@ -116,6 +118,7 @@ function summarizeDetail(results) {
 
 const mode = process.argv.includes('--save') ? '--save'
            : process.argv.includes('--check') ? '--check'
+           : process.argv.includes('--stats') ? '--stats'
            : null;
 const t0 = Date.now();
 const results = runAll();
@@ -140,4 +143,27 @@ if (mode === '--save') {
   }
   console.log(diff === 0 ? '✔ 完全一致' : `✘ 不一致 ${diff}/${base.length} 試合`);
   process.exit(diff === 0 ? 0 : 1);
+} else if (mode === '--stats') {
+  const statsResults = [];
+  for (let seed = 1; seed <= STATS_SEEDS; seed++) {
+    statsResults.push(runMatch(STATS_COUNT, seed));
+    if (seed % 10 === 0) {
+      console.log(`${seed}/${STATS_SEEDS}`);
+    }
+  }
+
+  // 結果要約をコンソールとファイルに出力
+  const logLines = [];
+  const origLog = console.log;
+  console.log = (...args) => {
+    origLog.apply(console, args);
+    logLines.push(args.map(String).join(' '));
+  };
+  summarize(statsResults);
+  summarizeDetail(statsResults);
+  console.log = origLog;
+
+  const statsPath = path.join(__dirname, 'stats-latest.txt');
+  fs.writeFileSync(statsPath, logLines.join('\n') + '\n');
+  console.log(`結果を ${statsPath} に書き出しました`);
 }
