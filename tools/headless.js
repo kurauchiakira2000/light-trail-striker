@@ -121,10 +121,13 @@ const mode = process.argv.includes('--save') ? '--save'
            : process.argv.includes('--stats') ? '--stats'
            : null;
 const t0 = Date.now();
-const results = runAll();
-console.log(`実行時間 ${((Date.now() - t0) / 1000).toFixed(1)}s`);
-summarize(results);
-summarizeDetail(results);
+let results = null;
+if (mode !== '--stats') {
+  results = runAll();
+  console.log(`実行時間 ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+  summarize(results);
+  summarizeDetail(results);
+}
 
 if (mode === '--save') {
   fs.writeFileSync(BASELINE, JSON.stringify(results));
@@ -144,6 +147,7 @@ if (mode === '--save') {
   console.log(diff === 0 ? '✔ 完全一致' : `✘ 不一致 ${diff}/${base.length} 試合`);
   process.exit(diff === 0 ? 0 : 1);
 } else if (mode === '--stats') {
+  const t0Stats = Date.now();
   const statsResults = [];
   for (let seed = 1; seed <= STATS_SEEDS; seed++) {
     statsResults.push(runMatch(STATS_COUNT, seed));
@@ -151,6 +155,7 @@ if (mode === '--save') {
       console.log(`${seed}/${STATS_SEEDS}`);
     }
   }
+  console.log(`実行時間 ${((Date.now() - t0Stats) / 1000).toFixed(1)}s`);
 
   // 結果要約をコンソールとファイルに出力
   const logLines = [];
