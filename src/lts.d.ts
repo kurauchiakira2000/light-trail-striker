@@ -4,6 +4,7 @@ interface Window {
   LTS: {
     config?: Config;
     rng?: Rng;
+    driver?: Driver;
     audio?: Audio;
     input?: Input;
     ai?: AI;
@@ -90,6 +91,11 @@ declare namespace LTS {
     seed(s: number): void;
   }
 
+  // driver.js: 入力・AI からコマンドを収集
+  interface Driver {
+    collectCommands(state: GameState): number[];
+  }
+
   // game.js: ゲーム内イベント（音声等の副作用は dispatch 側で処理）
   type GameEvent =
     | { type: 'beep'; isGo: boolean }
@@ -135,7 +141,9 @@ declare namespace LTS {
   // game.js: ゲーム状態とロジック
   interface Game {
     createGame(settings: any): GameState;
-    step(state: GameState): void;
+    step(state: GameState, commands?: number[]): void;
+    beginFrame(state: GameState): boolean;
+    advance(state: GameState, commands: number[]): void;
     bikeBox(p: Player): { x1: number; x2: number; y1: number; y2: number };
     trailAlpha(p: Player): number;
     cellIdx(x: number, y: number): number;
@@ -295,6 +303,7 @@ declare namespace LTS {
 declare var LTS: {
   config?: Config;
   rng?: Rng;
+  driver?: Driver;
   audio?: Audio;
   input?: Input;
   ai?: AI;

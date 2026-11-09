@@ -103,7 +103,7 @@ function dispatchEvents(state: LTS.GameState): void {
         // 1/30秒刻みの固定間隔でロジック更新（デバイス性能に依存しない）
         var iter: number = 0;
         while (acc >= DT_MS && iter < 5) {
-          LTS.game.step(state);
+          if (LTS.game.beginFrame(state)) { LTS.game.advance(state, LTS.driver.collectCommands(state)); }
           dispatchEvents(state);
           acc -= DT_MS;
           iter++;

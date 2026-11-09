@@ -244,28 +244,12 @@ LTS.game = (function () {
         state.countFrame++;
     }
     /* ---------------- 入力適用（人間 / CPU） ---------------- */
-    function applyInputs(state) {
+    function applyInputs(state, commands) {
         for (var i = 0; i < state.players.length; i++) {
             var p = state.players[i];
             if (p.state !== 'ride')
                 continue; // 衝突時は即操作不能（Input Lock）
-            var targetDir = -1;
-            if (p.isHuman) {
-                var cmd = LTS.input.sample(p.id, p.control);
-                if (cmd.dir >= 0)
-                    targetDir = cmd.dir;
-                else if (cmd.turn)
-                    targetDir = (p.dir + (cmd.turn < 0 ? 3 : 1)) % 4;
-            }
-            else {
-                // LTS.ai が存在しない場合のフォールバック：直進を維持
-                if (typeof LTS.ai !== 'undefined' && typeof LTS.ai.decide !== 'undefined') {
-                    targetDir = LTS.ai.decide(p, state);
-                }
-                else {
-                    targetDir = p.dir; // AI なし: 直進維持
-                }
-            }
+            var targetDir = commands[p.id];
             if (targetDir < 0 || targetDir === p.dir)
                 continue;
             // 180度反転（逆走自爆）は絶対入力禁止
@@ -654,31 +638,51 @@ LTS.game = (function () {
             endGame(state, alive[0]); // 最後まで生存した1人が勝利
         }
     }
-    /* ---------------- メイン更新（1サイクル = 1/30秒） ---------------- */
-    function step(state) {
+    /* ---------------- フレーム開始判定 ---------------- */
+    // このフレームでロジックを進めるべきかを返す。ended / 非playing は false。
+    // 本当の更新（applyInputs → moveRiders → … → checkEnd）は advance() で行う。
+    function beginFrame(state) {
         if (state.ended)
-            return;
+            return false;
         state.frame++;
         if (state.phase === 'countdown') {
             updateCountdown(state);
-            return;
+            return false;
         }
         if (state.phase !== 'playing')
-            return;
+            return false;
         state.playFrame++; // テールウィンドウ判定基準（走行フレーム）
         // GO! 表示中のカウントダウン表示継続（1秒）
         if (state.countFrame < C.COUNT_STEPS * C.COUNT_STEP)
             state.countFrame++;
-        applyInputs(state); // 人間入力 / CPU思考
+        return true;
+    }
+    /* ---------------- フレーム進行 ---------------- */
+    function advance(state, commands) {
+        applyInputs(state, commands); // 人間入力 / CPU思考
         moveRiders(state); // 自動走行・軌跡生成
         checkCollisions(state); // 衝突 → スピン
         updateExplosions(state); // 爆発拡大縮小・誘発判定
         updateFade(state); // 軌跡フェードアウト
         checkEnd(state); // 勝敗決定
     }
+    /* ---------------- メイン更新（1サイクル = 1/30秒） ----------------
+     * 互換用: commands 未指定なら全員 -1（直進維持/操作なし）として advance する。 */
+    function step(state, commands) {
+        if (!beginFrame(state))
+            return;
+        if (commands === undefined) {
+            commands = [];
+            for (var i = 0; i < state.players.length; i++)
+                commands.push(-1);
+        }
+        advance(state, commands);
+    }
     return {
         createGame: createGame,
         step: step,
+        beginFrame: beginFrame,
+        advance: advance,
         bikeBox: bikeBox,
         trailAlpha: trailAlpha,
         cellIdx: cellIdx,

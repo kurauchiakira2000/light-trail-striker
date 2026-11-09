@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 
 const OUT_DIR = path.join(__dirname, '..', 'js');
-const FILES = ['config.js', 'rng.js', 'ai.js', 'game.js'];
+const FILES = ['config.js', 'rng.js', 'ai.js', 'game.js', 'driver.js'];
 //const BASELINE = path.join(__dirname, 'baseline.json');
 const QUICK = process.argv.includes('--quick');
 const COUNTS = QUICK ? [2, 4] : [2, 3, 4, 6];
@@ -36,8 +36,10 @@ function runMatch(count, seed) {
   }
   const state = LTS.game.createGame({ count, showPersonality: false, players });
   const personalities = state.players.map(p => p.personality);
-  while (!state.ended && state.frame < MAX_FRAMES) { LTS.game.step(state); state.events.length = 0; }
-  state.events.length = 0;
+  while (!state.ended && state.frame < MAX_FRAMES) {
+    if (LTS.game.beginFrame(state)) LTS.game.advance(state, LTS.driver.collectCommands(state));
+    state.events.length = 0;
+  }
   return {
     count, seed,
     frame: state.frame,
