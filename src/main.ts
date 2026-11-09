@@ -67,7 +67,24 @@ LTS.main = (function () {
     LTS.ui.showResult();
   }
 
-  /* ---------------- 固定ループ ---------------- */
+  // キューイングされたゲーム内イベントを audio などに dispatch し、キューをクリアする。
+function dispatchEvents(state: LTS.GameState): void {
+  for (var i = 0; i < state.events.length; i++) {
+    var ev = state.events[i];
+    if (!LTS.audio) continue;
+    switch (ev.type) {
+      case 'beep': LTS.audio.beep(ev.isGo!); break; // beep イベントでは isGo が必ず設定済み
+      case 'engineStart': LTS.audio.startEngine(ev.id!); break; // engineStart では id が必ず設定済み
+      case 'engineStop': LTS.audio.stopEngine(ev.id!); break; // engineStop では id が必ず設定済み
+      case 'spin': LTS.audio.spin(); break;
+      case 'explosion': LTS.audio.explosion(); break;
+      case 'stopAll': LTS.audio.stopAll(); break;
+    }
+  }
+  state.events.length = 0;
+}
+
+/* ---------------- 固定ループ ---------------- */
   function loop(now: number): void {
     requestAnimationFrame(loop);
 
@@ -87,6 +104,7 @@ LTS.main = (function () {
         var iter: number = 0;
         while (acc >= DT_MS && iter < 5) {
           LTS.game.step(state);
+          dispatchEvents(state);
           acc -= DT_MS;
           iter++;
         }

@@ -36,7 +36,8 @@ function runMatch(count, seed) {
   }
   const state = LTS.game.createGame({ count, showPersonality: false, players });
   const personalities = state.players.map(p => p.personality);
-  while (!state.ended && state.frame < MAX_FRAMES) LTS.game.step(state);
+  while (!state.ended && state.frame < MAX_FRAMES) { LTS.game.step(state); state.events.length = 0; }
+  state.events.length = 0;
   return {
     count, seed,
     frame: state.frame,

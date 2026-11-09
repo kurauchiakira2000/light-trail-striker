@@ -22,6 +22,10 @@ LTS.game = (function () {
     /* ---------------- ユーティリティ ---------------- */
     function cellIdx(x, y) { return y * ARENA_CELL + x; }
     function cellOf(v) { return Math.floor(v / 3 + 0.5); } // ピクセル→セルインデックス（1cell=3px）
+    // ゲーム内イベントを記録。音声などの副作用は main.ts / headless.js 側の dispatch で処理する。
+    function emit(state, ev) {
+        state.events.push(ev);
+    }
     function markCell(state, x, y, id) {
         if (x < 0 || x >= ARENA_CELL || y < 0 || y >= ARENA_CELL)
             return;
@@ -158,7 +162,8 @@ LTS.game = (function () {
             settings: settings,
             ended: false,
             winner: null, // 勝者プレイヤー or null（引き分け）
-            resultShown: false
+            resultShown: false,
+            events: []
         };
         for (var k = 0; k < settings.count; k++) {
             var ps = settings.players[k];
@@ -226,18 +231,15 @@ LTS.game = (function () {
     function updateCountdown(state) {
         var cf = state.countFrame;
         if (cf > 0 && cf % C.COUNT_STEP === 0 && cf < C.COUNT_STEPS * C.COUNT_STEP) {
-            if (LTS.audio)
-                LTS.audio.beep(cf >= C.COUNT_START_PLAY);
+            emit(state, { type: 'beep', isGo: cf >= C.COUNT_START_PLAY });
         }
         else if (cf === 0) {
-            if (LTS.audio)
-                LTS.audio.beep(false);
+            emit(state, { type: 'beep', isGo: false });
         }
         if (cf === C.COUNT_START_PLAY) {
             state.phase = 'playing';
             // 走行音ループを開始
-            if (LTS.audio)
-                state.players.forEach(function (p) { LTS.audio.startEngine(p.id); });
+            state.players.forEach(function (p) { emit(state, { type: 'engineStart', id: p.id }); });
         }
         state.countFrame++;
     }
@@ -404,10 +406,8 @@ LTS.game = (function () {
         p.spinCells = [];
         p.spinAngle = 0; // バイクの回転角度（ラジアン）
         p.spinSoundCount = 0; // スピン音の繰り返しカウンタ
-        if (LTS.audio) {
-            LTS.audio.spin();
-            LTS.audio.stopEngine(p.id);
-        }
+        emit(state, { type: 'spin' });
+        emit(state, { type: 'engineStop', id: p.id });
     }
     function advanceSpin(state, p) {
         // 軌跡出力点＝後端から1px後ろ（startSpin の p.path.push と同一基準）
@@ -454,8 +454,7 @@ LTS.game = (function () {
         // スピン中は毎フレームスピン音を再生する（繰り返し感を出す）
         p.spinSoundCount++; // spin 状態では startSpin で設定済み
         if (p.spinSoundCount % 1 === 0) {
-            if (LTS.audio)
-                LTS.audio.spin();
+            emit(state, { type: 'spin' });
         }
         if (p.spinMoved >= p.spinDist)
             startExplosion(state, p); // スピン移動完了後、爆発へ
@@ -488,10 +487,8 @@ LTS.game = (function () {
             growing: true
         };
         p.turnDir = null;
-        if (LTS.audio) {
-            LTS.audio.explosion();
-            LTS.audio.stopEngine(p.id);
-        }
+        emit(state, { type: 'explosion' });
+        emit(state, { type: 'engineStop', id: p.id });
     }
     function updateExplosions(state) {
         for (var i = 0; i < state.players.length; i++) {
@@ -639,8 +636,7 @@ LTS.game = (function () {
         state.ended = true;
         state.winner = winner;
         state.phase = 'ended';
-        if (LTS.audio)
-            LTS.audio.stopAll(); // 勝者確定時に全走行音・効果音を停止
+        emit(state, { type: 'stopAll' }); // 勝者確定時に全走行音・効果音を停止
     }
     function checkEnd(state) {
         if (state.ended)

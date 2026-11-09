@@ -90,13 +90,22 @@ declare namespace LTS {
     seed(s: number): void;
   }
 
+  // game.js: ゲーム内イベント（音声等の副作用は dispatch 側で処理）
+  type GameEvent =
+    | { type: 'beep'; isGo: boolean }
+    | { type: 'engineStart'; id: number }
+    | { type: 'engineStop'; id: number }
+    | { type: 'spin' }
+    | { type: 'explosion' }
+    | { type: 'stopAll' };
+
   // audio.js: Web Audio API によるサウンド生成
   interface Audio {
     init(): void;
     ready(): boolean;
     beep(isGo: boolean): void;
-    startEngine(id: string): void;
-    stopEngine(id: string): void;
+    startEngine(id: number): void;
+    stopEngine(id: number): void;
     spin(): void;
     explosion(): void;
     stopAll(): void;
@@ -240,6 +249,7 @@ declare namespace LTS {
     ended: boolean;
     winner: Player | null;
     resultShown: boolean;
+    events: GameEvent[];          // 1フレーム分のゲーム内イベント（音声などは dispatch 側で処理）
     crashLog?: any[];             // game.js logCrash が追加
   }
 
