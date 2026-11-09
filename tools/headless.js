@@ -5,7 +5,11 @@ const path = require('path');
 
 const OUT_DIR = path.join(__dirname, '..', 'js');
 const FILES = ['config.js', 'ai.js', 'game.js'];
-const BASELINE = path.join(__dirname, 'baseline.json');
+//const BASELINE = path.join(__dirname, 'baseline.json');
+const QUICK = process.argv.includes('--quick');
+const COUNTS = QUICK ? [2, 4] : [2, 3, 4, 6];
+const SEEDS  = QUICK ? 3 : 10;
+const BASELINE = path.join(__dirname, QUICK ? 'baseline-quick.json' : 'baseline.json');
 
 // ブラウザ環境の最小限の代用(ソースは `window.LTS = window.LTS || {}` で始まるため)
 globalThis.window = globalThis;
@@ -45,8 +49,8 @@ function runMatch(count, seed) {
 
 function runAll() {
   const results = [];
-  for (const count of [2, 3, 4, 6]) {
-    for (let seed = 1; seed <= 10; seed++) results.push(runMatch(count, seed));
+  for (const count of COUNTS) {
+    for (let seed = 1; seed <= SEEDS; seed++) results.push(runMatch(count, seed));
   }
   return results;
 }
@@ -59,7 +63,9 @@ function summarize(results) {
   console.log(`試合数=${total} タイムアウト=${timeout} 引き分け=${draw} 自軌跡衝突(のべ)=${selfTrail}`);
 }
 
-const mode = process.argv[2];
+const mode = process.argv.includes('--save') ? '--save'
+           : process.argv.includes('--check') ? '--check'
+           : null;
 const t0 = Date.now();
 const results = runAll();
 console.log(`実行時間 ${((Date.now() - t0) / 1000).toFixed(1)}s`);
