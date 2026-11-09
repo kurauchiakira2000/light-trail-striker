@@ -4,6 +4,8 @@
   "description": "サーバー空間にて低空ドローンを使用したリアルタイム対戦アクションゲーム。",
   "main": "index.js",
   "scripts": {
+    "build": "tsc",
+    "headless": "node tools/headless.js",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],
