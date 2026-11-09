@@ -929,6 +929,7 @@ LTS.ai = (function () {
         //   個性の評価軸（5.2-3）:
         //     執拗型＝ターゲット本体への接近 / 逃避型＝ターゲットからの距離 /
         //     標準型＝先回り点への接近 / きまぐれ型＝サブ個性に従う
+        var dTgt = [0, 0, 0];
         var closings = [0, 0, 0];
         if (target) {
             var lead = {
@@ -938,7 +939,6 @@ LTS.ai = (function () {
             };
             var dNow = dist(curPos, lead);
             var dTgtNow = dist(curPos, target);
-            dTgt = [0, 0, 0];
             for (var itg = 0; itg < 3; itg++) {
                 dTgt[itg] = dist(nxts[itg], target);
             }
@@ -1153,7 +1153,6 @@ LTS.ai = (function () {
                 //   執拗型＝ターゲット本体への接近 / 逃避型＝ターゲットからの距離
                 //   標準型・きまぐれ型＝先回り（Boxing）
                 var evalTurn = 0, evalStraight = 0;
-                var dTgt = [0, 0, 0];
                 if (target) {
                     if (behav === '執拗型') {
                         // 【修正2】敵接近評価より自壁・他軌跡回避を優先
