@@ -72,8 +72,8 @@ LTS.config = (function () {
   var COUNT_START_PLAY = 3 * FPS;     // GO! の表示と同時に走行開始
 
   // スピン処理
-  var SPIN_MIN = 10;                  // 10〜20ピクセル（一様乱数）
-  var SPIN_MAX = 20;
+  var SPIN_MIN = 9;                   // 9〜21ピクセル（一様乱数）
+  var SPIN_MAX = 21;
   var SPIN_SPEED = 1;                 // 1ピクセル/サイクル
 
   // 方向転換エフェクト（回転角・長さ）のフレーム数（9フレーム＝現状と同じ）

@@ -343,7 +343,7 @@ LTS.game = (function () {
   }
 
   /* ---------------- スピン処理（衝突時） ----------------
-   * ランダムな8方向（45度刻み）のいずれかに10〜20pxスピン移動。
+   * ランダムな8方向（45度刻み）のいずれかに9〜21pxスピン移動。
    * スピン中のみ斜めの移動経路に沿って斜めの軌跡を描画する。 */
   function startSpin(state: LTS.GameState, p: LTS.Player): void {
     if (p.state !== 'ride') return;
@@ -361,7 +361,7 @@ LTS.game = (function () {
     p.spinCX = Math.cos(ang);
     p.spinCY = Math.sin(ang);
     p.spinMoved = 0;
-    p.spinDist = C.SPIN_MIN + LTS.rng.next() * (C.SPIN_MAX - C.SPIN_MIN); // 一様乱数10〜20px
+    p.spinDist = C.SPIN_MIN + LTS.rng.next() * (C.SPIN_MAX - C.SPIN_MIN); // 一様乱数9〜21px
     p.spinCells = [];
     p.spinStartFrame = state.frame;
     p.spinSoundCount = 0;   // スピン音の繰り返しカウンタ
