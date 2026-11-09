@@ -254,8 +254,7 @@ LTS.game = (function () {
       var od = C.DIRS[p.dir];
       if (C.DEBUG.enabled && C.DEBUG.TURN) C.dlog('TURN', '[APPLY_INPUT] p=' + p.id + ' turnDir change: ' + p.dir + ' -> ' + targetDir + ' at pos=(' + p.x + ',' + p.y + ')');
       p.turnDir = targetDir;
-      // 方向転換エフェクト: 9フレーム表示
-      p.turnEffect = { frames: 9, toDir: targetDir, fromDir: p.dir };
+      emit(state, { type: 'turn', id: p.id, fromDir: p.dir, toDir: targetDir });
       p.turnCorner = {
         // 基準座標（軌跡出力点）を屈曲点とする
         x: p.x,
@@ -278,11 +277,6 @@ LTS.game = (function () {
   function moveRiders(state: LTS.GameState): void {
     for (var i = 0; i < state.players.length; i++) {
       var p = state.players[i];
-      // 方向転換エフェクトのカウントダウン（5フレーム）
-      if (p.turnEffect) {
-        p.turnEffect.frames--;
-        if (p.turnEffect.frames <= 0) p.turnEffect = null;
-      }
       if (p.state === 'ride') {
         var nd = (p.turnDir != null) ? p.turnDir : p.dir;
         var d = C.DIRS[nd];
@@ -369,7 +363,7 @@ LTS.game = (function () {
     p.spinMoved = 0;
     p.spinDist = C.SPIN_MIN + LTS.rng.next() * (C.SPIN_MAX - C.SPIN_MIN); // 一様乱数10〜20px
     p.spinCells = [];
-    p.spinAngle = 0;   // バイクの回転角度（ラジアン）
+    p.spinStartFrame = state.frame;
     p.spinSoundCount = 0;   // スピン音の繰り返しカウンタ
     emit(state, { type: 'spin' }); emit(state, { type: 'engineStop', id: p.id });
   }
@@ -380,7 +374,6 @@ LTS.game = (function () {
     p.x += p.spinCX! * C.SPIN_SPEED;  // spin 状態では startSpin で設定済み
     p.y += p.spinCY! * C.SPIN_SPEED;  // 同上
     p.spinMoved += C.SPIN_SPEED;
-    p.spinAngle! += 0.5;  // spin 状態では startSpin で設定済み
 
     // 衝突点から新しい位置まで Bresenham 線分で斜め軌跡をラスタライズ（縦横方向の不要セルを出さない）
     // また p.path にも軌跡セルを記録して render.js の collectItems で正しく描画されるようにする

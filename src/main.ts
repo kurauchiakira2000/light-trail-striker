@@ -45,6 +45,7 @@ LTS.main = (function () {
     LTS.ui.showStage();
     LTS.ui.hideResult();
     layout();
+    LTS.render.resetView();
     acc = 0;
     last = performance.now();
     running = true;
@@ -71,8 +72,9 @@ LTS.main = (function () {
 function dispatchEvents(state: LTS.GameState): void {
   for (var i = 0; i < state.events.length; i++) {
     var ev = state.events[i];
-    if (!LTS.audio) continue;
+    if (!LTS.audio && ev.type !== 'turn') continue;
     switch (ev.type) {
+      case 'turn': LTS.render.onTurnEvent(ev.id, ev.fromDir, ev.toDir); break; // turn は audio 未定義でも処理
       case 'beep': LTS.audio.beep(ev.isGo!); break; // beep イベントでは isGo が必ず設定済み
       case 'engineStart': LTS.audio.startEngine(ev.id!); break; // engineStart では id が必ず設定済み
       case 'engineStop': LTS.audio.stopEngine(ev.id!); break; // engineStop では id が必ず設定済み

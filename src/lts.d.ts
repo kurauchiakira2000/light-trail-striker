@@ -34,6 +34,7 @@ declare namespace LTS {
     SPIN_MIN: number;
     SPIN_MAX: number;
     SPIN_SPEED: number;
+    TURN_EFFECT_FRAMES: number;
     BOOM_MIN: number;
     BOOM_MAX: number;
     FADE_CYCLES: number;
@@ -103,7 +104,8 @@ declare namespace LTS {
     | { type: 'engineStop'; id: number }
     | { type: 'spin' }
     | { type: 'explosion' }
-    | { type: 'stopAll' };
+    | { type: 'stopAll' }
+    | { type: 'turn'; id: number; fromDir: number; toDir: number };
 
   // audio.js: Web Audio API によるサウンド生成
   interface Audio {
@@ -224,9 +226,8 @@ declare namespace LTS {
     kimagureAt: number;
 
     // --- game.js が途中で追加（createGame では未初期化）---
-    spinAngle?: number;
     spinSoundCount?: number;
-    turnEffect?: { frames: number; toDir: number; fromDir: number } | null;
+    spinStartFrame?: number;
 
     // --- ai.js が動的に追加 ---
     aiLastTurnFrom?: number | null;
@@ -270,6 +271,16 @@ declare namespace LTS {
     cssW: number;
     cssH: number;
     dpr: number;
+  }
+
+  // render.js: 描画側のビュー状態
+  interface Render {
+    onTurnEvent(id: number, fromDir: number, toDir: number): void;
+    resetView(): void;
+    draw(state: GameState, viewports: Viewport[], opts?: { showPersonality?: boolean }): void;
+    createViewports(count: number, container: HTMLElement): Viewport[];
+    layout(viewports: Viewport[], totalW: number, totalH: number): void;
+    viewportRects(n: number): { x: number; y: number; w: number; h: number }[];
   }
 
   // render.js: TPSプロジェクタ

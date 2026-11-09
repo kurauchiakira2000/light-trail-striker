@@ -16,6 +16,12 @@ LTS.render = (function () {
   var ARENA_CELL: number = C.ARENA;               // グリッドサイズ（70 cell）
   var ARENA_PX: number = ARENA_CELL * 3;          // アリーナの物理サイズ（210 px）
 
+  // プレイヤーIDごとの表示状態（方向転換エフェクト用）。
+  // game.ts から 'turn' イベント経由で onTurnEvent() が呼ばれて設定される。
+  var viewTurn: { [id: number]: { frames: number; toDir: number; fromDir: number; frame: number } | null } = {};
+  // 直前の draw() で見た state.frame（onTurnEvent 呼び出し時に使用）。
+  var currentFrame: number = 0;
+
   function cellIdx(x: number, y: number): number { return y * ARENA_CELL + x; }
   function cellOf(v: number): number { return Math.floor(v / 3 + 0.5); }   // ピクセル→セルインデックス（1cell=3px）
 
@@ -531,7 +537,7 @@ LTS.render = (function () {
   }
 
   // バイク本体を Movie LTS 風に描画（サイドプロファイル + スピン時の画面回転）
-  function drawLtsBike(ctx: CanvasRenderingContext2D, P: LTS.TPSProjector, p: LTS.Player, item: LTS.DrawItem): void {
+  function drawLtsBike(ctx: CanvasRenderingContext2D, P: LTS.TPSProjector, state: LTS.GameState, p: LTS.Player, item: LTS.DrawItem): void {
     var fr = bikeFrame(p);
     var center = P.proj(fr.cx, fr.cy, C.BIKE_HEIGHT / 2);
     var ux = fr.ux, uy = fr.uy;
@@ -547,10 +553,12 @@ LTS.render = (function () {
     var dark = '#111111';   // キャノピー色
 
     // スピン中のみ: バイク全体をスクリーン上の中心点周りに360度回転
-    if (p.state === 'spin' && p.spinAngle != null) {
+    // spinAngle は game.ts 側で削除済みのため、(state.frame - spinStartFrame) * 0.5 で再現
+    if (p.state === 'spin' && p.spinStartFrame != null) {
+      var spinAngle = (state.frame - p.spinStartFrame) * 0.5;
       ctx.save();
       ctx.translate(center.x, center.y);
-      ctx.rotate(p.spinAngle);
+      ctx.rotate(spinAngle);
       ctx.translate(-center.x, -center.y);
     }
 
@@ -577,7 +585,7 @@ LTS.render = (function () {
     // ---- ノーズ先端ライト（ヘッドライト風、z=3.5〜4.5）----
     drawPrism(ctx, P, ltsPanel(cx, cy, ux, uy, px, py, C.BIKE_LEN * (3.2 / 9), C.BIKE_WID * (0.6 / 3), C.BIKE_LEN * (4.2 / 9), C.BIKE_WID * (0.3 / 3)), 3.5, 4.5, lighten(col, 0.8), 1, true);
 
-    if (p.state === 'spin' && p.spinAngle != null) {
+    if (p.state === 'spin' && p.spinStartFrame != null) {
       ctx.restore();
     }
   }
@@ -901,20 +909,23 @@ LTS.render = (function () {
       return;
     }
 
-    // 方向転換エフェクト: 画面全体が曲がる方向に一時的に回転（10フレーム）
-    var te = self.turnEffect;
+    // 方向転換エフェクト: 画面全体が曲がる方向に一時的に回転（TURN_EFFECT_FRAMESフレーム）
+    var vt = viewTurn[self.id];
     var rotAngle = 0;
-    if (te) {
-      var t = te.frames / 9;           // 1.0 → 0.111...（9フレーム）
-      var rotDir = (te.toDir - te.fromDir + 4) % 4;
-      var sign = (rotDir === 1) ? 1 : ((rotDir === 3) ? -1 : 0);
-      // 方向転換の瞬間（frames=9）に最大約14度（0.25ラジアン）回転し、
-      // 9フレームかけて一定速度で0に戻る（曲がった方向に画面が一瞬傾く）
-      rotAngle = sign * t * 0.25;
-      ctx.save();
-      ctx.translate(w / 2, h / 2);
-      ctx.rotate(rotAngle);
-      ctx.translate(-w / 2, -h / 2);
+    if (vt) {
+      var frames = C.TURN_EFFECT_FRAMES - (state.frame - vt.frame);
+      if (frames > 0) {
+        var t = frames / C.TURN_EFFECT_FRAMES;  // 1.0 → 0（TURN_EFFECT_FRAMESフレーム）
+        var rotDir = (vt.toDir - vt.fromDir + 4) % 4;
+        var sign = (rotDir === 1) ? 1 : ((rotDir === 3) ? -1 : 0);
+        // 方向転換の瞬間に最大約14度（0.25ラジアン）回転し、
+        // TURN_EFFECT_FRAMESフレームかけて一定速度で0に戻る
+        rotAngle = sign * t * 0.25;
+        ctx.save();
+        ctx.translate(w / 2, h / 2);
+        ctx.rotate(rotAngle);
+        ctx.translate(-w / 2, -h / 2);
+      }
     }
 
     // カメラ: 自機を画面中央に固定したTPSビュー（後方上空から見下ろす）
@@ -926,7 +937,7 @@ LTS.render = (function () {
     for (var i = 0; i < items.length; i++) {
       var it = items[i];
       if (it.kind === 'prism') drawPrism(ctx, P, it.quad!, it.z0!, it.z1!, it.color!, it.alpha!, false); // kind ごとに必ず設定済み
-      else if (it.kind === 'bike') drawLtsBike(ctx, P, it.p!, it); // kind ごとに必ず設定済み
+      else if (it.kind === 'bike') drawLtsBike(ctx, P, state, it.p!, it); // kind ごとに必ず設定済み
       else if (it.kind === 'boom') drawBoom(ctx, P, state, it.p!); // kind ごとに必ず設定済み
       else if (it.kind === 'grid') {
         // 内部グリッド線を描画
@@ -947,13 +958,28 @@ LTS.render = (function () {
     drawCountdown(ctx, P, state, self, w, h);
 
     // 回転を解除（ミニマップ・インジケーターは回転させない）
-    if (te) ctx.restore();
+    if (vt) {
+      var _frames = C.TURN_EFFECT_FRAMES - (state.frame - vt.frame);
+      if (_frames > 0) ctx.restore();
+    }
 
     drawMiniMap(ctx, state, w, h);
     drawIndicators(ctx, P, state, self, w, h);
   }
 
+  // プレイヤーの方向転換イベントを受け取り、表示用の回転エフェクト状態を設定する。
+  // dispatchEvents() から呼ばれる。currentFrame は draw() の直前で state.frame に更新済み。
+  function onTurnEvent(id: number, fromDir: number, toDir: number): void {
+    viewTurn[id] = { frames: C.TURN_EFFECT_FRAMES, toDir: toDir, fromDir: fromDir, frame: currentFrame };
+  }
+
+  // 表示状態をクリアする（ゲーム開始時などに呼ばれる）。
+  function resetView(): void {
+    viewTurn = {};
+  }
+
   function draw(state: LTS.GameState, viewports: LTS.Viewport[], opts?: { showPersonality?: boolean }): void {
+    currentFrame = state.frame;
     for (var i = 0; i < viewports.length; i++) {
       drawViewport(state, viewports[i], opts || {});
     }
@@ -963,7 +989,9 @@ LTS.render = (function () {
     createViewports: createViewports,
     layout: layout,
     viewportRects: viewportRects,
-    draw: draw
+    draw: draw,
+    onTurnEvent: onTurnEvent,
+    resetView: resetView
   };
 })();
 
