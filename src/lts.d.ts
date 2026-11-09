@@ -53,7 +53,6 @@ declare namespace LTS {
     PERSONALITIES: string[];
     KIMAGURE_SUBS: string[];
     KIMAGURE_INTERVAL: number;
-    AI_TARGET_RADIUS: number;
     AI_LOOKAHEAD: number;
     AI_SAFE_LOOKAHEAD: number;
     AI_DEEP_SAFE_LOOKAHEAD: number;

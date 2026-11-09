@@ -18,7 +18,6 @@ LTS.render = (function () {
     // プレイヤーIDごとの表示状態（方向転換エフェクト用）。
     // game.ts から 'turn' イベント経由で onTurnEvent() が呼ばれて設定される。
     var viewTurn = {};
-    // 直前の draw() で見た state.frame（onTurnEvent 呼び出し時に使用）。
     function cellIdx(x, y) { return y * ARENA_CELL + x; }
     function cellOf(v) { return Math.floor(v / 3 + 0.5); } // ピクセル→セルインデックス（1cell=3px）
     /* ---------------- ビューポート管理 ---------------- */
@@ -965,7 +964,7 @@ LTS.render = (function () {
     // プレイヤーの方向転換イベントを受け取り、表示用の回転エフェクト状態を設定する。
     // dispatchEvents() から呼ばれる。
     function onTurnEvent(id, fromDir, toDir, frame) {
-        viewTurn[id] = { frames: C.TURN_EFFECT_FRAMES, toDir: toDir, fromDir: fromDir, frame: frame };
+        viewTurn[id] = { toDir: toDir, fromDir: fromDir, frame: frame };
     }
     // 表示状態をクリアする（ゲーム開始時などに呼ばれる）。
     function resetView() {
