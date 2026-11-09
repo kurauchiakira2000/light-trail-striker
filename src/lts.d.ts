@@ -3,6 +3,7 @@
 interface Window {
   LTS: {
     config?: Config;
+    rng?: Rng;
     audio?: Audio;
     input?: Input;
     ai?: AI;
@@ -80,6 +81,13 @@ declare namespace LTS {
     TPS_Z_SCALE: number;
     DEBUG: { enabled: boolean; AI: boolean; TURN: boolean; TRAIL: boolean; EVAL: boolean; RENDER: boolean };
     dlog(category: string, ...args: any[]): void; // TODO(type): config.dlog の引数型
+  }
+
+  // rng.js: 擬似乱数ソース（game.ts / ai.ts で使用）
+  interface Rng {
+    next(): number;
+    setSource(fn: () => number): void;
+    seed(s: number): void;
   }
 
   // audio.js: Web Audio API によるサウンド生成
@@ -276,6 +284,7 @@ declare namespace LTS {
 // 各モジュールは存在しない場合があるため省略可能（?）とする
 declare var LTS: {
   config?: Config;
+  rng?: Rng;
   audio?: Audio;
   input?: Input;
   ai?: AI;

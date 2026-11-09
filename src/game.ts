@@ -136,7 +136,7 @@ LTS.game = (function () {
     var pool = [];
     for (var i = 0; i < spawnCount; i++) pool.push(i);
     for (var i = pool.length - 1; i > 0; i--) {
-      var j = Math.floor(Math.random() * (i + 1));
+      var j = Math.floor(LTS.rng.next() * (i + 1));
       var t: number = pool[i]; pool[i] = pool[j]; pool[j] = t;
     }
 
@@ -190,7 +190,7 @@ LTS.game = (function () {
       if (!ps.isHuman) {
         // LTS.ai が存在しない場合のフォールバック（スクリプト読み込み順やキャッシュ不整合時の保険）
         if (typeof LTS.ai === 'undefined') {
-          var r = Math.random();
+          var r = LTS.rng.next();
           if (r < 0.25) p.personality = '標準型';
           else if (r < 0.50) p.personality = '執拗型';
           else if (r < 0.75) p.personality = '逃避型';
@@ -369,11 +369,11 @@ LTS.game = (function () {
     if (spinY >= C.ARENA_PX) spinY = C.ARENA_PX - 1;
     p.path.push({ x: spinX, y: spinY });   // 軌跡出力点を確定（以降は斜めの軌跡）
     p.turnDir = null; p.turnCorner = null;
-    var ang = Math.floor(Math.random() * 8) * (Math.PI / 4);
+    var ang = Math.floor(LTS.rng.next() * 8) * (Math.PI / 4);
     p.spinCX = Math.cos(ang);
     p.spinCY = Math.sin(ang);
     p.spinMoved = 0;
-    p.spinDist = C.SPIN_MIN + Math.random() * (C.SPIN_MAX - C.SPIN_MIN); // 一様乱数10〜20px
+    p.spinDist = C.SPIN_MIN + LTS.rng.next() * (C.SPIN_MAX - C.SPIN_MIN); // 一様乱数10〜20px
     p.spinCells = [];
     p.spinAngle = 0;   // バイクの回転角度（ラジアン）
     p.spinSoundCount = 0;   // スピン音の繰り返しカウンタ
@@ -446,7 +446,7 @@ LTS.game = (function () {
     p.state = 'explode';
     p.expl = {
       x: p.x, y: p.y, r: 1,
-      max: C.BOOM_MIN + Math.floor(Math.random() * (C.BOOM_MAX - C.BOOM_MIN + 1)),
+      max: C.BOOM_MIN + Math.floor(LTS.rng.next() * (C.BOOM_MAX - C.BOOM_MIN + 1)),
       growing: true
     };
     p.turnDir = null;

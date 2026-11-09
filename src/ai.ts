@@ -20,7 +20,7 @@ LTS.ai = (function () {
   /* ---------------- 個性の抽選 ---------------- */
   // ゲームスタート時 / リトライ時に各CPU独立の一様乱数で25%同確率抽選（重複可・前回不引き継）
   function rollPersonality(): string {
-    var r = Math.random();
+    var r = LTS.rng.next();
     if (r < 0.25) return '標準型';
     if (r < 0.50) return '執拗型';
     if (r < 0.75) return '逃避型';
@@ -29,7 +29,7 @@ LTS.ai = (function () {
 
   // きまぐれ型: 10秒ごとに 標準/執拗/逃避 から等確率で再抽選
   function rollKimagureSub(): string {
-    var r = Math.random();
+    var r = LTS.rng.next();
     if (r < 1 / 3) return '標準型';
     if (r < 2 / 3) return '執拗型';
     return '逃避型';
@@ -528,7 +528,7 @@ LTS.ai = (function () {
   // 自由走行の次回発火フレーム: 現在フレーム + 5〜20秒（AI_FREERIDE_MIN_SEC〜MAX_SEC）のランダム間隔。
   function nextFreeRideAt(frame: number) {
     var minF = C.AI_FREERIDE_MIN_SEC * C.FPS, maxF = C.AI_FREERIDE_MAX_SEC * C.FPS;
-    return frame + minF + Math.floor(Math.random() * (maxF - minF + 1));
+    return frame + minF + Math.floor(LTS.rng.next() * (maxF - minF + 1));
   }
 
   // 早期 return する旋回（emerg-force / s0-dead）用の [AI_TURN] ログ。
@@ -1168,7 +1168,7 @@ LTS.ai = (function () {
             }
           } else {
             // 標準型（またはターゲット不在）：安全な候補からランダムに選択（単調な動作を防ぐ）
-            frIdx = safeIndices[Math.floor(Math.random() * safeIndices.length)];
+            frIdx = safeIndices[Math.floor(LTS.rng.next() * safeIndices.length)];
           }
           var frNxt: number = cands[frIdx];
           var frSafe = safeSteps(nxts[frIdx], frNxt, self, state, false);

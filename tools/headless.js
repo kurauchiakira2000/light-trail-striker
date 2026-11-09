@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 
 const OUT_DIR = path.join(__dirname, '..', 'js');
-const FILES = ['config.js', 'ai.js', 'game.js'];
+const FILES = ['config.js', 'rng.js', 'ai.js', 'game.js'];
 //const BASELINE = path.join(__dirname, 'baseline.json');
 const QUICK = process.argv.includes('--quick');
 const COUNTS = QUICK ? [2, 4] : [2, 3, 4, 6];
@@ -29,7 +29,7 @@ function mulberry32(a) {
 const MAX_FRAMES = 30 * 60 * 10;   // 10分で打ち切り(タイムアウト扱い)
 
 function runMatch(count, seed) {
-  Math.random = mulberry32(seed * 100 + count);
+  LTS.rng.setSource(mulberry32(seed * 100 + count));
   const players = [];
   for (let i = 0; i < count; i++) {
     players.push({ name: 'CPU-' + (i + 1), colorIdx: i, control: 'arrows', isHuman: false });
