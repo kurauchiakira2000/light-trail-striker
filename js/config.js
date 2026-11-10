@@ -112,7 +112,7 @@ LTS.config = (function () {
      * DEBUG.enabled が false の間は、全カテゴリのログを出力しない（既定: すべて OFF）。
      * 調査時は DEBUG.enabled を true にし、必要なカテゴリだけ true にする。
      *   AI    : CPUの思考ログ（[AI_TURN] 旋回確定 / [AI_STRAIGHT] 直進維持）
-     *   TURN  : 旋回の入力・実行ログ（[APPLY_INPUT] / [TURN_FRAME] / [TURNJUMP]）
+     *   TURN  : 旋回の確定ログ（[TURN_CONFIRM]）
      *   TRAIL : 軌跡セルの記録ログ（[TRAIL]。最も大量に出力される）
      *   EVAL  : AI評価の詳細ログ（[DEBUG] AI decide / [DEBUG] AI free ride / [TRAIL-SEG]。毎フレーム出力されうる）
      * 実行時（コンソール）からも切替可能:
