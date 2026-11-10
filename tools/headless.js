@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 
 const OUT_DIR = path.join(__dirname, '..', 'js');
-const FILES = ['config.js', 'rng.js', 'ai.js', 'game.js', 'driver.js'];
+const FILES = ['config.js', 'rules.js', 'rng.js', 'ai.js', 'game.js', 'driver.js'];
 //const BASELINE = path.join(__dirname, 'baseline.json');
 const QUICK = process.argv.includes('--quick');
 const COUNTS = QUICK ? [2, 4] : [2, 3, 4, 6];

@@ -3,6 +3,7 @@
 interface Window {
   LTS: {
     config?: Config;
+    rules?: Rules;
     rng?: Rng;
     driver?: Driver;
     audio?: Audio;
@@ -19,6 +20,13 @@ interface Window {
 declare namespace LTS {
 
   interface Point { x: number; y: number; }
+
+  // rules.js: 旋回・セル位置計算の共通ルール
+  interface Rules {
+    cellOf(v: number): number;
+    atCellBoundary(p: Point): boolean;
+    turnPos(pos: Point, toDir: number): Point;
+  }
 
   // config.js: 定数・仕様値（game.ts で使用するもの）
   interface Config {
@@ -306,6 +314,7 @@ declare namespace LTS {
 // 各モジュールは存在しない場合があるため省略可能（?）とする
 declare var LTS: {
   config?: Config;
+  rules?: Rules;
   rng?: Rng;
   driver?: Driver;
   audio?: Audio;
