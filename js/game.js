@@ -5,12 +5,11 @@
  *  4.4 軌跡（壁）の生成ルール / 4.5 衝突・スピン・爆発プロセス
  *  9. 勝利条件（最後まで生存した1人が勝利 / 全滅は引き分け）
  *
- *  軌跡モデル（位置座標＝後端＝軌跡の出力点 / 先端＝座標＋進行方向×12px）:
- *   - 軌跡＝屈曲点（旋回瞬間のバイク中心）と後端（位置座標）を結ぶ折れ線。
- *   - 描画（壁帯 = セル境界 [i-0.5, i+0.5]）と衝突セルは完全同期。
- *   - 自機の軌跡との衝突は本体ボックス全面で判定し、テールウィンドウ
- *     （出力セル＝経路距離0＝現在の後端セルのみ）を衝突対象から
- *     除外して出力直後の自機直下セルとの重複による自爆を防止する。
+ * 軌跡モデル(基準座標＝軌跡の出力点):
+ * - 旋回は入力を保持し、セル境界(x%3==0 かつ y%3==0)のframeで確定する(confirmTurns)。
+ * - 確定frameでは向きを変え、同じframeで新方向へ1px進む。
+ * - 描画と衝突セルは同期する。
+ * - 自機の軌跡との衝突は本体ボックスで判定し、出力直後のセル(age<=0)のみ対象外とする。
  * ============================================================ */
 window.LTS = window.LTS || {};
 LTS.game = (function () {
@@ -37,29 +36,6 @@ LTS.game = (function () {
         // これにより age 計算が正しく動作し、旋回後の自爆を防止する。
         if (state.grid[idx] === id + 1) {
             state.trailSeq[idx] = state.playFrame & 0xFFFF;
-        }
-    }
-    // 屈曲点間の軸平行セル列を記録（描画パスと衝突セルを1サイクル内で同期）
-    function markSegment(state, a, b, id) {
-        var dx = b.x > a.x ? 1 : (b.x < a.x ? -1 : 0);
-        var dy = b.y > a.y ? 1 : (b.y < a.y ? -1 : 0);
-        var x = a.x, y = a.y;
-        markCell(state, cellOf(x), cellOf(y), id);
-        // 軸平行移動のみをサポート。対角線の場合はX方向→Y方向のL字で分割する。
-        if (dx !== 0 && dy !== 0) {
-            markSegment(state, a, { x: b.x, y: a.y }, id);
-            markSegment(state, { x: b.x, y: a.y }, b, id);
-            return;
-        }
-        var guard = 0;
-        while (cellOf(x) !== cellOf(b.x) || cellOf(y) !== cellOf(b.y)) {
-            x += dx;
-            y += dy;
-            markCell(state, cellOf(x), cellOf(y), id);
-            guard++;
-            if (guard > 10000) {
-                break;
-            }
         }
     }
     // バイク本体の論理バウンディングボックス（3×9px）
@@ -161,7 +137,6 @@ LTS.game = (function () {
                 state: 'ride',
                 // 経路の起点はスパーン時の軌跡出力点（基準座標）→px座標系
                 path: [{ x: sp.x * 3, y: sp.y * 3 }],
-                turnDir: null, turnCorner: null,
                 spinCX: null, spinCY: null, spinMoved: 0, spinDist: 0, spinCells: null,
                 expl: null,
                 fadeT: -1, cellsCleared: false,
@@ -235,11 +210,7 @@ LTS.game = (function () {
             // 180度反転（逆走自爆）は絶対入力禁止
             if (targetDir === (p.dir + 2) % 4)
                 continue;
-            // 旋回履歴（螺旋防止用）: 直前の旋回符号と連続同方向旋回回数を記録する。
-            //   符号: +1 = 右旋回 / -1 = 左旋回
-            //   連続回数は「直進しても維持」され、反対方向へ旋回した時点で 1 に戻る。
-            //   これにより「既に而同方向へ2回以上旋回済み」状態と「まだ1回」を区別できる。
-            // 旋回はセル境界で確定する（confirmTurns で処理）。ここでは保留のみ記録する。
+            // 旋回はセル境界で確定する(confirmTurns で処理)。ここでは保留のみ記録する。
             p.pendingDir = targetDir;
         }
     }

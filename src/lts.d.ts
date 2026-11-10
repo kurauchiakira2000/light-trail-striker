@@ -212,8 +212,6 @@ declare namespace LTS {
     pendingDir: number;           // 保留中の旋回方向。-1=なし。
     state: 'ride' | 'spin' | 'explode' | 'fade' | 'gone';
     path: Point[];
-    turnDir: number | null;
-    turnCorner: Point | null;
     spinCX: number | null;
     spinCY: number | null;
     spinMoved: number;
