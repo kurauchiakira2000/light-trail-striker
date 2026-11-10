@@ -88,6 +88,8 @@ declare namespace LTS {
     AI_SPIRAL_RUN: number;
     VIEW_RATIO: number;
     TPS_Z_SCALE: number;
+    CYCLE_FRAMES: number;
+    CYCLE_MAX: number;
     DEBUG: { enabled: boolean; AI: boolean; TURN: boolean; TRAIL: boolean; EVAL: boolean; RENDER: boolean };
     dlog(category: string, ...args: any[]): void; // TODO(type): config.dlog の引数型
   }
@@ -206,6 +208,7 @@ declare namespace LTS {
     x: number;
     y: number;
     dir: number;                  // 0=上, 1=右, 2=下, 3=左
+    pendingDir: number;           // 保留中の旋回方向。-1=なし。
     state: 'ride' | 'spin' | 'explode' | 'fade' | 'gone';
     path: Point[];
     turnDir: number | null;
@@ -259,6 +262,7 @@ declare namespace LTS {
     phase: 'countdown' | 'playing' | 'ended';
     frame: number;
     playFrame: number;
+    cycle: number;          // 走行中のcycle番号。1〜CYCLE_MAX。ゲーム開始前は0。
     countFrame: number;
     grid: Uint8Array;
     trailSeq: Uint16Array;

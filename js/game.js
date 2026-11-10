@@ -155,6 +155,7 @@ LTS.game = (function () {
             phase: 'countdown', // countdown | playing | ended
             frame: 0,
             playFrame: 0, // 走行フレーム（カウントダウンを含まない。テールウィンドウ判定基準）
+            cycle: 0, // 走行中のcycle番号。1〜CYCLE_MAX。ゲーム開始前は0。
             countFrame: 0,
             grid: new Uint8Array(SIZE),
             trailSeq: new Uint16Array(SIZE), // セル出力フレーム（テールウィンドウ判定用）
@@ -178,6 +179,7 @@ LTS.game = (function () {
                 x: sp.x * 3, // cell座標からpx座標へ変換 (1cell=3px)
                 y: sp.y * 3, // cell座標からpx座標へ変換 (1cell=3px)
                 dir: sp.dir,
+                pendingDir: -1, // 保留中の旋回方向。-1=なし。
                 state: 'ride',
                 // 経路の起点はスパーン時の軌跡出力点（基準座標）→px座標系
                 path: [{ x: sp.x * 3, y: sp.y * 3 }],
@@ -644,6 +646,10 @@ LTS.game = (function () {
         if (state.phase !== 'playing')
             return false;
         state.playFrame++; // テールウィンドウ判定基準（走行フレーム）
+        // CYCLE_FRAMES ごとに cycle を +1（1〜CYCLE_MAX で循環）
+        if ((state.playFrame - 1) % C.CYCLE_FRAMES === 0) {
+            state.cycle = (state.cycle >= C.CYCLE_MAX) ? 1 : state.cycle + 1;
+        }
         // GO! 表示中のカウントダウン表示継続（1秒）
         if (state.countFrame < C.COUNT_STEPS * C.COUNT_STEP)
             state.countFrame++;
