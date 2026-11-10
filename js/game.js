@@ -114,28 +114,6 @@ LTS.game = (function () {
         var dx = cx - nx, dy = cy - ny;
         return dx * dx + dy * dy <= r * r;
     }
-    // 旋回フレームの後端ジャンプ: 新後端 = 古い後端(1gridスナップ済み) + 新進行方向×1px
-    // 軌跡は後端から1px後ろに出力されるため、後端をほぼ固定して向きだけ変えても
-    // 自分の古い軌跡セルを飲み込まない。
-    // 直進中に蓄積しうる ±1px 以内のずれを、旋回時点で 1grid(3px) のセルセンターに
-    // スナップしてリセットする。これにより turn path が grid 上の L 字に揃い、
-    // 方向転換時のでこぼこ(斜めジャンプ)を防ぐ。
-    function turnJump(pos, fromDir, toDir, playerId) {
-        var sx = Math.round(pos.x / 3) * 3; // セルセンター(3pxの倍数)へスナップ
-        var sy = Math.round(pos.y / 3) * 3;
-        var b = C.DIRS[toDir];
-        var result = { x: sx + b.x * 1, y: sy + b.y * 1 };
-        // 3pxグリッドにスナップして軌跡と整合させる（描画位置のずれを防止）。
-        // これにより turnJump 後の p.x/p.y は常に 3pxグリッド上となり、
-        // render.js の bikeFrame で 0.5pxオフセットと組み合わせて四頂点が整数ピxelに整列する。
-        // b.x/b.y は ±1 なので、3pxグリッド上から必ず隣のセルに移動し、
-        // 「同じ場所で行ったり来たり」する無限ループは発生しない。
-        result.x = Math.round(result.x / 3) * 3;
-        result.y = Math.round(result.y / 3) * 3;
-        if (C.DEBUG.enabled && C.DEBUG.TURN)
-            C.dlog('TURN', '[TURNJUMP] p=' + playerId + ' pos=(' + pos.x + ',' + pos.y + ') snap=(' + sx + ',' + sy + ') fromDir=' + fromDir + ' toDir=' + toDir + ' DIRS[' + toDir + ']=(' + b.x + ',' + b.y + ') result=(' + result.x + ',' + result.y + ')');
-        return result;
-    }
     /* ---------------- ゲーム生成 ---------------- */
     // settings: { count, showPersonality, players:[{name,colorIdx,control,isHuman}] }
     function createGame(settings) {
@@ -257,24 +235,35 @@ LTS.game = (function () {
             // 180度反転（逆走自爆）は絶対入力禁止
             if (targetDir === (p.dir + 2) % 4)
                 continue;
-            // 屈曲点の記憶タイミング: 旋回した瞬間のバイク中心位置
-            //（＝位置座標＋旋回前の進行方向×6px）を保持し、
-            // その1フレーム分の移動が完了した直後に屈曲点として記録する
-            var od = C.DIRS[p.dir];
-            if (C.DEBUG.enabled && C.DEBUG.TURN)
-                C.dlog('TURN', '[APPLY_INPUT] p=' + p.id + ' turnDir change: ' + p.dir + ' -> ' + targetDir + ' at pos=(' + p.x + ',' + p.y + ')');
-            p.turnDir = targetDir;
-            emit(state, { type: 'turn', id: p.id, fromDir: p.dir, toDir: targetDir });
-            p.turnCorner = {
-                // 基準座標（軌跡出力点）を屈曲点とする
-                x: p.x,
-                y: p.y
-            };
             // 旋回履歴（螺旋防止用）: 直前の旋回符号と連続同方向旋回回数を記録する。
             //   符号: +1 = 右旋回 / -1 = 左旋回
             //   連続回数は「直進しても維持」され、反対方向へ旋回した時点で 1 に戻る。
             //   これにより「既に而同方向へ2回以上旋回済み」状態と「まだ1回」を区別できる。
-            var rot = (targetDir - p.dir + 4) % 4;
+            // 旋回はセル境界で確定する（confirmTurns で処理）。ここでは保留のみ記録する。
+            p.pendingDir = targetDir;
+        }
+    }
+    /* ---------------- 旋回確定（セル境界frameでのみ反映） ---------------- */
+    // pendingDir で保留された旋回を、バイクがセル境界(x%3===0 && y%3===0)にいるframeのみ
+    // 確定する。確定時は向きを変え、同じframeのmoveRidersで新方向へ1px進む（スナップなし）。
+    function confirmTurns(state) {
+        for (var i = 0; i < state.players.length; i++) {
+            var p = state.players[i];
+            if (p.state !== 'ride')
+                continue;
+            if (p.pendingDir < 0)
+                continue;
+            if (!LTS.rules.atCellBoundary(p))
+                continue; // 保留を維持して次のframeへ
+            var toDir = p.pendingDir;
+            p.pendingDir = -1;
+            // 防御的チェック: 同じ方向または逆方向はスキップ
+            if (toDir === p.dir || toDir === (p.dir + 2) % 4)
+                continue;
+            // 旋回履歴の更新（螺旋防止用）: 直前の旋回符号と連続同方向旋回回数を記録する。
+            //   符号: +1 = 右旋回 / -1 = 左旋回
+            //   連続回数は「直進しても維持」され、反対方向へ旋回した時点で 1 に戻る。
+            var rot = (toDir - p.dir + 4) % 4;
             var sgn = (rot === 1) ? 1 : ((rot === 3) ? -1 : 0);
             if (sgn !== 0) {
                 if (sgn === p.turnSign)
@@ -284,6 +273,12 @@ LTS.game = (function () {
                     p.turnRun = 1;
                 }
             }
+            var fromDir = p.dir;
+            emit(state, { type: 'turn', id: p.id, fromDir: fromDir, toDir: toDir });
+            p.prevDir = p.dir;
+            p.dir = toDir;
+            if (C.DEBUG.enabled && C.DEBUG.TURN)
+                C.dlog('TURN', '[TURN_CONFIRM] p=' + p.id + ' pos=(' + p.x + ',' + p.y + ') ' + fromDir + ' -> ' + toDir);
         }
     }
     /* ---------------- 移動・軌跡生成 ---------------- */
@@ -291,64 +286,21 @@ LTS.game = (function () {
         for (var i = 0; i < state.players.length; i++) {
             var p = state.players[i];
             if (p.state === 'ride') {
-                var nd = (p.turnDir != null) ? p.turnDir : p.dir;
-                var d = C.DIRS[nd];
-                if (p.turnDir != null) {
-                    // 旋回時: バイク位置を更新（turnJumpでコーナー位置へジャンプ）
-                    var oldDir = p.dir;
-                    if (C.DEBUG.enabled && C.DEBUG.TURN)
-                        C.dlog('TURN', '[TURN_FRAME] p=' + p.id + ' BEFORE turnJump pos=(' + p.x + ',' + p.y + ') oldDir=' + oldDir + ' newDir=' + p.turnDir + ' nd=' + nd);
-                    // --- 追加: 旋回直前の「現在セル」を軌跡に補完（でこぼこ防止） ---
-                    // 直進中にセル境界を超えていたのに、そのフレームが旋回になった場合、
-                    // 直進ブランチの path.push がスキップされ、前回軌跡点と旋回後点の間に
-                    // 「角のセル」が抜ける。その結果、(59,4)->(58,3) のように両軸が変わる
-                    // 斜めセグメント（でこぼこ）が生成される。それを防ぐため、現在のセルが
-                    // 前回軌跡点と異なる場合は先に角セルを記録し、グリッドの穴も塞ぐ。
-                    var lastPath = p.path[p.path.length - 1];
-                    var curCellX = cellOf(p.x), curCellY = cellOf(p.y);
-                    if (cellOf(lastPath.x) !== curCellX || cellOf(lastPath.y) !== curCellY) {
-                        markCell(state, curCellX, curCellY, p.id);
-                        p.path.push({ x: curCellX * 3, y: curCellY * 3 });
-                        if (C.DEBUG.enabled && C.DEBUG.TRAIL)
-                            C.dlog('TRAIL', '[TRAIL] p=' + p.id + ' turn-corner path.push (' + (curCellX * 3) + ',' + (curCellY * 3) + ') dir=' + nd + ' cell=(' + curCellX + ',' + curCellY + ')');
-                    }
-                    var nj = turnJump(p, p.dir, nd, p.id);
-                    p.x = nj.x;
-                    p.y = nj.y;
-                    // ターン後の新セルを軌跡として記録（直進時と同様に grid/trailSeq を更新）。
-                    // これにより Uターンで同じセルに戻ってきたときに正しく衝突判定される。
-                    markCell(state, cellOf(p.x), cellOf(p.y), p.id);
-                    if (C.DEBUG.enabled && C.DEBUG.TURN)
-                        C.dlog('TURN', '[TURN_FRAME] p=' + p.id + ' AFTER turnJump pos=(' + p.x + ',' + p.y + ') oldDir=' + oldDir + ' newDir=' + p.turnDir);
-                    // 方向を更新（次のフレームの直進処理で正しい方向で移動・軌跡生成されるようにする）
-                    p.prevDir = p.dir;
-                    p.dir = p.turnDir;
-                    p.turnDir = null;
-                    p.turnCorner = null;
-                    var lastPath = p.path[p.path.length - 1];
-                    var trailX = p.x, trailY = p.y;
-                    if (cellOf(lastPath.x) !== cellOf(trailX) || cellOf(lastPath.y) !== cellOf(trailY)) {
-                        p.path.push({ x: cellOf(trailX) * 3, y: cellOf(trailY) * 3 });
-                        if (C.DEBUG.enabled && C.DEBUG.TRAIL)
-                            C.dlog('TRAIL', '[TRAIL] p=' + p.id + ' turn path.push (' + (cellOf(trailX) * 3) + ',' + (cellOf(trailY) * 3) + ') dir=' + nd + ' cell=(' + cellOf(trailX) + ',' + cellOf(trailY) + ')');
-                    }
-                }
-                else {
-                    // 軌跡を移動前の位置で記録（バイク本体は移動後の位置に配置）。
-                    // これにより、移動後、bikeBoxとtrailセルが同じセルに含まれるのを防止する。
-                    var trailX = p.x, trailY = p.y;
-                    p.x += d.x;
-                    p.y += d.y;
-                    markCell(state, cellOf(trailX), cellOf(trailY), p.id);
-                    // path に軌跡出力点を記録（セルが変わった場合のみ、重複を防止）。
-                    // render.js の collectItems で cellOf() 適用後のセルを基に addSeg するため、
-                    // path はピクセル座標で保存し、セル境界を超えた時に新しい点を追加する。
-                    var lastPath = p.path[p.path.length - 1];
-                    if (cellOf(lastPath.x) !== cellOf(trailX) || cellOf(lastPath.y) !== cellOf(trailY)) {
-                        p.path.push({ x: cellOf(trailX) * 3, y: cellOf(trailY) * 3 });
-                        if (C.DEBUG.enabled && C.DEBUG.TRAIL)
-                            C.dlog('TRAIL', '[TRAIL] p=' + p.id + ' straight path.push (' + (cellOf(trailX) * 3) + ',' + (cellOf(trailY) * 3) + ') dir=' + nd + ' cell=(' + cellOf(trailX) + ',' + cellOf(trailY) + ')');
-                    }
+                var d = C.DIRS[p.dir];
+                // 軌跡を移動前の位置で記録（バイク本体は移動後の位置に配置）。
+                // これにより、移動後、bikeBoxとtrailセルが同じセルに含まれるのを防止する。
+                var trailX = p.x, trailY = p.y;
+                p.x += d.x;
+                p.y += d.y;
+                markCell(state, cellOf(trailX), cellOf(trailY), p.id);
+                // path に軌跡出力点を記録（セルが変わった場合のみ、重複を防止）。
+                // render.js の collectItems で cellOf() 適用後のセルを基に addSeg するため、
+                // path はピクセル座標で保存し、セル境界を超えた時に新しい点を追加する。
+                var lastPath = p.path[p.path.length - 1];
+                if (cellOf(lastPath.x) !== cellOf(trailX) || cellOf(lastPath.y) !== cellOf(trailY)) {
+                    p.path.push({ x: cellOf(trailX) * 3, y: cellOf(trailY) * 3 });
+                    if (C.DEBUG.enabled && C.DEBUG.TRAIL)
+                        C.dlog('TRAIL', '[TRAIL] p=' + p.id + ' straight path.push (' + (cellOf(trailX) * 3) + ',' + (cellOf(trailY) * 3) + ') dir=' + p.dir + ' cell=(' + cellOf(trailX) + ',' + cellOf(trailY) + ')');
                 }
             }
             if (p.state === 'spin') {
@@ -375,8 +327,7 @@ LTS.game = (function () {
         if (spinY >= C.ARENA_PX)
             spinY = C.ARENA_PX - 1;
         p.path.push({ x: spinX, y: spinY }); // 軌跡出力点を確定（以降は斜めの軌跡）
-        p.turnDir = null;
-        p.turnCorner = null;
+        p.pendingDir = -1;
         var ang = Math.floor(LTS.rng.next() * 8) * (Math.PI / 4);
         p.spinCX = Math.cos(ang);
         p.spinCY = Math.sin(ang);
@@ -464,7 +415,7 @@ LTS.game = (function () {
             max: C.BOOM_MIN + Math.floor(LTS.rng.next() * (C.BOOM_MAX - C.BOOM_MIN + 1)),
             growing: true
         };
-        p.turnDir = null;
+        p.pendingDir = -1;
         emit(state, { type: 'explosion' });
         emit(state, { type: 'engineStop', id: p.id });
     }
@@ -658,6 +609,7 @@ LTS.game = (function () {
     /* ---------------- フレーム進行 ---------------- */
     function advance(state, commands) {
         applyInputs(state, commands); // 人間入力 / CPU思考
+        confirmTurns(state); // 保留中の旋回をセル境界で確定
         moveRiders(state); // 自動走行・軌跡生成
         checkCollisions(state); // 衝突 → スピン
         updateExplosions(state); // 爆発拡大縮小・誘発判定
