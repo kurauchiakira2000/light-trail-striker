@@ -76,8 +76,8 @@ LTS.config = (function () {
   var SPIN_MAX = 21;
   var SPIN_SPEED = 1;                 // 1ピクセル/サイクル
 
-  // 方向転換エフェクト（回転角・長さ）のフレーム数（9フレーム＝現状と同じ）
-  var TURN_EFFECT_FRAMES = 9;
+  // 方向転換エフェクト(回転角・長さ)のフレーム数。仕様4.1は3フレーム。旋回確定(セル境界)frameから開始する。
+  var TURN_EFFECT_FRAMES = 3;
 
   // 爆発処理
   var BOOM_MIN = 15;                  // 最大サイズ 15〜30ピクセル
