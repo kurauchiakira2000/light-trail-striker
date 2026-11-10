@@ -11,6 +11,7 @@ LTS.driver = (function () {
   // p.state === 'ride' のときだけ入力/AI を評価し、それ以外は -1。
   function collectCommands(state: LTS.GameState): number[] {
     var commands: number[] = [];
+    var C: LTS.Config = LTS.config;
     for (var i = 0; i < state.players.length; i++) {
       var p = state.players[i];
       if (p.state !== 'ride') {
@@ -23,6 +24,11 @@ LTS.driver = (function () {
         if (cmd.dir >= 0) targetDir = cmd.dir;
         else if (cmd.turn) targetDir = (p.dir + (cmd.turn < 0 ? 3 : 1)) % 4;
       } else {
+        // CPU: セル境界frameのみで判定（AI_BOUNDARY_ONLY=true のとき）
+        if (C.AI_BOUNDARY_ONLY && !LTS.rules.atCellBoundary(p)) {
+          commands.push(-1);
+          continue;
+        }
         // LTS.ai が存在しない場合のフォールバック：直進を維持
         if (typeof LTS.ai !== 'undefined' && typeof LTS.ai.decide !== 'undefined') {
           targetDir = LTS.ai.decide(p, state);

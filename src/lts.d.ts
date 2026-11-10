@@ -90,6 +90,7 @@ declare namespace LTS {
     TPS_Z_SCALE: number;
     CYCLE_FRAMES: number;
     CYCLE_MAX: number;
+    AI_BOUNDARY_ONLY: boolean;
     DEBUG: { enabled: boolean; AI: boolean; TURN: boolean; TRAIL: boolean; EVAL: boolean; RENDER: boolean };
     dlog(category: string, ...args: any[]): void; // TODO(type): config.dlog の引数型
   }
