@@ -14,7 +14,10 @@ interface Window {
     ui?: UI;
     main?: Main;
     protocol?: Protocol;
+    snapshot?: Snapshot;
+    transport?: Transport;
     client?: ClientModule;
+    extrapolate?: Extrapolate;
   };
   webkitAudioContext?: typeof AudioContext;
 }
@@ -428,14 +431,23 @@ declare namespace LTS {
     needResync: boolean;             // applyPlayers が false を返した(取りこぼし)ときに true(段階4で使用)
     setInput(rel: RelInput): void;   // 入力を保持。0 は無視、-1/1 は上書き(cycle 内で最後の入力が勝つ)
     tick(): void;                    // 1frameに1回、トランスポートの pump 後に呼ぶ
+    // 確認済みの path/spin の長さをクライアントごとに返す（ack 作成用）
+    ackLens(): { pathLen: number; spinLen: number }[];
   }
   interface ClientOptions {
     transport: ClientTransport;
     onEvent?: (ev: GameEvent, frame: number) => void;   // 音・旋回エフェクト等の通知先
     sendAck?: boolean;                                   // 既定 true
+    extrapolate?: boolean;                               // 補間を有効にするか(既定 true)
   }
   interface ClientModule {
     create(opts: ClientOptions): GameClient;
+  }
+
+  // 補間（通信用。未使用・挙動不変）
+  interface Extrapolate {
+    // view を1frameぶん補間で進める(host の advance と同じ順序。旋回確定・衝突判定・誘発爆発はしない)。
+    step(view: ViewState, phase: 'countdown' | 'playing' | 'ended'): void;
   }
 }
 
@@ -457,4 +469,5 @@ declare var LTS: {
   snapshot?: Snapshot;
   transport?: Transport;
   client?: ClientModule;
+  extrapolate?: Extrapolate;
 };

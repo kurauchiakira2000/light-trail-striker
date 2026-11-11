@@ -12,8 +12,14 @@ LTS.client = (function () {
         var transport = opts.transport;
         var onEvent = opts.onEvent;
         var sendAck = opts.sendAck !== false; // 既定 true
+        var doExtrapolate = opts.extrapolate !== false; // 既定 true
         // view は同一参照を保ち、中身だけ更新する。
         var view = { frame: 0, countFrame: 0, ended: false, players: [] };
+        // 今回の tick で sync を適用したか（init で false、sync 適用時に true）
+        var gotSyncThisFrame = false;
+        // 確認済みの path/spin の長さ（ack 作成用）
+        var confirmedPath = [];
+        var confirmedSpin = [];
         var client = {
             view: view,
             inited: false,
@@ -35,6 +41,12 @@ LTS.client = (function () {
             tick: function () {
                 if (!client.inited)
                     return;
+                if (gotSyncThisFrame) {
+                    gotSyncThisFrame = false;
+                }
+                else if (doExtrapolate) {
+                    LTS.extrapolate.step(view, client.phase);
+                }
                 if (client.phase !== 'playing')
                     return;
                 if (client.cycle < 1)
@@ -47,6 +59,13 @@ LTS.client = (function () {
                     client.ackedCycle = client.cycle;
                     client.heldInput = 0;
                 }
+            },
+            ackLens: function () {
+                var out = [];
+                for (var i = 0; i < confirmedPath.length; i++) {
+                    out.push({ pathLen: confirmedPath[i], spinLen: confirmedSpin[i] });
+                }
+                return out;
             }
         };
         // 配列のコピーを返すヘルパー（参照共有を避けるため）
@@ -80,6 +99,13 @@ LTS.client = (function () {
                 view.frame = 0;
                 view.countFrame = 0;
                 view.ended = false;
+                // confirmedPath/confirmedSpin を初期化
+                confirmedPath = [];
+                confirmedSpin = [];
+                for (var i = 0; i < initMsg.players.length; i++) {
+                    confirmedPath.push(0);
+                    confirmedSpin.push(0);
+                }
                 client.inited = true;
                 return;
             }
@@ -109,9 +135,19 @@ LTS.client = (function () {
             view.ended = syncMsg.ended;
             client.phase = syncMsg.phase;
             client.winnerId = syncMsg.winnerId;
+            // 今回の tick で sync を適用した
+            gotSyncThisFrame = true;
             // applyPlayers が false を返したら needResync = true（自動では戻さない）。
             if (!LTS.snapshot.applyPlayers(view, syncMsg.players)) {
                 client.needResync = true;
+            }
+            // 確認済み長を記録（applyPlayers の直後）
+            confirmedPath = [];
+            confirmedSpin = [];
+            for (var i = 0; i < view.players.length; i++) {
+                var vp = view.players[i];
+                confirmedPath.push(vp.path.length);
+                confirmedSpin.push(vp.spinCells === null ? 0 : vp.spinCells.length);
             }
             // events を順に見て通知する（applyPlayers の後）。
             // type が 'turn' のものは ev.id が yourIds に含まれる場合だけ、

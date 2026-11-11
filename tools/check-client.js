@@ -3,7 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const OUT_DIR = path.join(__dirname, '..', 'js');
-const FILES = ['config.js', 'rules.js', 'rng.js', 'ai.js', 'game.js', 'driver.js', 'protocol.js', 'snapshot.js', 'transport.js', 'client.js'];
+const FILES = ['config.js', 'rules.js', 'rng.js', 'ai.js', 'game.js', 'driver.js', 'protocol.js', 'snapshot.js', 'transport.js', 'extrapolate.js', 'client.js'];
 globalThis.window = globalThis;
 globalThis.LTS = {};
 for (const f of FILES) require(path.join(OUT_DIR, f));
@@ -49,6 +49,7 @@ function runMatch(count, seed, mode, yourIdsList, inputSeed) {
     const client = LTS.client.create({
       transport: conn.transport,
       sendAck: true,
+      extrapolate: false,
       onEvent: function (ev, frame) {
         got[ci].push({ frame: frame, ev: ev });
       }
@@ -131,15 +132,7 @@ function runMatch(count, seed, mode, yourIdsList, inputSeed) {
     if (sendSync) {
       // 各クライアントごとに個別の acks と syncMsg を作成
       for (var ci = 0; ci < clients.length; ci++) {
-        var cv = clients[ci].client.view;
-        var acks = [];
-        for (var pi = 0; pi < state.players.length; pi++) {
-          var myPlayer = cv.players[pi];
-          acks[pi] = {
-            pathLen: myPlayer ? myPlayer.path.length : 0,
-            spinLen: (myPlayer && myPlayer.spinCells !== null) ? myPlayer.spinCells.length : 0
-          };
-        }
+        var acks = clients[ci].client.ackLens();
         // exp に期待イベントを追加（turn は yids に含まれるものだけ、それ以外は全部）
         for (var ei = 0; ei < pendingEvents.length; ei++) {
           var ev = pendingEvents[ei];
@@ -291,7 +284,7 @@ function runOldSync() {
       };
     }
     const conn = hub.connect();
-    const client = LTS.client.create({ transport: conn.transport, sendAck: true, onEvent: onEventCb });
+    const client = LTS.client.create({ transport: conn.transport, sendAck: true, extrapolate: false, onEvent: onEventCb });
     clients.push({ conn, client });
   }
 
@@ -441,8 +434,8 @@ function runResync() {
   var cv = clients[0].client.view;
   var myPlayer = cv.players[0];
   var actualPathLen = myPlayer ? myPlayer.path.length : 0;
-  var ack = [{ pathLen: actualPathLen + 5, spinLen: 0 },
-             { pathLen: 0, spinLen: 0 }];
+  var ack = clients[0].client.ackLens();
+  ack[0].pathLen += 5;
   var snapPlayers = LTS.snapshot.makePlayers(state, ack);
   // makePlayers 内で pathFrom がクリップされるため、テスト用に水増しして取りこぼしを検出
   snapPlayers[0].pathFrom = actualPathLen + 5;
@@ -465,6 +458,181 @@ function runResync() {
   check(clients[0].client.needResync === true, '(8) 取りこぼし後 needResync===true');
 }
 
+// ===== 補間検証 (runExtrapolate) =====
+function runExtrapolate(count, seed) {
+  const hub = LTS.transport.createLoopbackHub();
+  const conn = hub.connect();
+  const client = LTS.client.create({
+    transport: conn.transport,
+    sendAck: true,
+    extrapolate: true
+  });
+  client.yourIds = [0, 1, 2, 3].slice(0, count);
+
+  const players = [];
+  for (let i = 0; i < count; i++) {
+    players.push({ name: 'CPU-' + (i + 1), colorIdx: i, control: 'arrows', isHuman: false });
+  }
+  var state = LTS.game.createGame({ count, showPersonality: false, players });
+
+  const staticPlayers = state.players.map(p => ({
+    id: p.id, name: p.name, colorIdx: p.colorIdx, color: p.color, isHuman: p.isHuman
+  }));
+
+  hub.host.send(conn.peerId, {
+    type: 'init', version: '0.0.0', players: staticPlayers,
+    yourIds: client.yourIds, showPersonality: false
+  });
+  hub.pump();
+
+  check(client.inited === true, '(runExtrapolate) inited===true count=' + count + ' seed=' + seed);
+  check(client.view.players.length === count, '(runExtrapolate) view.players 長 count=' + count + ' seed=' + seed);
+
+  var compareCount = 0;
+  var excludeCount = 0;
+  var mismatchCount = 0;
+  var noSyncFrameCompareCount = 0;
+  var prevSyncFrame = -1;
+  var prevHostState = [];  // 前回 sync 時点の各プレイヤーの state
+
+  var stateCounts = {ride:0, spin:0, explode:0, fade:0, gone:0};
+
+  var lastSyncFrame = -1;
+
+  while (!state.ended && state.frame < MAX_FRAMES) {
+    var beginOk = LTS.game.beginFrame(state);
+    if (beginOk) {
+      LTS.game.advance(state, LTS.driver.collectCommands(state));
+      state.events.length = 0;
+    }
+
+    // cycle モードで sync を送るか判定
+    var sendSync = false;
+    if (state.phase === 'countdown') {
+      sendSync = true;
+    } else if (state.phase === 'playing' && (state.playFrame - 1) % LTS.config.CYCLE_FRAMES === 0) {
+      sendSync = true;
+    } else if (state.ended) {
+      sendSync = true;
+    }
+
+    if (sendSync) {
+      var acks = client.ackLens();
+      hub.host.send(conn.peerId, {
+        type: 'sync',
+        cycle: state.cycle,
+        frame: state.frame,
+        playFrame: state.playFrame,
+        countFrame: state.countFrame,
+        phase: state.phase,
+        ended: state.ended,
+        winnerId: null,
+        full: false,
+        players: LTS.snapshot.makePlayers(state, acks),
+        events: []
+      });
+      prevSyncFrame = state.frame;
+      prevHostState = [];
+      for (var pi = 0; pi < state.players.length; pi++) {
+        prevHostState[pi] = state.players[pi].state;
+      }
+      lastSyncFrame = state.frame;
+    }
+
+    hub.pump();
+    client.tick();
+    hub.pump();
+
+    // 比較（sync を送ったかどうかに関わらず毎frame）
+    var isNoSyncFrame = !sendSync;
+    for (var pi = 0; pi < state.players.length; pi++) {
+      // 除外判定: 前回 sync 時点の host state と現frame の host state が異なる場合は除外
+      var excluded = false;
+      if (prevSyncFrame >= 0 && prevHostState[pi] !== undefined) {
+        if (prevHostState[pi] !== state.players[pi].state) {
+          excluded = true;
+        }
+      }
+      if (excluded) {
+        excludeCount++;
+        continue;
+      }
+
+      compareCount++;
+      if (isNoSyncFrame) {
+        noSyncFrameCompareCount++;
+      }
+      // state別比較回数を集計
+      var pState = state.players[pi].state;
+      if (stateCounts.hasOwnProperty(pState)) {
+        stateCounts[pState]++;
+      }
+
+      var p = state.players[pi];
+      var proj = LTS.snapshot.project(p);
+      var v = client.view.players[pi];
+      if (!v) {
+        mismatchCount++;
+        if (mismatchCount <= 20) {
+          console.log('✘ (runExtrapolate) view.players[' + pi + '] が undefined count=' + count + ' seed=' + seed + ' f=' + state.frame);
+        }
+        continue;
+      }
+
+      // view.frame / countFrame / ended 比較
+      if (client.view.frame !== state.frame) {
+        mismatchCount++;
+        if (mismatchCount <= 20) {
+          console.log('✘ (runExtrapolate) view.frame 不一致 count=' + count + ' seed=' + seed + ' pi=' + pi + ' f=' + state.frame + ' view=' + client.view.frame + ' host=' + state.frame);
+        }
+      }
+      if (client.view.countFrame !== state.countFrame) {
+        mismatchCount++;
+        if (mismatchCount <= 20) {
+          console.log('✘ (runExtrapolate) view.countFrame 不一致 count=' + count + ' seed=' + seed + ' pi=' + pi + ' f=' + state.frame);
+        }
+      }
+      if (client.view.ended !== state.ended) {
+        mismatchCount++;
+        if (mismatchCount <= 20) {
+          console.log('✘ (runExtrapolate) view.ended 不一致 count=' + count + ' seed=' + seed + ' pi=' + pi + ' f=' + state.frame);
+        }
+      }
+
+      // player 比較（expl.max は除外。path/spinCells も比較する）
+      var vCopy = JSON.parse(JSON.stringify(v));
+      var projCopy = JSON.parse(JSON.stringify(proj));
+      if (vCopy.expl) delete vCopy.expl.max;
+      if (projCopy.expl) delete projCopy.expl.max;
+
+      if (JSON.stringify(vCopy) !== JSON.stringify(projCopy)) {
+        mismatchCount++;
+        if (mismatchCount <= 20) {
+          console.log('✘ (runExtrapolate) player 不一致 count=' + count + ' seed=' + seed + ' pi=' + pi + ' f=' + state.frame);
+          console.log('  view=' + JSON.stringify(vCopy));
+          console.log('  proj=' + JSON.stringify(projCopy));
+        }
+      }
+    }
+  }
+
+  console.log('(runExtrapolate) count=' + count + ' seed=' + seed + ' 比較回数=' + compareCount + ' 除外回数=' + excludeCount + ' 不一致数=' + mismatchCount + ' noSyncFrame比較回数=' + noSyncFrameCompareCount);
+  console.log('  state別: ride=' + stateCounts.ride + ' spin=' + stateCounts.spin + ' explode=' + stateCounts.explode + ' fade=' + stateCounts.fade + ' gone=' + stateCounts.gone);
+  check(compareCount > 0, '(runExtrapolate) 比較回数が0 count=' + count + ' seed=' + seed);
+  check(noSyncFrameCompareCount > 0, '(runExtrapolate) syncを送らないframeでの比較が0 count=' + count + ' seed=' + seed);
+  check(mismatchCount === 0, '(runExtrapolate) 不一致あり count=' + count + ' seed=' + seed + ' 不一致数=' + mismatchCount);
+  check(stateCounts.spin >= 1, '(runExtrapolate) spin の比較が1回も行われていない count=' + count + ' seed=' + seed);
+  check(stateCounts.explode >= 1, '(runExtrapolate) explode の比較が1回も行われていない count=' + count + ' seed=' + seed);
+  check(stateCounts.fade >= 1, '(runExtrapolate) fade の比較が1回も行われていない count=' + count + ' seed=' + seed);
+
+  // 試合終了後に client.tick() をさらに5回呼び、view.frame が変化しないことをチェック
+  var frameAfterEnd = client.view.frame;
+  for (var ti = 0; ti < 5; ti++) {
+    client.tick();
+  }
+  check(client.view.frame === frameAfterEnd, '(runExtrapolate) 試合終了後も tick で frame が進まない count=' + count + ' seed=' + seed);
+}
+
 // ===== メイン検証ループ =====
 for (const count of [2, 4]) {
   for (let seed = 1; seed <= 3; seed++) {
@@ -477,6 +645,12 @@ for (const count of [2, 4]) {
 
 runOldSync();
 runResync();
+
+for (const count of [2, 4, 6]) {
+  for (let seed = 1; seed <= 6; seed++) {
+    runExtrapolate(count, seed);
+  }
+}
 
 console.log('検証項目数=' + checks + ' 違反=' + violations);
 console.log(violations === 0 ? '✔ クライアントOK' : '✘ 違反あり');
