@@ -314,12 +314,9 @@ LTS.game = (function () {
     // また p.path にも軌跡セルを記録して render.js の collectItems で正しく描画されるようにする
     var x0 = cellOf(px), y0 = cellOf(py);
     var x1 = cellOf(p.x - C.DIRS[p.dir].x * 1), y1 = cellOf(p.y - C.DIRS[p.dir].y * 1);
-    var dx = Math.abs(x1 - x0), dy = Math.abs(y1 - y0);
-    var sx = x0 < x1 ? 1 : -1;
-    var sy = y0 < y1 ? 1 : -1;
-    var err = dx - dy;
-    var cx = x0, cy = y0;
-    while (true) {
+    var cells = LTS.rules.spinSegmentCells(x0, y0, x1, y1);
+    for (var i = 0; i < cells.length; i++) {
+      var cx = cells[i].x, cy = cells[i].y;
       var idx = cellIdx(cx, cy);
       if (cx >= 0 && cx < ARENA_CELL && cy >= 0 && cy < ARENA_CELL) {
         if (state.grid[idx] === 0) state.grid[idx] = p.id + 1;
@@ -331,10 +328,6 @@ LTS.game = (function () {
           p.path.push({ x: cx * 3, y: cy * 3 });
         }
       }
-      if (cx === x1 && cy === y1) break;
-      var e2 = 2 * err;
-      if (e2 > -dy) { err -= dy; cx += sx; }
-      if (e2 < dx) { err += dx; cy += sy; }
     }
 
     // スピン中は毎フレームスピン音を再生する（繰り返し感を出す）

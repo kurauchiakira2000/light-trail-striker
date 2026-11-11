@@ -27,6 +27,8 @@ declare namespace LTS {
     cellOf(v: number): number;
     atCellBoundary(p: Point): boolean;
     turnPos(pos: Point, toDir: number): Point;
+    // スピン軌跡の Bresenham 線分ラスタライズ（セル座標の始点→終点を順に訪問する配列を返す）
+    spinSegmentCells(x0: number, y0: number, x1: number, y1: number): Point[];
   }
 
   // config.js: 定数・仕様値（game.ts で使用するもの）
