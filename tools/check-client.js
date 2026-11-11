@@ -796,6 +796,166 @@ function runLateSync() {
 
 runLateSync();
 
+// ===== 遅延 sync 配送テスト (runDelayedSyncs) =====
+function runDelayedSyncs() {
+  var hub = LTS.transport.createLoopbackHub();
+  var conn = hub.connect();
+  var client = LTS.client.create({
+    transport: conn.transport,
+    sendAck: false,
+    extrapolate: true,
+    onEvent: function (ev, frame) { /* スキップ */ }
+  });
+  client.yourIds = [0, 1];
+
+  var players = [
+    { name: 'CPU-1', colorIdx: 0, control: 'arrows', isHuman: false },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ];
+  var state = LTS.game.createGame({ count: 2, showPersonality: false, players });
+
+  var staticPlayers = state.players.map(function (p) {
+    return { id: p.id, name: p.name, colorIdx: p.colorIdx, color: p.color, isHuman: p.isHuman };
+  });
+
+  hub.host.send(conn.peerId, {
+    type: 'init', version: '0.0.0', players: staticPlayers,
+    yourIds: [0, 1], showPersonality: false
+  });
+  hub.pump();
+
+  check(client.inited === true, '(runDelayedSyncs) inited===true');
+  check(client.view.players.length === 2, '(runDelayedSyncs) view.players 長=2');
+
+  var pendingEvents = [];
+  var delayQueue = [];   // {deliverFrame, msg}
+  var deliveredCount = 0;
+  var pathLenIncreasedCount = 0;
+  var prevPathLens = null;
+
+  while (!state.ended && state.frame < MAX_FRAMES) {
+    var beginOk = LTS.game.beginFrame(state);
+    if (beginOk) {
+      LTS.game.advance(state, LTS.driver.collectCommands(state));
+      for (var i = 0; i < state.events.length; i++) {
+        pendingEvents.push(state.events[i]);
+      }
+      state.events.length = 0;
+    }
+
+    // cycle モードの sync 送信規則
+    var sendSync = false;
+    if (state.phase === 'countdown') {
+      sendSync = true;
+    } else if (state.phase === 'playing' && (state.playFrame - 1) % 3 === 0) {
+      sendSync = true;
+    } else if (state.ended) {
+      sendSync = true;
+    }
+
+    if (sendSync) {
+      var cv = client.view;
+      var acks = client.ackLens();
+      var syncMsg = {
+        type: 'sync',
+        cycle: state.cycle,
+        frame: state.frame,
+        playFrame: state.playFrame,
+        countFrame: state.countFrame,
+        phase: state.phase,
+        ended: state.ended,
+        winnerId: null,
+        full: false,
+        players: LTS.snapshot.makePlayers(state, acks),
+        events: pendingEvents.slice()
+      };
+      // すぐ送らず、2frame後に配送するキューに積む
+      delayQueue.push({ deliverFrame: state.frame + 2, msg: syncMsg });
+      pendingEvents = [];
+    }
+
+    // キューから deliverFrame <= state.frame のものを順に送信
+    var deliveredThisFrame = [];
+    var nextQueue = [];
+    for (var qi = 0; qi < delayQueue.length; qi++) {
+      var item = delayQueue[qi];
+      if (item.deliverFrame <= state.frame) {
+        hub.host.send(conn.peerId, item.msg);
+        deliveredThisFrame.push(item);
+      } else {
+        nextQueue.push(item);
+      }
+    }
+    delayQueue = nextQueue;
+
+    // pump して配送した sync をクライアントに届ける
+    hub.pump();
+
+    // 配送前の ackLens を記録（pathLen 増加チェック用）
+    var acksBefore = client.ackLens();
+
+    // 各frame、client.tick() を呼ぶ（sync が届かないframeは補間が走る）
+    client.tick();
+
+    hub.pump();
+
+    // 配送後の ackLens をチェック
+    if (deliveredThisFrame.length > 0) {
+      deliveredCount += deliveredThisFrame.length;
+      var acksAfter = client.ackLens();
+      var allIncreased = true;
+      for (var pi = 0; pi < acksBefore.length; pi++) {
+        if (acksAfter[pi].pathLen < acksBefore[pi].pathLen) {
+          allIncreased = false;
+          break;
+        }
+      }
+      if (allIncreased) {
+        pathLenIncreasedCount++;
+      } else {
+        check(false, '(runDelayedSyncs) pathLen が減少した deliveredCount=' + deliveredCount);
+      }
+    }
+  }
+
+  // 試合終了後、キューを全部配送する
+  while (delayQueue.length > 0) {
+    var nextQueue2 = [];
+    for (var qi = 0; qi < delayQueue.length; qi++) {
+      var item = delayQueue[qi];
+      hub.host.send(conn.peerId, item.msg);
+    }
+    delayQueue = [];
+    hub.pump();
+    client.tick();
+    hub.pump();
+  }
+
+  // 検証 (2) view の各プレイヤーが project(host の p) と一致
+  for (var pi = 0; pi < state.players.length; pi++) {
+    var p = state.players[pi];
+    var proj = LTS.snapshot.project(p);
+    var v = client.view.players[pi];
+    if (v) {
+      check(JSON.stringify(v) === JSON.stringify(proj),
+        '(runDelayedSyncs) player 不一致 pi=' + pi + ' f=' + state.frame);
+    }
+  }
+
+  // 検証 (3) 配送した sync の総数が 20 以上
+  check(deliveredCount >= 20, '(runDelayedSyncs) 配送sync総数が20未満 deliveredCount=' + deliveredCount);
+
+  // 検証 (4) 届けた sync 数に対して pathLen が増えた回数が半分以上
+  check(pathLenIncreasedCount >= deliveredCount / 2,
+    '(runDelayedSyncs) pathLen増加回数が半分未満 deliveredCount=' + deliveredCount +
+    ' 増加回数=' + pathLenIncreasedCount);
+
+  console.log('(runDelayedSyncs) deliveredCount=' + deliveredCount +
+    ' pathLenIncreasedCount=' + pathLenIncreasedCount);
+}
+
+runDelayedSyncs();
+
 console.log('検証項目数=' + checks + ' 違反=' + violations);
 console.log(violations === 0 ? '✔ クライアントOK' : '✘ 違反あり');
 process.exit(violations === 0 ? 0 : 1);
