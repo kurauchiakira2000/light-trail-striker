@@ -115,7 +115,7 @@ declare namespace LTS {
 
   // driver.js: 入力・AI からコマンドを収集
   interface Driver {
-    collectCommands(state: GameState): number[];
+    collectCommands(state: GameState, remote?: RemoteInput): number[];
   }
 
   // game.js: ゲーム内イベント（音声等の副作用は dispatch 側で処理）
@@ -130,6 +130,12 @@ declare namespace LTS {
 
   // 相対入力: -1=左, 0=入力なし, 1=右
   type RelInput = -1 | 0 | 1;
+
+  // ネットワークから受信した入力の取り出し口(ホスト側が実装する)
+  interface RemoteInput {
+    has(id: number): boolean;        // このプレイヤーをネットワーク入力で操作するか
+    take(id: number): RelInput;      // 相対入力を取り出して消費する(-1=左, 0=なし, 1=右)
+  }
 
   // スナップショットの爆発エフェクト（1人分）
   interface SnapExpl { x: number; y: number; r: number; max: number; growing: boolean; }
