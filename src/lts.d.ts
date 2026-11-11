@@ -13,6 +13,7 @@ interface Window {
     render?: Render;
     ui?: UI;
     main?: Main;
+    protocol?: Protocol;
   };
   webkitAudioContext?: typeof AudioContext;
 }
@@ -90,6 +91,10 @@ declare namespace LTS {
     TPS_Z_SCALE: number;
     CYCLE_FRAMES: number;
     CYCLE_MAX: number;
+    // 通信同期設定（未使用・挙動不変。次のステップで実装予定）
+    SYNC_MODE: 'strict' | 'grace';
+    SYNC_GRACE_CYCLES: number;
+    LOCAL_CLIENT_SYNC_EVERY_FRAME: boolean;
     AI_BOUNDARY_ONLY: boolean;
     DEBUG: { enabled: boolean; AI: boolean; TURN: boolean; TRAIL: boolean; EVAL: boolean; RENDER: boolean };
     dlog(category: string, ...args: any[]): void; // TODO(type): config.dlog の引数型
@@ -116,6 +121,41 @@ declare namespace LTS {
     | { type: 'explosion' }
     | { type: 'stopAll' }
     | { type: 'turn'; id: number; fromDir: number; toDir: number };
+
+  // 相対入力: -1=左, 0=入力なし, 1=右
+  type RelInput = -1 | 0 | 1;
+
+  // スナップショットの爆発エフェクト（1人分）
+  interface SnapExpl { x: number; y: number; r: number; max: number; growing: boolean; }
+
+  // スナップショットのプレイヤー1人分（ホワイトリスト。AI用デバッグ項目は含めない）
+  interface SnapPlayer {
+    id: number; x: number; y: number; dir: number;
+    state: 'ride' | 'spin' | 'explode' | 'fade' | 'gone';
+    spinCX: number | null; spinCY: number | null;
+    spinMoved: number; spinDist: number;
+    spinStartFrame: number | null;
+    expl: SnapExpl | null;
+    fadeT: number;
+    personality: string | null; kimagureSub: string | null;
+    pathFrom: number; pathAdd: Point[];            // path の追記差分(pathFrom=クライアントが保持している確認済み長)
+    spinCellsFrom: number; spinCellsAdd: number[]; // spinCells の追記差分
+  }
+
+  // プレイヤー静的情報(init で1回だけ送る)
+  interface StaticPlayer { id: number; name: string; colorIdx: number; color: string; isHuman: boolean; }
+
+  // メッセージ(判別共用体)
+  type Msg =
+    | { type: 'init'; version: string; players: StaticPlayer[]; yourIds: number[]; showPersonality: boolean }
+    | { type: 'sync'; cycle: number; frame: number; playFrame: number; countFrame: number;
+        phase: 'countdown' | 'playing' | 'ended'; ended: boolean; winnerId: number | null;
+        full: boolean; players: SnapPlayer[]; events: GameEvent[]; pings?: number[] }
+    | { type: 'syncOk'; cycle: number; input: RelInput }
+    | { type: 'readyCheck'; matchId: string }
+    | { type: 'ready'; matchId: string }
+    | { type: 'keepAlive'; seq: number }
+    | { type: 'keepAliveAck'; seq: number };
 
   // audio.js: Web Audio API によるサウンド生成
   interface Audio {
@@ -287,6 +327,28 @@ declare namespace LTS {
 
 
 
+  // 描画用の読み取り専用状態(GameState は構造的にこれへ代入可能であること)
+  interface ViewPlayer {
+    id: number; name: string; color: string; isHuman: boolean;
+    x: number; y: number; dir: number;
+    state: 'ride' | 'spin' | 'explode' | 'fade' | 'gone';
+    path: Point[]; spinCells: number[] | null;
+    spinCX: number | null; spinCY: number | null; spinStartFrame?: number;
+    expl: any | null;   // TODO(type): { x, y, r, max, growing }(game.ts と同じ扱い)
+    fadeT: number;
+    personality: string | null; kimagureSub: string | null;
+  }
+  interface ViewState {
+    frame: number; countFrame: number; ended: boolean;
+    players: ViewPlayer[];
+  }
+
+  // 通信プロトコル補助関数（循環 cycle 番号の操作）
+  interface Protocol {
+    cycleDiff(a: number, b: number): number;   // 循環 cycle 番号の符号付き差 a-b(範囲 -CYCLE_MAX/2 .. CYCLE_MAX/2)
+    cycleNext(c: number): number;              // 次の cycle 番号(CYCLE_MAX の次は1)
+  }
+
   // render.js: TPSプロジェクタ
   interface TPSProjector {
     s: number;
@@ -327,4 +389,5 @@ declare var LTS: {
   render?: Render;
   ui?: UI;
   main?: Main;
+  protocol?: Protocol;
 };
