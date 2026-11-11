@@ -109,6 +109,8 @@ LTS.config = (function () {
     var SYNC_GRACE_CYCLES = 1; // grace モードで許容する先行 cycle 数
     var LOCAL_CLIENT_SYNC_EVERY_FRAME = true; // ホスト端末のクライアントは毎frame同期を受ける（ゲスト用は3frameごと+補間）
     var SYNC_CYCLE_TOLERANCE = 2; // syncOk の cycle 番号が現在値からこの範囲を超えてずれたら破棄
+    var CLIENT_MAX_EXTRAPOLATE = 2; // sync を受信しないとき、補間で進めてよい最大frame数。
+    // 仕様2.2「3frame以内に届かなければ一時停止」に対応する設定値。CYCLE_FRAMES-1 を既定とする。
     // CPU判定をセル境界frameのみで行うか（true: セル境界のみ / false: 毎frame）
     var AI_BOUNDARY_ONLY = true;
     // TPSビュー（プレイヤー後方上空から見下ろす）用定数
@@ -166,6 +168,7 @@ LTS.config = (function () {
         SYNC_GRACE_CYCLES: SYNC_GRACE_CYCLES,
         LOCAL_CLIENT_SYNC_EVERY_FRAME: LOCAL_CLIENT_SYNC_EVERY_FRAME,
         SYNC_CYCLE_TOLERANCE: SYNC_CYCLE_TOLERANCE,
+        CLIENT_MAX_EXTRAPOLATE: CLIENT_MAX_EXTRAPOLATE,
         AI_BOUNDARY_ONLY: AI_BOUNDARY_ONLY
     };
 })();

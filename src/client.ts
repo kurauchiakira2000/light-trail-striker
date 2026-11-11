@@ -19,6 +19,9 @@ LTS.client = (function () {
     // 最後に適用した sync の frame（古い sync 判定用）。init でも -1 に戻す。
     var lastSyncFrame: number = -1;
 
+    // sync を受信しないで補間で進めた連続frame数（CLIENT_MAX_EXTRAPOLATE で上限）
+    var extrapolatedSinceSync: number = 0;
+
     // view は同一参照を保ち、中身だけ更新する。
     var view: LTS.ViewState = { frame: 0, countFrame: 0, ended: false, players: [] };
 
@@ -45,6 +48,7 @@ LTS.client = (function () {
       phase: 'countdown',
       winnerId: null,
       needResync: false,
+      stalled: false,
       heldInput: 0,
       frameInCycle: 0,
       ackedCycle: 0,
@@ -58,8 +62,17 @@ LTS.client = (function () {
         if (!client.inited) return;
         if (gotSyncThisFrame) {
           gotSyncThisFrame = false;
+          client.stalled = false;
+          extrapolatedSinceSync = 0;
         } else if (doExtrapolate) {
-          LTS.extrapolate.step(view, client.phase);
+          if (extrapolatedSinceSync < LTS.config.CLIENT_MAX_EXTRAPOLATE) {
+            LTS.extrapolate.step(view, client.phase);
+            extrapolatedSinceSync++;
+            client.stalled = false;
+          } else {
+            // 上限に達したら補間せず view を止める
+            client.stalled = true;
+          }
         }
         if (client.phase !== 'playing') return;
         if (client.cycle < 1) return;
@@ -123,6 +136,8 @@ LTS.client = (function () {
           confirmedSpin.push(0);
         }
         client.inited = true;
+        extrapolatedSinceSync = 0;
+        client.stalled = false;
         return;
       }
 
@@ -162,6 +177,8 @@ LTS.client = (function () {
 
       // 今回の tick で sync を適用した
       gotSyncThisFrame = true;
+      extrapolatedSinceSync = 0;
+      client.stalled = false;
 
       // applyPlayers が false を返したら needResync = true（自動では戻さない）。
       if (!LTS.snapshot.applyPlayers(view, syncMsg.players)) {

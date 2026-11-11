@@ -104,6 +104,7 @@ declare namespace LTS {
     LOCAL_CLIENT_SYNC_EVERY_FRAME: boolean;
     AI_BOUNDARY_ONLY: boolean;
     SYNC_CYCLE_TOLERANCE: number;
+    CLIENT_MAX_EXTRAPOLATE: number;
     DEBUG: { enabled: boolean; AI: boolean; TURN: boolean; TRAIL: boolean; EVAL: boolean; RENDER: boolean };
     dlog(category: string, ...args: any[]): void; // TODO(type): config.dlog の引数型
   }
@@ -437,6 +438,7 @@ declare namespace LTS {
     phase: 'countdown' | 'playing' | 'ended';
     winnerId: number | null;
     needResync: boolean;             // applyPlayers が false を返した(取りこぼし)ときに true(段階4で使用)
+    stalled: boolean;                // 補間上限に達して view を止めている間 true。sync 適用で false。
     setInput(rel: RelInput): void;   // 入力を保持。0 は無視、-1/1 は上書き(cycle 内で最後の入力が勝つ)
     tick(): void;                    // 1frameに1回、トランスポートの pump 後に呼ぶ
     // 確認済みの path/spin の長さをクライアントごとに返す（ack 作成用）

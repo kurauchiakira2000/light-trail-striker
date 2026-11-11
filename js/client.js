@@ -16,6 +16,8 @@ LTS.client = (function () {
         var doExtrapolate = opts.extrapolate !== false; // 既定 true
         // 最後に適用した sync の frame（古い sync 判定用）。init でも -1 に戻す。
         var lastSyncFrame = -1;
+        // sync を受信しないで補間で進めた連続frame数（CLIENT_MAX_EXTRAPOLATE で上限）
+        var extrapolatedSinceSync = 0;
         // view は同一参照を保ち、中身だけ更新する。
         var view = { frame: 0, countFrame: 0, ended: false, players: [] };
         // 今回の tick で sync を適用したか（init で false、sync 適用時に true）
@@ -32,6 +34,7 @@ LTS.client = (function () {
             phase: 'countdown',
             winnerId: null,
             needResync: false,
+            stalled: false,
             heldInput: 0,
             frameInCycle: 0,
             ackedCycle: 0,
@@ -46,9 +49,19 @@ LTS.client = (function () {
                     return;
                 if (gotSyncThisFrame) {
                     gotSyncThisFrame = false;
+                    client.stalled = false;
+                    extrapolatedSinceSync = 0;
                 }
                 else if (doExtrapolate) {
-                    LTS.extrapolate.step(view, client.phase);
+                    if (extrapolatedSinceSync < LTS.config.CLIENT_MAX_EXTRAPOLATE) {
+                        LTS.extrapolate.step(view, client.phase);
+                        extrapolatedSinceSync++;
+                        client.stalled = false;
+                    }
+                    else {
+                        // 上限に達したら補間せず view を止める
+                        client.stalled = true;
+                    }
                 }
                 if (client.phase !== 'playing')
                     return;
@@ -111,6 +124,8 @@ LTS.client = (function () {
                     confirmedSpin.push(0);
                 }
                 client.inited = true;
+                extrapolatedSinceSync = 0;
+                client.stalled = false;
                 return;
             }
             // inited でなければ sync は無視する。
@@ -143,6 +158,8 @@ LTS.client = (function () {
             client.winnerId = syncMsg.winnerId;
             // 今回の tick で sync を適用した
             gotSyncThisFrame = true;
+            extrapolatedSinceSync = 0;
+            client.stalled = false;
             // applyPlayers が false を返したら needResync = true（自動では戻さない）。
             if (!LTS.snapshot.applyPlayers(view, syncMsg.players)) {
                 client.needResync = true;

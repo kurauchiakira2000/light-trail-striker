@@ -956,6 +956,123 @@ function runDelayedSyncs() {
 
 runDelayedSyncs();
 
+// ===== 補間上限でストールするテスト (runStall) =====
+function runStall() {
+  const hub = LTS.transport.createLoopbackHub();
+  const conn = hub.connect();
+  const client = LTS.client.create({
+    transport: conn.transport,
+    sendAck: false,
+    extrapolate: true,
+    onEvent: function (ev, frame) { /* スキップ */ }
+  });
+  client.yourIds = [0, 1];
+
+  const players = [
+    { name: 'CPU-1', colorIdx: 0, control: 'arrows', isHuman: false },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ];
+  var state = LTS.game.createGame({ count: 2, showPersonality: false, players });
+
+  var staticPlayers = state.players.map(function (p) {
+    return { id: p.id, name: p.name, colorIdx: p.colorIdx, color: p.color, isHuman: p.isHuman };
+  });
+
+  hub.host.send(conn.peerId, { type: 'init', version: '0.0.0', players: staticPlayers, yourIds: [0, 1], showPersonality: false });
+  hub.pump();
+
+  check(client.inited === true, '(runStall) inited===true');
+
+  var pendingEvents = [];
+
+  // cycle モードの sync 規則で playFrame > 60 まで進める
+  while (!state.ended && state.playFrame <= 60 && state.frame < MAX_FRAMES) {
+    var beginOk = LTS.game.beginFrame(state);
+    if (beginOk) {
+      LTS.game.advance(state, LTS.driver.collectCommands(state));
+      for (var i = 0; i < state.events.length; i++) {
+        pendingEvents.push(state.events[i]);
+      }
+      state.events.length = 0;
+    }
+
+    var sendSync = false;
+    if (state.phase === 'countdown') {
+      sendSync = true;
+    } else if (state.phase === 'playing' && (state.playFrame - 1) % LTS.config.CYCLE_FRAMES === 0) {
+      sendSync = true;
+    } else if (state.ended) {
+      sendSync = true;
+    }
+
+    if (sendSync) {
+      var cv = client.view;
+      var acks = client.ackLens();
+      var syncMsg = {
+        type: 'sync', cycle: state.cycle, frame: state.frame, playFrame: state.playFrame,
+        countFrame: state.countFrame, phase: state.phase, ended: state.ended,
+        winnerId: null, full: false,
+        players: LTS.snapshot.makePlayers(state, acks), events: pendingEvents.slice()
+      };
+      hub.host.send(conn.peerId, syncMsg);
+      pendingEvents = [];
+    }
+
+    hub.pump();
+    client.tick();
+    hub.pump();
+  }
+
+  var lastSyncFrame = client.view.frame;
+
+  // host 側の進行は止めたまま（sync を送らない）、client.tick() を10回呼ぶ
+  var frameHistory = [];
+  for (var ti = 0; ti < 10; ti++) {
+    hub.pump();
+    client.tick();
+    hub.pump();
+    frameHistory.push(client.view.frame);
+  }
+
+  // 最初の2回で +1 ずつ
+  check(frameHistory[0] === lastSyncFrame + 1, '(runStall) 1回目の tick で +1 frame=' + frameHistory[0] + ' last=' + lastSyncFrame);
+  check(frameHistory[1] === lastSyncFrame + 2, '(runStall) 2回目の tick で +2 frame=' + frameHistory[1] + ' last=' + lastSyncFrame);
+  // 3回目以降は変化しない
+  for (var ti = 2; ti < 10; ti++) {
+    check(frameHistory[ti] === lastSyncFrame + 2, '(runStall) ' + (ti + 1) + '回目の tick で frame 変化なし frame=' + frameHistory[ti]);
+  }
+  // client.stalled が 3回目以降 true
+  for (var ti = 2; ti < 10; ti++) {
+    check(client.stalled === true, '(runStall) stalled=true at tick ' + (ti + 1));
+  }
+
+  // 以降 sync を送らないまま host を1frame進めてから sync を送る
+  hub.pump();
+  var beginOk2 = LTS.game.beginFrame(state);
+  if (beginOk2) {
+    LTS.game.advance(state, LTS.driver.collectCommands(state));
+    for (var i = 0; i < state.events.length; i++) {
+      pendingEvents.push(state.events[i]);
+    }
+    state.events.length = 0;
+  }
+  var syncMsg2 = {
+    type: 'sync', cycle: state.cycle, frame: state.frame, playFrame: state.playFrame,
+    countFrame: state.countFrame, phase: state.phase, ended: state.ended,
+    winnerId: null, full: false,
+    players: LTS.snapshot.makePlayers(state, client.ackLens()), events: []
+  };
+  hub.host.send(conn.peerId, syncMsg2);
+  hub.pump();
+  client.tick();
+  hub.pump();
+
+  check(client.view.frame === state.frame, '(runStall) sync 適用後 view.frame が host frame に frame=' + client.view.frame + ' host=' + state.frame);
+  check(client.stalled === false, '(runStall) sync 適用後 stalled===false');
+}
+
+runStall();
+
 console.log('検証項目数=' + checks + ' 違反=' + violations);
 console.log(violations === 0 ? '✔ クライアントOK' : '✘ 違反あり');
 process.exit(violations === 0 ? 0 : 1);
