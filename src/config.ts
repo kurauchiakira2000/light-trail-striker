@@ -127,6 +127,7 @@ var AI_SPIRAL_RUN = 2;             // 螺旋防止: 同じ方向への旋回が�
   var SYNC_MODE: 'strict' | 'grace' = 'strict';
   var SYNC_GRACE_CYCLES = 1;   // grace モードで許容する先行 cycle 数
   var LOCAL_CLIENT_SYNC_EVERY_FRAME = true; // ホスト端末のクライアントは毎frame同期を受ける（ゲスト用は3frameごと+補間）
+  var SYNC_CYCLE_TOLERANCE = 2;             // syncOk の cycle 番号が現在値からこの範囲を超えてずれたら破棄
 
   // CPU判定をセル境界frameのみで行うか（true: セル境界のみ / false: 毎frame）
   var AI_BOUNDARY_ONLY = true;
@@ -187,6 +188,7 @@ var AI_SPIRAL_RUN = 2;             // 螺旋防止: 同じ方向への旋回が�
     SYNC_MODE: SYNC_MODE,
     SYNC_GRACE_CYCLES: SYNC_GRACE_CYCLES,
     LOCAL_CLIENT_SYNC_EVERY_FRAME: LOCAL_CLIENT_SYNC_EVERY_FRAME,
+    SYNC_CYCLE_TOLERANCE: SYNC_CYCLE_TOLERANCE,
     AI_BOUNDARY_ONLY: AI_BOUNDARY_ONLY
   };
 })();

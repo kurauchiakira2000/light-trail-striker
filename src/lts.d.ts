@@ -17,6 +17,7 @@ interface Window {
     snapshot?: Snapshot;
     transport?: Transport;
     client?: ClientModule;
+    host?: HostModule;
     extrapolate?: Extrapolate;
   };
   webkitAudioContext?: typeof AudioContext;
@@ -102,6 +103,7 @@ declare namespace LTS {
     SYNC_GRACE_CYCLES: number;
     LOCAL_CLIENT_SYNC_EVERY_FRAME: boolean;
     AI_BOUNDARY_ONLY: boolean;
+    SYNC_CYCLE_TOLERANCE: number;
     DEBUG: { enabled: boolean; AI: boolean; TURN: boolean; TRAIL: boolean; EVAL: boolean; RENDER: boolean };
     dlog(category: string, ...args: any[]): void; // TODO(type): config.dlog の引数型
   }
@@ -450,6 +452,22 @@ declare namespace LTS {
     create(opts: ClientOptions): GameClient;
   }
 
+  // ゲームホスト（通信用。未使用・挙動不変）
+  interface HostPeer { peerId: number; yourIds: number[]; syncEveryFrame: boolean; }
+  interface HostOptions {
+    transport: HostTransport;
+    settings: any;                 // TODO(type): createGame の settings と同じ
+    peers: HostPeer[];             // 接続するゲスト(各ピアは担当プレイヤーIDを持つ)
+    version?: string;              // 既定 '0.0.0'
+  }
+  interface GameHost {
+    state: GameState;
+    tick(): void;                  // 1frame進める(sync の送信を含む)
+    remote: RemoteInput;           // 受信入力の取り出し口(driver に渡す)
+    stats: { syncSent: number; syncOkAccepted: number; syncOkRejected: number; takeCalls: number; takeOnNonRide: number };
+  }
+  interface HostModule { create(opts: HostOptions): GameHost; }
+
   // 補間（通信用。未使用・挙動不変）
   interface Extrapolate {
     // view を1frameぶん補間で進める(host の advance と同じ順序。旋回確定・衝突判定・誘発爆発はしない)。
@@ -475,5 +493,6 @@ declare var LTS: {
   snapshot?: Snapshot;
   transport?: Transport;
   client?: ClientModule;
+  host?: HostModule;
   extrapolate?: Extrapolate;
 };

@@ -1,0 +1,269 @@
+// tools/check-host-equiv.js — LTS.host の等価性・入力経路・入力検証・ended挙動を検証
+// 使い方: node tools/check-host-equiv.js
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const OUT_DIR = path.join(__dirname, '..', 'js');
+const FILES = ['config.js', 'rules.js', 'rng.js', 'ai.js', 'game.js', 'driver.js', 'protocol.js', 'snapshot.js', 'transport.js', 'extrapolate.js', 'client.js', 'host.js'];
+// ブラウザ環境の最小限の代用(ソースは `window.LTS = window.LTS || {}` で始まるため)
+globalThis.window = globalThis;
+globalThis.LTS = {};
+for (const f of FILES) require(path.join(OUT_DIR, f));
+
+// シード付き乱数 (mulberry32) — headless.js と同じ実装
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const MAX_FRAMES = 30 * 60 * 10;   // 10分で打ち切り(タイムアウト扱い)
+let violations = 0, checks = 0;
+function check(cond, msg) {
+  checks++;
+  if (!cond) { if (violations < 30) console.log('✘ ' + msg); violations++; }
+}
+
+const COUNTS = [2, 3, 4, 6];
+const SEEDS_A = 5;   // (A) seed 1..5
+const SEEDS_B = 3;   // (B) seed 1..3
+
+function newPlayers(count) {
+  const players = [];
+  for (let i = 0; i < count; i++) players.push({ name: 'CPU-' + (i + 1), colorIdx: i, control: 'arrows', isHuman: false });
+  return players;
+}
+
+function staticPlayersOf(state) {
+  return state.players.map(p => ({ id: p.id, name: p.name, colorIdx: p.colorIdx, color: p.color, isHuman: p.isHuman }));
+}
+
+function summaryOf(state) {
+  return {
+    frame: state.frame, ended: state.ended,
+    winner: state.winner ? state.winner.id : null,
+    personalities: state.players.map(p => p.personality),
+    crashes: (state.crashLog || []).map(c => [c.frame, c.id, c.cause])
+  };
+}
+
+// ---------- (A) 等価性: 生の手順 vs LTS.host ----------
+function runRaw(count, seed) {
+  LTS.rng.setSource(mulberry32(seed * 100 + count));
+  const players = newPlayers(count);
+  const state = LTS.game.createGame({ count, showPersonality: false, players });
+  while (!state.ended && state.frame < MAX_FRAMES) {
+    if (LTS.game.beginFrame(state)) LTS.game.advance(state, LTS.driver.collectCommands(state));
+    state.events.length = 0;
+  }
+  return { count, seed, ...summaryOf(state) };
+}
+
+function runHostOnly(count, seed) {
+  LTS.rng.setSource(mulberry32(seed * 100 + count));
+  const players = newPlayers(count);
+  const settings = { count, showPersonality: false, players };
+  const hub = LTS.transport.createLoopbackHub();
+  const host = LTS.host.create({ transport: hub.host, settings, peers: [] });
+  while (!host.state.ended && host.state.frame < MAX_FRAMES) {
+    host.tick();
+  }
+  return { count, seed, ...summaryOf(host.state) };
+}
+// ---------- (B) リモート入力の経路 ----------
+function runRemote(seed) {
+  const hub = LTS.transport.createLoopbackHub();
+  const conn = hub.connect(); // peerId 1
+  const turns = [];
+  const client = LTS.client.create({
+    transport: conn.transport,
+    sendAck: true,
+    extrapolate: false,
+    onEvent: function (ev, frame) {
+      if (ev.type === 'turn' && client.yourIds.indexOf(ev.id) >= 0) turns.push({ frame, ev });
+    }
+  });
+  const players = [
+    { name: 'P0', colorIdx: 0, control: 'arrows', isHuman: true },
+    { name: 'CPU-1', colorIdx: 1, control: 'arrows', isHuman: false }
+  ];
+  const settings = { count: 2, showPersonality: false, players };
+  const host = LTS.host.create({
+    transport: hub.host,
+    settings,
+    peers: [{ peerId: conn.peerId, yourIds: [0], syncEveryFrame: false }]
+  });
+  hub.host.send(conn.peerId, { type: 'init', version: '0.0.0', players: staticPlayersOf(host.state), yourIds: [0], showPersonality: false });
+  hub.pump();
+
+  const inputRng = mulberry32(seed * 7 + 1);
+  let frames = 0;
+  let compared = 0;
+  let lastViewFrame = -1;
+  while (!host.state.ended && host.state.frame < MAX_FRAMES) {
+    const sentBefore = host.stats.syncSent;
+    hub.pump();
+    host.tick();
+    hub.pump();
+    const sent = host.stats.syncSent - sentBefore;
+    const r = inputRng();
+    client.setInput(r < 1 / 3 ? -1 : (r < 2 / 3 ? 0 : 1));
+    client.tick();
+    hub.pump();
+    frames++;
+    if (sent > 0 && client.view.frame !== lastViewFrame) {
+      lastViewFrame = client.view.frame;
+      for (let pi = 0; pi < host.state.players.length; pi++) {
+        compared++;
+        check(JSON.stringify(client.view.players[pi]) === JSON.stringify(LTS.snapshot.project(host.state.players[pi])),
+          '(B) view 不一致 seed=' + seed + ' pi=' + pi + ' f=' + host.state.frame);
+      }
+    }
+  }
+  return { host, client, frames, turns, compared };
+}
+
+// ---------- (C) 入力の検証 ----------
+function runValidation(seed) {
+  const hub = LTS.transport.createLoopbackHub();
+  const conn = hub.connect();
+  const client = LTS.client.create({ transport: conn.transport, sendAck: true, extrapolate: false });
+  const players = [
+    { name: 'P0', colorIdx: 0, control: 'arrows', isHuman: true },
+    { name: 'CPU-1', colorIdx: 1, control: 'arrows', isHuman: false }
+  ];
+  const settings = { count: 2, showPersonality: false, players };
+  const host = LTS.host.create({
+    transport: hub.host,
+    settings,
+    peers: [{ peerId: conn.peerId, yourIds: [0], syncEveryFrame: false }]
+  });
+  hub.host.send(conn.peerId, { type: 'init', version: '0.0.0', players: staticPlayersOf(host.state), yourIds: [0], showPersonality: false });
+  hub.pump();
+  const inputRng = mulberry32(seed * 7 + 1);
+  while (!host.state.ended && host.state.playFrame <= 30 && host.state.frame < MAX_FRAMES) {
+    hub.pump();
+    host.tick();
+    hub.pump();
+    const r = inputRng();
+    client.setInput(r < 1 / 3 ? -1 : (r < 2 / 3 ? 0 : 1));
+    client.tick();
+    hub.pump();
+  }
+  const cycle = host.state.cycle;
+  const acceptedBefore = host.stats.syncOkAccepted;
+  const rejectedBefore = host.stats.syncOkRejected;
+  // 不正な syncOk をホスト宛てトランスポートから直接送信
+  conn.transport.send({ type: 'syncOk', input: 5, cycle: cycle });
+  conn.transport.send({ type: 'syncOk', input: 'left', cycle: cycle });
+  conn.transport.send({ type: 'syncOk', input: 1, cycle: cycle + 1000 });
+  conn.transport.send({ type: 'syncOk', input: 1, cycle: 'notanumber' });
+  hub.pump();
+  check(host.stats.syncOkRejected === rejectedBefore + 4, '(C) 不正 syncOk がすべて破棄されること rejected=' + host.stats.syncOkRejected + ' before=' + rejectedBefore);
+  check(host.stats.syncOkAccepted === acceptedBefore, '(C) 不正 syncOk で accepted が増えないこと accepted=' + host.stats.syncOkAccepted + ' before=' + acceptedBefore);
+  // なりすまし: playerId のような余分な項目は無視され peerId の担当(0)としてだけ扱われる
+  conn.transport.send({ type: 'syncOk', input: 1, cycle: cycle, playerId: 999 });
+  hub.pump();
+  check(host.stats.syncOkAccepted === acceptedBefore + 1, '(C) なりすまし項目付きでも peerId 担当として受理 accepted=' + host.stats.syncOkAccepted + ' before=' + acceptedBefore);
+  check(host.remote.has(0) === true, '(C) remote.has(0)===true');
+  check(host.remote.has(1) === false, '(C) remote.has(1)===false');
+  return host;
+}
+
+// ---------- (D) ended 後の sync ----------
+function runEndedSync(seed) {
+  const hub = LTS.transport.createLoopbackHub();
+  const conn = hub.connect();
+  const client = LTS.client.create({ transport: conn.transport, sendAck: true, extrapolate: false });
+  const players = [
+    { name: 'P0', colorIdx: 0, control: 'arrows', isHuman: true },
+    { name: 'CPU-1', colorIdx: 1, control: 'arrows', isHuman: false }
+  ];
+  const settings = { count: 2, showPersonality: false, players };
+  const host = LTS.host.create({
+    transport: hub.host,
+    settings,
+    peers: [{ peerId: conn.peerId, yourIds: [0], syncEveryFrame: false }]
+  });
+  hub.host.send(conn.peerId, { type: 'init', version: '0.0.0', players: staticPlayersOf(host.state), yourIds: [0], showPersonality: false });
+  hub.pump();
+  const inputRng = mulberry32(seed * 7 + 1);
+  while (!host.state.ended && host.state.frame < MAX_FRAMES) {
+    hub.pump();
+    host.tick();
+    hub.pump();
+    const r = inputRng();
+    client.setInput(r < 1 / 3 ? -1 : (r < 2 / 3 ? 0 : 1));
+    client.tick();
+    hub.pump();
+  }
+  check(host.state.ended === true, '(D) 試合が終了すること');
+  const syncSentAtEnd = host.stats.syncSent;
+  for (let i = 0; i < 5; i++) host.tick();
+  check(host.stats.syncSent === syncSentAtEnd, '(D) ended 後 5tick でも syncSent が増えない sent=' + host.stats.syncSent + ' atEnd=' + syncSentAtEnd);
+  return host;
+}
+
+// ---------- main ----------
+function main() {
+  // (A) 等価性
+  console.log('=== (A) ホスト等価性: 生の手順 vs LTS.host ===');
+  let aCount = 0;
+  for (const count of COUNTS) {
+    for (let seed = 1; seed <= SEEDS_A; seed++) {
+      const raw = runRaw(count, seed);
+      const hos = runHostOnly(count, seed);
+      aCount++;
+      const same =
+        raw.frame === hos.frame &&
+        raw.ended === hos.ended &&
+        raw.winner === hos.winner &&
+        JSON.stringify(raw.personalities) === JSON.stringify(hos.personalities) &&
+        JSON.stringify(raw.crashes) === JSON.stringify(hos.crashes);
+      check(same, '(A) 不一致 count=' + count + ' seed=' + seed +
+        ' raw=' + JSON.stringify({ frame: raw.frame, ended: raw.ended, winner: raw.winner }) +
+        ' host=' + JSON.stringify({ frame: hos.frame, ended: hos.ended, winner: hos.winner }));
+    }
+  }
+  console.log('(A) 試合数=' + aCount);
+
+  // (B) リモート入力の経路
+  console.log('=== (B) リモート入力の経路 ===');
+  let bTurnsTotal = 0, bComparedTotal = 0;
+  for (let seed = 1; seed <= SEEDS_B; seed++) {
+    const r = runRemote(seed);
+    bTurnsTotal += r.turns.length;
+    bComparedTotal += r.compared;
+    check(r.host.state.ended === true, '(B) 試合が終了すること seed=' + seed + ' frames=' + r.frames);
+    check(r.host.stats.syncOkAccepted > 0, '(B) syncOkAccepted>0 seed=' + seed + ' accepted=' + r.host.stats.syncOkAccepted);
+    check(r.host.stats.syncOkRejected === 0, '(B) syncOkRejected===0 seed=' + seed + ' rejected=' + r.host.stats.syncOkRejected);
+    check(r.host.stats.takeOnNonRide === 0, '(B) takeOnNonRide===0 seed=' + seed + ' count=' + r.host.stats.takeOnNonRide);
+    check(r.turns.length >= 1, '(B) プレイヤー0 の turn が実際に起きたこと seed=' + seed + ' turns=' + r.turns.length);
+    check(r.compared > 0, '(B) sync が少なくとも1回適用され view 比較が行われたこと seed=' + seed + ' compared=' + r.compared);
+  }
+  console.log('(B) 試合数=' + SEEDS_B + ' turn総数=' + bTurnsTotal + ' view比較件数=' + bComparedTotal);
+
+  // (C) 入力の検証
+  console.log('=== (C) 入力の検証 ===');
+  const cHost = runValidation(1);
+  console.log('(C) 試合数=1 (count=2 seed=1)');
+
+  // (D) ended 後の sync
+  console.log('=== (D) ended 後の sync ===');
+  const dHost = runEndedSync(1);
+  console.log('(D) 試合数=1 (count=2 seed=1)');
+
+  // 最終判定
+  if (checks === 0) {
+    check(false, '検証が1件も行われなかった');
+  }
+  console.log('検証項目数=' + checks + ' 違反=' + violations);
+  console.log(violations === 0 ? '✔ ホストOK' : '✘ 違反あり');
+  process.exit(violations === 0 ? 0 : 1);
+}
+
+main();
+
