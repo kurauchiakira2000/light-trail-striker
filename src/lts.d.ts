@@ -14,6 +14,7 @@ interface Window {
     ui?: UI;
     main?: Main;
     protocol?: Protocol;
+    client?: ClientModule;
   };
   webkitAudioContext?: typeof AudioContext;
 }
@@ -414,6 +415,28 @@ declare namespace LTS {
     p1?: { x: number; y: number };
     p2?: { x: number; y: number };
   }
+
+  // ゲームクライアント（通信用。未使用・挙動不変。補間は3-5bで追加予定）
+  interface GameClient {
+    view: ViewState;                 // 描画用状態(init で作り、sync で更新)
+    inited: boolean;                 // init 受信済みか
+    yourIds: number[];               // この端末が担当するプレイヤーID
+    showPersonality: boolean;
+    cycle: number;                   // 最後に受信した sync の cycle(未受信は0)
+    phase: 'countdown' | 'playing' | 'ended';
+    winnerId: number | null;
+    needResync: boolean;             // applyPlayers が false を返した(取りこぼし)ときに true(段階4で使用)
+    setInput(rel: RelInput): void;   // 入力を保持。0 は無視、-1/1 は上書き(cycle 内で最後の入力が勝つ)
+    tick(): void;                    // 1frameに1回、トランスポートの pump 後に呼ぶ
+  }
+  interface ClientOptions {
+    transport: ClientTransport;
+    onEvent?: (ev: GameEvent, frame: number) => void;   // 音・旋回エフェクト等の通知先
+    sendAck?: boolean;                                   // 既定 true
+  }
+  interface ClientModule {
+    create(opts: ClientOptions): GameClient;
+  }
 }
 
 // LTS 全体の値としての型（window.LTS への代入およびプロパティアクセス用）
@@ -433,4 +456,5 @@ declare var LTS: {
   protocol?: Protocol;
   snapshot?: Snapshot;
   transport?: Transport;
+  client?: ClientModule;
 };
