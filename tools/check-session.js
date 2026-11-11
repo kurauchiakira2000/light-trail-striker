@@ -97,6 +97,7 @@ function main() {
   for (const count of COUNTS) {
     for (let seed = 1; seed <= SEEDS; seed++) {
       const raw = runRaw(count, seed);
+      check(raw.recordedEvents.length > 0, '(session) イベントが0件(検証が空振り) count=' + count + ' seed=' + seed);
       const ses = runSession(count, seed);
       totalGames++;
 

@@ -10,7 +10,7 @@ LTS.main = (function () {
   var C: LTS.Config = LTS.config;
   var DT_MS: number = 1000 / C.FPS;   // 約33.33ms
 
-  var state: LTS.GameState | null = null;
+  var session: LTS.GameSession | null = null;   // GameSession を所有。ホストが state の唯一所有者。
   var settings: { count: number; showPersonality: boolean; players: LTS.PlayerRowData[] } | null = null;
   var viewports: LTS.Viewport[] = [];
   var running: boolean = false;
@@ -28,7 +28,8 @@ LTS.main = (function () {
     if (LTS.input) LTS.input.reset();
 
     // 個性の抽選・初期位置のランダム決定は createGame 内（リトライ時も再抽選）
-    state = LTS.game.createGame(settings);
+    // ホスト端末は毎frame sync のクライアントを介して描画する。ゲーム状態は host が所有する。
+    session = LTS.session.create({ settings: settings, onEvent: onGameEvent });
 
     var container: HTMLElement = document.getElementById('viewports')!;
     container.innerHTML = '';
@@ -59,22 +60,21 @@ LTS.main = (function () {
 
   /* ---------------- 勝敗処理 ---------------- */
   function onGameEnd(): void {
-    if (state!.winner) {
-      LTS.ui.recordWin(state!.winner.name);
-      LTS.ui.setResult(state!.winner.name + ' の勝利！');
+    if (session!.state.winner) {
+      LTS.ui.recordWin(session!.state.winner.name);
+      LTS.ui.setResult(session!.state.winner.name + ' の勝利！');
     } else {
       LTS.ui.setResult('引き分け（DRAW）');
     }
     LTS.ui.showResult();
   }
 
-  // キューイングされたゲーム内イベントを audio などに dispatch し、キューをクリアする。
-function dispatchEvents(state: LTS.GameState): void {
-  for (var i = 0; i < state.events.length; i++) {
-    var ev = state.events[i];
-    if (!LTS.audio && ev.type !== 'turn') continue;
+  // ゲーム内イベントを audio / render へ dispatch する。
+  // turn は audio が無くても処理。それ以外は audio が無ければスキップ。
+  function onGameEvent(ev: LTS.GameEvent, frame: number): void {
+    if (!LTS.audio && ev.type !== 'turn') return;
     switch (ev.type) {
-      case 'turn': LTS.render.onTurnEvent(ev.id, ev.fromDir, ev.toDir, state.frame); break; // turn は audio 未定義でも処理
+      case 'turn': LTS.render.onTurnEvent(ev.id, ev.fromDir, ev.toDir, frame); break;
       case 'beep': LTS.audio.beep(ev.isGo); break;
       case 'engineStart': LTS.audio.startEngine(ev.id); break;
       case 'engineStop': LTS.audio.stopEngine(ev.id); break;
@@ -83,21 +83,19 @@ function dispatchEvents(state: LTS.GameState): void {
       case 'stopAll': LTS.audio.stopAll(); break;
     }
   }
-  state.events.length = 0;
-}
 
-/* ---------------- 固定ループ ---------------- */
+  /* ---------------- 固定ループ ---------------- */
   function loop(now: number): void {
     requestAnimationFrame(loop);
 
     // [ESC] で一時停止/再開をトグル
-    if (running && state && LTS.input && typeof LTS.input.samplePause === 'function') {
+    if (running && session && LTS.input && typeof LTS.input.samplePause === 'function') {
       if (LTS.input.samplePause()) {
         paused = !paused;
       }
     }
 
-    if (running && state) {
+    if (running && session) {
       if (!paused) {
         acc += now - last;
         last = now;
@@ -105,15 +103,14 @@ function dispatchEvents(state: LTS.GameState): void {
         // 1/30秒刻みの固定間隔でロジック更新（デバイス性能に依存しない）
         var iter: number = 0;
         while (acc >= DT_MS && iter < 5) {
-          if (LTS.game.beginFrame(state)) { LTS.game.advance(state, LTS.driver.collectCommands(state)); }
-          dispatchEvents(state);
+          session.tick();
           acc -= DT_MS;
           iter++;
         }
         if (acc >= DT_MS) acc = 0;   // 追いつかない場合は積算をリセット（スパイラル防止）
 
-        if (state.ended && !state.resultShown) {
-          state.resultShown = true;
+        if (session.state.ended && !session.state.resultShown) {
+          session.state.resultShown = true;
           onGameEnd();
         }
       } else {
@@ -122,7 +119,10 @@ function dispatchEvents(state: LTS.GameState): void {
       }
 
       // 描画はロジックと独立に毎フレーム実行（一時停止中も描画継続）
-      LTS.render.draw(state!, viewports, { showPersonality: settings!.showPersonality });  // running 中は state/settings が非 null
+      // 描画は session.view(ViewState)から。ゲーム状態は host が所有。
+      if (session.view.frame > 0) {
+        LTS.render.draw(session.view, viewports, { showPersonality: settings!.showPersonality });
+      }
     } else {
       last = now;
     }
@@ -140,7 +140,7 @@ function dispatchEvents(state: LTS.GameState): void {
   }
 
   // 控室へ戻った時などにループを停止する
-  function stop(): void { running = false; state = null; viewports = []; }
+  function stop(): void { running = false; session = null; viewports = []; }
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', boot);
