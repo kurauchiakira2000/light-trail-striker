@@ -21,7 +21,7 @@ LTS.render = (function () {
     function cellIdx(x, y) { return y * ARENA_CELL + x; }
     function cellOf(v) { return Math.floor(v / 3 + 0.5); } // ピクセル→セルインデックス（1cell=3px）
     /* ---------------- ビューポート管理 ---------------- */
-    function createViewports(count, container) {
+    function createViewports(count, container, playerIds) {
         var list = [];
         for (var i = 0; i < count; i++) {
             var el = document.createElement('div');
@@ -30,7 +30,7 @@ LTS.render = (function () {
             el.appendChild(canvas);
             container.appendChild(el);
             list.push({
-                id: i, el: el, canvas: canvas,
+                id: i, playerId: playerIds ? playerIds[i] : i, el: el, canvas: canvas,
                 ctx: canvas.getContext('2d'), // canvas 要素から 2D コンテキストを取得
                 cssW: 0, cssH: 0, dpr: 1
             });
@@ -893,12 +893,13 @@ LTS.render = (function () {
         }
     }
     /* ---------------- ビューポート描画 ---------------- */
+    // ViewState を読む。ゲストは自プレイヤーのビューポートのみを持つ(vp.playerId)。
     function drawViewport(state, vp, opts) {
         var w = vp.cssW, h = vp.cssH, ctx = vp.ctx;
         if (w <= 0 || h <= 0)
             return;
         ctx.setTransform(vp.dpr, 0, 0, vp.dpr, 0, 0);
-        var self = state.players[vp.id];
+        var self = state.players[vp.playerId];
         // 爆発後に消滅した時: ビューポートは全体拡大ミニマップへシームレスに切替（警告矢印はすべて消去）
         // 軌跡衝突後～爆発中～フェードアウト中は TPS ビューを維持し、爆発が終わって消滅した後にのみミニマップへ切替
         if (self.state === 'gone') {

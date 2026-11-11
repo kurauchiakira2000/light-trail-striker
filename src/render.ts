@@ -24,7 +24,7 @@ LTS.render = (function () {
   function cellOf(v: number): number { return Math.floor(v / 3 + 0.5); }   // ピクセル→セルインデックス（1cell=3px）
 
   /* ---------------- ビューポート管理 ---------------- */
-  function createViewports(count: number, container: HTMLElement): LTS.Viewport[] {
+  function createViewports(count: number, container: HTMLElement, playerIds?: number[]): LTS.Viewport[] {
     var list: LTS.Viewport[] = [];
     for (var i = 0; i < count; i++) {
       var el: HTMLDivElement = document.createElement('div');
@@ -33,7 +33,7 @@ LTS.render = (function () {
       el.appendChild(canvas);
       container.appendChild(el);
       list.push({
-        id: i, el: el, canvas: canvas,
+        id: i, playerId: playerIds ? playerIds[i] : i, el: el, canvas: canvas,
         ctx: canvas.getContext('2d')!, // canvas 要素から 2D コンテキストを取得
         cssW: 0, cssH: 0, dpr: 1
       });
@@ -102,7 +102,7 @@ LTS.render = (function () {
   // 自機を画面中央(w/2, h/2)に固定。
   // 進行方向(dir)を画面上方へマッピングし、自機左右を画面左右、背後を画面下方へ。
   // z高度は画面上方へシフト（後方上空から見下ろす立体感）。
-  function makeTPSProjector(vp: LTS.Viewport, self: LTS.Player, w: number, h: number): LTS.TPSProjector {
+  function makeTPSProjector(vp: LTS.Viewport, self: LTS.ViewPlayer, w: number, h: number): LTS.TPSProjector {
     var s = Math.sqrt((w * h) / (C.VIEW_RATIO * C.ARENA_PX * C.ARENA_PX));
     var dir = C.DIRS[self.dir];
     var dx = dir.x, dy = dir.y;
@@ -287,7 +287,7 @@ LTS.render = (function () {
   }
 
   /* ---------------- 描画アイテム収集 & Zソート ---------------- */
-  function bikeFrame(p: LTS.Player): { ux: number; uy: number; px: number; py: number; cx: number; cy: number } {
+  function bikeFrame(p: LTS.ViewPlayer): { ux: number; uy: number; px: number; py: number; cx: number; cy: number } {
     var ux: number, uy: number; // spin 状態では startSpin で p.spinCX/spinCY とも設定済み
     if (p.state === 'spin' && p.spinCX != null) { ux = p.spinCX!; uy = p.spinCY!; } // startSpin で必ず設定
     else { ux = C.DIRS[p.dir].x; uy = C.DIRS[p.dir].y; }
@@ -305,7 +305,7 @@ LTS.render = (function () {
 
   // バイクの接地輪郭（進行方向に回転した 5×12px）
   // 四頂点を Math.round で整数ピxelに整列し、drawPrism 内の丸め誤差による左右ずれを防止
-  function bikeQuad(p: LTS.Player): { x: number; y: number }[] {
+  function bikeQuad(p: LTS.ViewPlayer): { x: number; y: number }[] {
     var fr = bikeFrame(p);
     var hl = C.BIKE_LEN / 2, hw = C.BIKE_WID / 2;
     return [
@@ -341,7 +341,7 @@ LTS.render = (function () {
     return [{ x: x, y: y1 }, { x: x + 1, y: y1 }, { x: x + 1, y: y2 }, { x: x, y: y2 }];
   }
 
-  function collectItems(state: LTS.GameState, P: LTS.TPSProjector): LTS.DrawItem[] {
+  function collectItems(state: LTS.ViewState, P: LTS.TPSProjector): LTS.DrawItem[] {
     var items: LTS.DrawItem[] = [];
     if (state.ended) return items;
     var v = P.view, MG = 30;
@@ -535,7 +535,7 @@ LTS.render = (function () {
   }
 
   // バイク本体を Movie LTS 風に描画（サイドプロファイル + スピン時の画面回転）
-  function drawLtsBike(ctx: CanvasRenderingContext2D, P: LTS.TPSProjector, state: LTS.GameState, p: LTS.Player, item: LTS.DrawItem): void {
+  function drawLtsBike(ctx: CanvasRenderingContext2D, P: LTS.TPSProjector, state: LTS.ViewState, p: LTS.ViewPlayer, item: LTS.DrawItem): void {
     var fr = bikeFrame(p);
     var center = P.proj(fr.cx, fr.cy, C.BIKE_HEIGHT / 2);
     var ux = fr.ux, uy = fr.uy;
@@ -588,7 +588,7 @@ LTS.render = (function () {
     }
   }
 
-  function drawBoom(ctx: CanvasRenderingContext2D, P: LTS.TPSProjector, state: LTS.GameState, p: LTS.Player): void {
+  function drawBoom(ctx: CanvasRenderingContext2D, P: LTS.TPSProjector, state: LTS.ViewState, p: LTS.ViewPlayer): void {
     var e = p.expl;
     // フレーム毎に 白 → 黄色 → 赤 → 白 と高速切替
     var col = ['#FFFFFF', '#FFE600', '#FF2020'][state.frame % 3];
@@ -613,7 +613,7 @@ LTS.render = (function () {
   }
 
   /* ---------------- ラベル（CPU名横に個性をリアルタイム表示） ---------------- */
-  function drawLabels(ctx: CanvasRenderingContext2D, P: LTS.TPSProjector, state: LTS.GameState, opts?: { showPersonality?: boolean }): void {
+  function drawLabels(ctx: CanvasRenderingContext2D, P: LTS.TPSProjector, state: LTS.ViewState, opts?: { showPersonality?: boolean }): void {
     for (var i = 0; i < state.players.length; i++) {
       var p = state.players[i];
       if (p.state !== 'ride' && p.state !== 'spin') continue;
@@ -645,7 +645,7 @@ LTS.render = (function () {
   }
 
   /* ---------------- カウントダウン演出（画面中央 + 方向ベクトル） ---------------- */
-  function drawCountdown(ctx: CanvasRenderingContext2D, P: LTS.TPSProjector, state: LTS.GameState, self: LTS.Player, w: number, h: number): void {
+  function drawCountdown(ctx: CanvasRenderingContext2D, P: LTS.TPSProjector, state: LTS.ViewState, self: LTS.ViewPlayer, w: number, h: number): void {
     var cf = state.countFrame;
     if (cf >= C.COUNT_STEPS * C.COUNT_STEP) return;
     var idx = Math.min(3, Math.floor(cf / C.COUNT_STEP));
@@ -689,7 +689,7 @@ LTS.render = (function () {
 
   /* ---------------- ミニマップ / 全体拡大ミニマップ ---------------- */
   // トップダウンでアリーナ全体の状況を描画（detail=最高解像度）
-  function drawMap(ctx: CanvasRenderingContext2D, state: LTS.GameState, x: number, y: number, size: number, detail: boolean): void {
+  function drawMap(ctx: CanvasRenderingContext2D, state: LTS.ViewState, x: number, y: number, size: number, detail: boolean): void {
     var k = size / ARENA_PX;
     ctx.save();
     ctx.translate(x, y);
@@ -795,7 +795,7 @@ LTS.render = (function () {
     ctx.restore();
   }
 
-  function drawMiniMap(ctx: CanvasRenderingContext2D, state: LTS.GameState, w: number, h: number): void {
+  function drawMiniMap(ctx: CanvasRenderingContext2D, state: LTS.ViewState, w: number, h: number): void {
     var size = Math.round(Math.min(w, h) * 0.24);
     var x = w - size - 8, y = 8;
     ctx.save();
@@ -806,7 +806,7 @@ LTS.render = (function () {
   }
 
   // 7.4 脱落時: 全体拡大ミニマップ（最高解像度でアリーナ全体を描画）
-  function drawBigMap(ctx: CanvasRenderingContext2D, state: LTS.GameState, w: number, h: number): void {
+  function drawBigMap(ctx: CanvasRenderingContext2D, state: LTS.ViewState, w: number, h: number): void {
     ctx.fillStyle = '#02040a';
     ctx.fillRect(0, 0, w, h);
     var size = Math.floor(Math.min(w, h) * 0.94);
@@ -858,7 +858,7 @@ LTS.render = (function () {
     return Math.max(7, scale * 1.0);   // 小（3分の2以上でも必ず表示）
   }
 
-  function drawIndicators(ctx: CanvasRenderingContext2D, P: LTS.TPSProjector, state: LTS.GameState, self: LTS.Player, w: number, h: number): void {
+  function drawIndicators(ctx: CanvasRenderingContext2D, P: LTS.TPSProjector, state: LTS.ViewState, self: LTS.ViewPlayer, w: number, h: number): void {
     var M = 24;   // 画面端マージン
     var cx = w / 2, cy = h / 2;
     var box = LTS.game.bikeBox(self);
@@ -893,12 +893,13 @@ LTS.render = (function () {
   }
 
   /* ---------------- ビューポート描画 ---------------- */
-  function drawViewport(state: LTS.GameState, vp: LTS.Viewport, opts?: { showPersonality?: boolean }): void {
+  // ViewState を読む。ゲストは自プレイヤーのビューポートのみを持つ(vp.playerId)。
+  function drawViewport(state: LTS.ViewState, vp: LTS.Viewport, opts?: { showPersonality?: boolean }): void {
     var w = vp.cssW, h = vp.cssH, ctx = vp.ctx;
     if (w <= 0 || h <= 0) return;
     ctx.setTransform(vp.dpr, 0, 0, vp.dpr, 0, 0);
 
-    var self = state.players[vp.id];
+    var self = state.players[vp.playerId];
 
     // 爆発後に消滅した時: ビューポートは全体拡大ミニマップへシームレスに切替（警告矢印はすべて消去）
     // 軌跡衝突後～爆発中～フェードアウト中は TPS ビューを維持し、爆発が終わって消滅した後にのみミニマップへ切替
@@ -976,7 +977,7 @@ LTS.render = (function () {
     viewTurn = {};
   }
 
-  function draw(state: LTS.GameState, viewports: LTS.Viewport[], opts?: { showPersonality?: boolean }): void {
+  function draw(state: LTS.ViewState, viewports: LTS.Viewport[], opts?: { showPersonality?: boolean }): void {
     for (var i = 0; i < viewports.length; i++) {
       drawViewport(state, viewports[i], opts || {});
     }

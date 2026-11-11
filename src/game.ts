@@ -45,7 +45,7 @@ LTS.game = (function () {
 
   // バイク本体の論理バウンディングボックス（3×9px）
   // 位置座標は後端（最後尾）基準: ボックス中心 = 座標 + 進行方向×6px
-  function bikeBox(p: LTS.Player): { x1: number; x2: number; y1: number; y2: number } {
+  function bikeBox(p: LTS.ViewPlayer): { x1: number; x2: number; y1: number; y2: number } {
     if (p.state === 'spin' && p.spinCX != null) {
       // スピン中: 回転方向を長軸とした45度回転の外接矩形
       var e = (C.BIKE_LEN + C.BIKE_WID) / (2 * Math.SQRT2);
@@ -494,7 +494,7 @@ LTS.game = (function () {
   }
 
   // 軌跡の描画アルファ（フェードアウト中は1.0→0.0）
-  function trailAlpha(p: LTS.Player): number {
+  function trailAlpha(p: { fadeT: number }): number {
     if (p.fadeT < 0) return 1;
     return Math.max(0, 1 - p.fadeT / C.FADE_CYCLES);
   }

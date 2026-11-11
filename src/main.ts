@@ -36,10 +36,10 @@ LTS.main = (function () {
 
     // スマホ操作（タイプA=スワイプ / タイプB=仮想十字ボタン）を自機ビューポートへ
     viewports.forEach(function (vp) {
-      var ps = settings!.players[vp.id];  // startGame 後の running 中のみ参照
+      var ps = settings!.players[vp.playerId];  // startGame 後の running 中のみ参照
       if (!ps.isHuman) return;
-      if (ps.control === 'swipe') LTS.input.attachSwipe(vp.id, vp.canvas);
-      else if (ps.control === 'dpad') LTS.input.attachDpad(vp.id, vp.el);
+      if (ps.control === 'swipe') LTS.input.attachSwipe(vp.playerId, vp.canvas);
+      else if (ps.control === 'dpad') LTS.input.attachDpad(vp.playerId, vp.el);
     });
 
     LTS.ui.showStage();

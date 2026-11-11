@@ -211,18 +211,18 @@ declare namespace LTS {
     step(state: GameState, commands?: number[]): void;
     beginFrame(state: GameState): boolean;
     advance(state: GameState, commands: number[]): void;
-    bikeBox(p: Player): { x1: number; x2: number; y1: number; y2: number };
-    trailAlpha(p: Player): number;
+    bikeBox(p: ViewPlayer): { x1: number; x2: number; y1: number; y2: number };
+    trailAlpha(p: { fadeT: number }): number;
     cellIdx(x: number, y: number): number;
     cellOf(v: number): number;
   }
 
   // render.js: 描画（TPSビュー）
   interface Render {
-    createViewports(count: number, container: HTMLElement): Viewport[];
+    createViewports(count: number, container: HTMLElement, playerIds?: number[]): Viewport[];
     layout(viewports: Viewport[], totalW: number, totalH: number): void;
     viewportRects(n: number): { x: number; y: number; w: number; h: number }[];
-    draw(state: GameState, viewports: Viewport[], opts?: { showPersonality?: boolean }): void;
+    draw(state: ViewState, viewports: Viewport[], opts?: { showPersonality?: boolean }): void;
     onTurnEvent(id: number, fromDir: number, toDir: number, frame: number): void;
     resetView(): void;
   }
@@ -331,7 +331,8 @@ declare namespace LTS {
 
   // render.js: ビューポート
   interface Viewport {
-    id: number;
+    id: number;                       // ビューポート番号(0-based)。表示順インデックス。
+    playerId: number;                 // このビューポートが追従するプレイヤーID。表示位置の id とは別。
     el: HTMLDivElement;
     canvas: HTMLCanvasElement;
     ctx: CanvasRenderingContext2D;
@@ -410,7 +411,7 @@ declare namespace LTS {
     view: { x1: number; x2: number; y1: number; y2: number };
     w: number;
     h: number;
-    self: Player;
+    self: ViewPlayer;
     dir: { x: number; y: number };
   }
 
@@ -423,7 +424,7 @@ declare namespace LTS {
     z1?: number;
     color?: string;
     alpha?: number;
-    p?: Player;
+    p?: ViewPlayer;
     p1?: { x: number; y: number };
     p2?: { x: number; y: number };
   }
