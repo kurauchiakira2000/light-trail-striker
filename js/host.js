@@ -37,6 +37,7 @@ LTS.host = (function () {
                 yourIds: src.yourIds,
                 syncEveryFrame: src.syncEveryFrame,
                 ackRequired: src.ackRequired !== false, // 未指定なら true
+                remoteControl: src.remoteControl !== false, // 未指定なら true（false のピアはネットワーク入力で操作せず、remote.has の対象外）
                 held: 0,
                 sentLens: [],
                 lastAckCycle: 0,
@@ -72,8 +73,9 @@ LTS.host = (function () {
         var remote = {
             has: function (id) {
                 for (var i = 0; i < peers.length; i++) {
+                    // remoteControl が true のピアのみ remote.has の対象とする。
                     // yourIds が空配列でも yourIds[0] は undefined となり undefined === number は false になるため例外にはならない
-                    if (peers[i].yourIds.length > 0 && peers[i].yourIds[0] === id)
+                    if (peers[i].remoteControl !== false && peers[i].yourIds.length > 0 && peers[i].yourIds[0] === id)
                         return true;
                 }
                 return false;
@@ -83,7 +85,7 @@ LTS.host = (function () {
                 var targetPeer = null;
                 var targetPlayer = null;
                 for (var i = 0; i < peers.length; i++) {
-                    if (peers[i].yourIds[0] === id) {
+                    if (peers[i].remoteControl !== false && peers[i].yourIds.length > 0 && peers[i].yourIds[0] === id) {
                         targetPeer = peers[i];
                         break;
                     }

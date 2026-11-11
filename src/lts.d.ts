@@ -456,7 +456,7 @@ declare namespace LTS {
   }
 
   // ゲームホスト（通信用。未使用・挙動不変）
-  interface HostPeer { peerId: number; yourIds: number[]; syncEveryFrame: boolean; ackRequired?: boolean; }  // 既定 true: このピアの ack を待つか
+  interface HostPeer { peerId: number; yourIds: number[]; syncEveryFrame: boolean; ackRequired?: boolean; remoteControl?: boolean; }  // 既定 true: このピアの ack を待つか / remoteControl: 既定 true。false のピアはネットワーク入力で操作せず、remote.has の対象外になる（ホスト端末自身のクライアント用。人間入力・AI はホスト内の driver が担当する）。
   interface HostOptions {
     transport: HostTransport;
     settings: any;                 // TODO(type): createGame の settings と同じ

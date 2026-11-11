@@ -370,6 +370,70 @@ function runNormalOperation(count, seed) {
   return host;
 }
 
+// ---------- (I) ホスト端末クライアント ----------
+function runHostTerminal(count, seed) {
+  LTS.rng.setSource(mulberry32(seed * 100 + count));
+  const hub = LTS.transport.createLoopbackHub();
+  const conn = hub.connect();
+  const turnEvents = [];
+  const client = LTS.client.create({
+    transport: conn.transport,
+    sendAck: false,
+    extrapolate: false,
+    onEvent: function (ev, frame) {
+      if (ev.type === 'turn') turnEvents.push({ frame, ev });
+    }
+  });
+  client.yourIds = [];
+  for (let i = 0; i < count; i++) client.yourIds.push(i);
+
+  const players = [];
+  for (let i = 0; i < count; i++) {
+    players.push({ name: 'CPU-' + (i + 1), colorIdx: i, control: 'arrows', isHuman: false });
+  }
+  const settings = { count, showPersonality: false, players };
+  const host = LTS.host.create({
+    transport: hub.host,
+    settings,
+    peers: [{ peerId: conn.peerId, yourIds: client.yourIds, syncEveryFrame: true, ackRequired: false, remoteControl: false }]
+  });
+  hub.host.send(conn.peerId, { type: 'init', version: '0.0.0', players: staticPlayersOf(host.state), yourIds: client.yourIds, showPersonality: false });
+  hub.pump();
+
+  let compareCount = 0;
+  while (!host.state.ended && host.state.frame < MAX_FRAMES) {
+    hub.pump();
+    host.tick();
+    hub.pump();
+    client.tick();
+    hub.pump();
+
+    compareCount++;
+    for (let pi = 0; pi < host.state.players.length; pi++) {
+      check(JSON.stringify(client.view.players[pi]) === JSON.stringify(LTS.snapshot.project(host.state.players[pi])),
+        '(I) view.players[' + pi + '] 不一致 count=' + count + ' seed=' + seed + ' f=' + host.state.frame);
+    }
+    check(client.view.frame === host.state.frame, '(I) view.frame 不一致 count=' + count + ' seed=' + seed);
+    check(client.view.countFrame === host.state.countFrame, '(I) view.countFrame 不一致 count=' + count + ' seed=' + seed);
+    check(client.view.ended === host.state.ended, '(I) view.ended 不一致 count=' + count + ' seed=' + seed);
+  }
+
+  check(compareCount > 0, '(I) 比較回数が0 count=' + count + ' seed=' + seed);
+
+  const raw = runRaw(count, seed);
+  check(host.state.frame === raw.frame, '(I) frame 一致 count=' + count + ' seed=' + seed + ' host=' + host.state.frame + ' raw=' + raw.frame);
+  check(host.state.ended === raw.ended, '(I) ended 一致 count=' + count + ' seed=' + seed);
+  check((host.state.winner ? host.state.winner.id : null) === raw.winner, '(I) winner 一致 count=' + count + ' seed=' + seed);
+  check(JSON.stringify((host.state.crashLog || []).map(c => [c.frame, c.id, c.cause])) === JSON.stringify(raw.crashes), '(I) crashes 一致 count=' + count + ' seed=' + seed);
+  check(host.stats.takeCalls === 0, '(I) takeCalls===0 count=' + count + ' seed=' + seed + ' count=' + host.stats.takeCalls);
+  check(host.stats.waitFrames === 0, '(I) waitFrames===0 count=' + count + ' seed=' + seed + ' count=' + host.stats.waitFrames);
+
+  const nonZeroTurns = turnEvents.filter(function (t) { return t.ev.id !== 0; }).length;
+  check(nonZeroTurns >= 1, '(I) id!==0 の turn が1件以上 count=' + count + ' seed=' + seed + ' count=' + nonZeroTurns);
+
+  return { count, seed, compareCount };
+}
+
 // ---------- main ----------
 function main() {
   // (A) 等価性
@@ -459,6 +523,19 @@ function main() {
     }
   }
   console.log('(H) 試合数=' + hCount);
+
+  // (I) ホスト端末クライアント
+  console.log('=== (I) ホスト端末クライアント ===');
+  const I_COUNTS = [2, 4, 6];
+  const I_SEEDS = 3;
+  let iCount = 0;
+  for (const count of I_COUNTS) {
+    for (let seed = 1; seed <= I_SEEDS; seed++) {
+      runHostTerminal(count, seed);
+      iCount++;
+    }
+  }
+  console.log('(I) 試合数=' + iCount);
 
   // 最終判定
   if (checks === 0) {

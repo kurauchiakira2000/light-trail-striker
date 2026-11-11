@@ -20,6 +20,7 @@ LTS.host = (function () {
     yourIds: number[];
     syncEveryFrame: boolean;
     ackRequired: boolean;             // このピアの ack を待つか（既定 true）
+    remoteControl: boolean;           // このピアをネットワーク入力で操作するか（既定 true。false は remote.has の対象外）
     held: LTS.RelInput;               // 最後に受理した非0入力（0 は保持）
     sentLens: { pathLen: number; spinLen: number }[];  // 直前送信時の各プレイヤー確認済み長
     lastAckCycle: number;
@@ -55,6 +56,7 @@ LTS.host = (function () {
         yourIds: src.yourIds,
         syncEveryFrame: src.syncEveryFrame,
         ackRequired: src.ackRequired !== false,  // 未指定なら true
+        remoteControl: src.remoteControl !== false,  // 未指定なら true（false のピアはネットワーク入力で操作せず、remote.has の対象外）
         held: 0,
         sentLens: [],
         lastAckCycle: 0,
@@ -94,8 +96,9 @@ LTS.host = (function () {
     var remote: LTS.RemoteInput = {
       has: function (id: number): boolean {
         for (var i = 0; i < peers.length; i++) {
+          // remoteControl が true のピアのみ remote.has の対象とする。
           // yourIds が空配列でも yourIds[0] は undefined となり undefined === number は false になるため例外にはならない
-          if (peers[i].yourIds.length > 0 && peers[i].yourIds[0] === id) return true;
+          if (peers[i].remoteControl !== false && peers[i].yourIds.length > 0 && peers[i].yourIds[0] === id) return true;
         }
         return false;
       },
@@ -104,7 +107,7 @@ LTS.host = (function () {
         var targetPeer: PeerState | null = null;
         var targetPlayer: LTS.Player | null = null;
         for (var i = 0; i < peers.length; i++) {
-          if (peers[i].yourIds[0] === id) { targetPeer = peers[i]; break; }
+          if (peers[i].remoteControl !== false && peers[i].yourIds.length > 0 && peers[i].yourIds[0] === id) { targetPeer = peers[i]; break; }
         }
         for (var i = 0; i < state.players.length; i++) {
           if (state.players[i].id === id) { targetPlayer = state.players[i]; break; }
