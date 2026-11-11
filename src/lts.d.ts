@@ -18,6 +18,7 @@ interface Window {
     transport?: Transport;
     client?: ClientModule;
     host?: HostModule;
+    session?: SessionModule;
     extrapolate?: Extrapolate;
   };
   webkitAudioContext?: typeof AudioContext;
@@ -475,6 +476,20 @@ declare namespace LTS {
   }
   interface HostModule { create(opts: HostOptions): GameHost; }
 
+  // ゲームセッション（通信用。未使用・挙動不変）
+  interface SessionOptions {
+    settings: any;   // TODO(type): createGame の settings と同じ
+    onEvent?: (ev: GameEvent, frame: number) => void;   // 音・旋回エフェクト等の通知先
+  }
+  interface GameSession {
+    host: GameHost;
+    client: GameClient;
+    state: GameState;     // host.state(勝敗記録用。描画には使わない)
+    view: ViewState;      // client.view(描画用)
+    tick(): void;         // 1frame進める
+  }
+  interface SessionModule { create(opts: SessionOptions): GameSession; }
+
   // 補間（通信用。未使用・挙動不変）
   interface Extrapolate {
     // view を1frameぶん補間で進める(host の advance と同じ順序。旋回確定・衝突判定・誘発爆発はしない)。
@@ -501,5 +516,6 @@ declare var LTS: {
   transport?: Transport;
   client?: ClientModule;
   host?: HostModule;
+  session?: SessionModule;
   extrapolate?: Extrapolate;
 };
