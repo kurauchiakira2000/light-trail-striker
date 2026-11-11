@@ -336,6 +336,7 @@ declare namespace LTS {
     state: 'ride' | 'spin' | 'explode' | 'fade' | 'gone';
     path: Point[]; spinCells: number[] | null;
     spinCX: number | null; spinCY: number | null; spinStartFrame?: number;
+    spinMoved: number; spinDist: number;   // 補間用（spin 進行状況）
     expl: any | null;   // TODO(type): { x, y, r, max, growing }(game.ts と同じ扱い)
     fadeT: number;
     personality: string | null; kimagureSub: string | null;
@@ -349,6 +350,23 @@ declare namespace LTS {
   interface Protocol {
     cycleDiff(a: number, b: number): number;   // 循環 cycle 番号の符号付き差 a-b(範囲 -CYCLE_MAX/2 .. CYCLE_MAX/2)
     cycleNext(c: number): number;              // 次の cycle 番号(CYCLE_MAX の次は1)
+  }
+
+  // スナップショット作成・適用（通信用。未使用・挙動不変）
+  interface Snapshot {
+    // ホストの GameState から sync メッセージ用のプレイヤー配列を作る。
+    //   ack[i] は players[i] についてクライアントが確認済みの長さ(全体送信なら {pathLen:0, spinLen:0})。
+    makePlayers(state: GameState, ack: { pathLen: number; spinLen: number }[]): SnapPlayer[];
+    // クライアントの ViewState に SnapPlayer[] を適用する。
+    //   戻り値: 成功なら true。pathFrom/spinCellsFrom がクライアントの保持長を超える(取りこぼし)場合は
+    //   そのプレイヤーを更新せず false を返す(全体として false。他のプレイヤーは適用してよい)。
+    applyPlayers(view: ViewState, snaps: SnapPlayer[]): boolean;
+    // ViewPlayer を新規作成する(init の StaticPlayer から)。
+    newViewPlayer(sp: StaticPlayer): ViewPlayer;
+    // 検証用: GameState のプレイヤーから、スナップショットが運ぶ項目だけを投影した ViewPlayer 相当の値を返す。
+    project(p: Player): ViewPlayer;
+    // SnapPlayer が持つキー名の一覧(ホワイトリスト。検証用)
+    SNAP_KEYS: string[];
   }
 
   // render.js: TPSプロジェクタ
@@ -392,4 +410,5 @@ declare var LTS: {
   ui?: UI;
   main?: Main;
   protocol?: Protocol;
+  snapshot?: Snapshot;
 };
