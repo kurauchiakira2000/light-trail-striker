@@ -207,6 +207,169 @@ function runEndedSync(seed) {
   return host;
 }
 
+// ---------- (E) 位相の確認 ----------
+function runPhaseCheck(count, seed) {
+  LTS.rng.setSource(mulberry32(seed * 100 + count));
+  const players = newPlayers(count);
+  const state = LTS.game.createGame({ count, showPersonality: false, players });
+  let checkCount = 0;
+  while (!state.ended && state.frame < MAX_FRAMES) {
+    const beginOk = LTS.game.beginFrame(state);
+    if (beginOk) {
+      if ((state.playFrame - 1) % LTS.config.CYCLE_FRAMES === 0) {
+        for (let pi = 0; pi < state.players.length; pi++) {
+          const p = state.players[pi];
+          if (p.state === 'ride') {
+            checkCount++;
+            check(p.x % 3 === 0 && p.y % 3 === 0,
+              '(E) 非セル境界位置 count=' + count + ' seed=' + seed + ' pi=' + pi + ' x=' + p.x + ' y=' + p.y + ' playFrame=' + state.playFrame);
+          }
+        }
+      }
+      LTS.game.advance(state, LTS.driver.collectCommands(state));
+      if (state.events.length > 0) {
+        for (let ei = 0; ei < state.events.length; ei++) {
+          if (state.events[ei].type === 'turn') {
+            checkCount++;
+            check((state.playFrame - 1) % LTS.config.CYCLE_FRAMES === 0,
+              '(E) turn 非セル境界frame count=' + count + ' seed=' + seed + ' playFrame=' + state.playFrame);
+          }
+        }
+      }
+    }
+    state.events.length = 0;
+  }
+  check(checkCount > 0, '(E) 確認回数が0（検証が空振り） count=' + count + ' seed=' + seed);
+  return { count, seed, checkCount };
+}
+
+// ---------- (F) strict の停止と再開 ----------
+function runStrictStop(seed) {
+  const hub = LTS.transport.createLoopbackHub();
+  const conn = hub.connect();
+  const client = LTS.client.create({ transport: conn.transport, sendAck: false, extrapolate: false });
+  const players = [
+    { name: 'P0', colorIdx: 0, control: 'arrows', isHuman: false },
+    { name: 'CPU-1', colorIdx: 1, control: 'arrows', isHuman: false }
+  ];
+  const settings = { count: 2, showPersonality: false, players };
+  const host = LTS.host.create({
+    transport: hub.host,
+    settings,
+    syncMode: 'strict',
+    peers: [{ peerId: conn.peerId, yourIds: [], syncEveryFrame: false, ackRequired: true }]
+  });
+  hub.host.send(conn.peerId, { type: 'init', version: '0.0.0', players: staticPlayersOf(host.state), yourIds: [], showPersonality: false });
+  hub.pump();
+
+  let waited = false;
+  let cycleBeforeRestart = 0;
+  for (let f = 0; f < 300 && !host.state.ended; f++) {
+    hub.pump();
+    host.tick();
+    hub.pump();
+    client.tick();
+    hub.pump();
+    if (host.waiting() && !waited) {
+      waited = true;
+      cycleBeforeRestart = host.state.cycle;
+    }
+    if (waited) break;
+  }
+  check(waited, '(F) strict で waiting()===true になること seed=' + seed);
+  check(host.state.cycle === 1, '(F) strict 停止後 cycle が 1 であること cycle=' + host.state.cycle);
+
+  const frameBeforeExtra = host.state.frame;
+  const cycleBeforeExtra = host.state.cycle;
+  for (let i = 0; i < 30; i++) host.tick();
+  check(host.state.frame === frameBeforeExtra, '(F) strict 停止後 frame が変化しないこと');
+  check(host.state.cycle === cycleBeforeExtra, '(F) strict 停止後 cycle が変化しないこと');
+  check(host.stats.waitFrames > 0, '(F) waitFrames > 0 thing waitFrames=' + host.stats.waitFrames);
+
+  conn.transport.send({ type: 'syncOk', cycle: host.state.cycle, input: 0 });
+  hub.pump();
+  host.tick();
+  check(host.state.cycle === cycleBeforeRestart + 1, '(F) syncOk 送信後 cycle が +1 すること cycle=' + host.state.cycle + ' before=' + cycleBeforeRestart);
+
+  const cycleAfterRestart = host.state.cycle;
+  let waitedAgain = false;
+  for (let i = 0; i < 60 && !host.state.ended; i++) {
+    hub.pump();
+    host.tick();
+    hub.pump();
+    client.tick();
+    hub.pump();
+    if (host.waiting()) { waitedAgain = true; break; }
+  }
+  check(waitedAgain, '(F) 再開後また停止すること seed=' + seed);
+  return host;
+}
+
+// ---------- (G) grace の先行 ----------
+function runGraceAhead(seed) {
+  const hub = LTS.transport.createLoopbackHub();
+  const conn = hub.connect();
+  const client = LTS.client.create({ transport: conn.transport, sendAck: false, extrapolate: false });
+  const players = [
+    { name: 'P0', colorIdx: 0, control: 'arrows', isHuman: false },
+    { name: 'CPU-1', colorIdx: 1, control: 'arrows', isHuman: false }
+  ];
+  const settings = { count: 2, showPersonality: false, players };
+  const host = LTS.host.create({
+    transport: hub.host,
+    settings,
+    syncMode: 'grace',
+    graceCycles: 1,
+    peers: [{ peerId: conn.peerId, yourIds: [], syncEveryFrame: false, ackRequired: true }]
+  });
+  hub.host.send(conn.peerId, { type: 'init', version: '0.0.0', players: staticPlayersOf(host.state), yourIds: [], showPersonality: false });
+  hub.pump();
+
+  let waited = false;
+  for (let f = 0; f < 300 && !host.state.ended; f++) {
+    hub.pump();
+    host.tick();
+    hub.pump();
+    client.tick();
+    hub.pump();
+    if (host.waiting()) { waited = true; break; }
+  }
+  check(waited, '(G) grace で waiting()===true になること seed=' + seed);
+  check(host.state.cycle === 2, '(G) grace 停止後 cycle が 2 であること cycle=' + host.state.cycle);
+  check(host.stats.waitFrames > 0, '(G) waitFrames > 0 thing waitFrames=' + host.stats.waitFrames);
+  return host;
+}
+
+// ---------- (H) 通常運用で停止しないこと ----------
+function runNormalOperation(count, seed) {
+  LTS.rng.setSource(mulberry32(seed * 100 + count));
+  const hub = LTS.transport.createLoopbackHub();
+  const conn = hub.connect();
+  const client = LTS.client.create({ transport: conn.transport, sendAck: true, extrapolate: false });
+  const players = [];
+  for (let i = 0; i < count; i++) {
+    players.push({ name: 'CPU-' + (i + 1), colorIdx: i, control: 'arrows', isHuman: false });
+  }
+  const settings = { count, showPersonality: false, players };
+  const host = LTS.host.create({
+    transport: hub.host,
+    settings,
+    syncMode: 'strict',
+    peers: [{ peerId: conn.peerId, yourIds: [], syncEveryFrame: false, ackRequired: true }]
+  });
+  hub.host.send(conn.peerId, { type: 'init', version: '0.0.0', players: staticPlayersOf(host.state), yourIds: [], showPersonality: false });
+  hub.pump();
+
+  while (!host.state.ended && host.state.frame < MAX_FRAMES) {
+    hub.pump();
+    host.tick();
+    hub.pump();
+    client.tick();
+    hub.pump();
+  }
+  return host;
+}
+
 // ---------- main ----------
 function main() {
   // (A) 等価性
@@ -255,6 +418,47 @@ function main() {
   console.log('=== (D) ended 後の sync ===');
   const dHost = runEndedSync(1);
   console.log('(D) 試合数=1 (count=2 seed=1)');
+
+  // (E) 位相の確認
+  console.log('=== (E) 位相の確認 ===');
+  let eCount = 0;
+  const E_COUNTS = [2, 4, 6];
+  const E_SEEDS = 5;
+  for (const count of E_COUNTS) {
+    for (let seed = 1; seed <= E_SEEDS; seed++) {
+      runPhaseCheck(count, seed);
+      eCount++;
+    }
+  }
+  console.log('(E) 試合数=' + eCount);
+
+  // (F) strict の停止と再開
+  console.log('=== (F) strict の停止と再開 ===');
+  runStrictStop(1);
+  console.log('(F) 試合数=1 (count=2 seed=1)');
+
+  // (G) grace の先行
+  console.log('=== (G) grace の先行 ===');
+  runGraceAhead(1);
+  console.log('(G) 試合数=1 (count=2 seed=1)');
+
+  // (H) 通常運用で停止しないこと
+  console.log('=== (H) 通常運用で停止しないこと ===');
+  const H_COUNTS = [2, 4];
+  const H_SEEDS = 3;
+  let hCount = 0;
+  for (const count of H_COUNTS) {
+    for (let seed = 1; seed <= H_SEEDS; seed++) {
+      const raw = runRaw(count, seed);
+      const hos = runNormalOperation(count, seed);
+      hCount++;
+      check(hos.stats.waitFrames === 0, '(H) waitFrames===0 count=' + count + ' seed=' + seed + ' waitFrames=' + hos.stats.waitFrames);
+      check(hos.state.ended === raw.ended, '(H) ended 一致 count=' + count + ' seed=' + seed);
+      check((hos.state.winner ? hos.state.winner.id : null) === raw.winner, '(H) winner 一致 count=' + count + ' seed=' + seed);
+      check(hos.state.frame === raw.frame, '(H) frame 一致 count=' + count + ' seed=' + seed + ' host=' + hos.state.frame + ' raw=' + raw.frame);
+    }
+  }
+  console.log('(H) 試合数=' + hCount);
 
   // 最終判定
   if (checks === 0) {

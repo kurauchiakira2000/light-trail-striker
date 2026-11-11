@@ -453,18 +453,22 @@ declare namespace LTS {
   }
 
   // ゲームホスト（通信用。未使用・挙動不変）
-  interface HostPeer { peerId: number; yourIds: number[]; syncEveryFrame: boolean; }
+  interface HostPeer { peerId: number; yourIds: number[]; syncEveryFrame: boolean; ackRequired?: boolean; }  // 既定 true: このピアの ack を待つか
   interface HostOptions {
     transport: HostTransport;
     settings: any;                 // TODO(type): createGame の settings と同じ
     peers: HostPeer[];             // 接続するゲスト(各ピアは担当プレイヤーIDを持つ)
     version?: string;              // 既定 '0.0.0'
+    syncMode?: 'strict' | 'grace'; // 既定 LTS.config.SYNC_MODE
+    graceCycles?: number;          // 既定 LTS.config.SYNC_GRACE_CYCLES
   }
   interface GameHost {
     state: GameState;
     tick(): void;                  // 1frame進める(sync の送信を含む)
     remote: RemoteInput;           // 受信入力の取り出し口(driver に渡す)
-    stats: { syncSent: number; syncOkAccepted: number; syncOkRejected: number; takeCalls: number; takeOnNonRide: number };
+    stats: { syncSent: number; syncOkAccepted: number; syncOkRejected: number; takeCalls: number; takeOnNonRide: number; waitFrames: number };
+    waiting(): boolean;            // 直近の tick が待機だったか
+    peerAckCycle(peerId: number): number;  // そのピアの lastAckCycle を返す(テスト用)
   }
   interface HostModule { create(opts: HostOptions): GameHost; }
 

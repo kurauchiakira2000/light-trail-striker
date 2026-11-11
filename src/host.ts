@@ -19,6 +19,7 @@ LTS.host = (function () {
     peerId: number;
     yourIds: number[];
     syncEveryFrame: boolean;
+    ackRequired: boolean;             // このピアの ack を待つか（既定 true）
     held: LTS.RelInput;               // 最後に受理した非0入力（0 は保持）
     sentLens: { pathLen: number; spinLen: number }[];  // 直前送信時の各プレイヤー確認済み長
     lastAckCycle: number;
@@ -32,6 +33,11 @@ LTS.host = (function () {
     var state: LTS.GameState = LTS.game.createGame(opts.settings);
     var version: string = opts.version || '0.0.0';
     var settings: any = opts.settings;
+
+    // 同期モードと猶予 cycle 数を決定（maxLag: 許容する遅れ cycle 数。grace なら graceCycles、strict なら 0）
+    var syncMode: 'strict' | 'grace' = opts.syncMode || C.SYNC_MODE;
+    var graceCycles: number = opts.graceCycles !== undefined ? opts.graceCycles : C.SYNC_GRACE_CYCLES;
+    var maxLag: number = (syncMode === 'grace') ? graceCycles : 0;
 
     // 静的プレイヤー情報（init で1回だけ送る）
     var staticPlayers: LTS.StaticPlayer[] = [];
@@ -48,6 +54,7 @@ LTS.host = (function () {
         peerId: src.peerId,
         yourIds: src.yourIds,
         syncEveryFrame: src.syncEveryFrame,
+        ackRequired: src.ackRequired !== false,  // 未指定なら true
         held: 0,
         sentLens: [],
         lastAckCycle: 0,
@@ -71,19 +78,24 @@ LTS.host = (function () {
     // 1フレーム分のイベント退避用（全ピア判定後に空にする）
     var pendingEvents: LTS.GameEvent[] = [];
 
+    // 直近の tick が待機だったか（waiting() で返す）
+    var waitingFlag: boolean = false;
+
     var stats = {
       syncSent: 0,
       syncOkAccepted: 0,
       syncOkRejected: 0,
       takeCalls: 0,
-      takeOnNonRide: 0
+      takeOnNonRide: 0,
+      waitFrames: 0
     };
 
     // リモート入力の取り出し口（driver に渡す）
     var remote: LTS.RemoteInput = {
       has: function (id: number): boolean {
         for (var i = 0; i < peers.length; i++) {
-          if (peers[i].yourIds[0] === id) return true;
+          // yourIds が空配列でも yourIds[0] は undefined となり undefined === number は false になるため例外にはならない
+          if (peers[i].yourIds.length > 0 && peers[i].yourIds[0] === id) return true;
         }
         return false;
       },
@@ -138,6 +150,28 @@ LTS.host = (function () {
 
     // 1frame進める（sync の送信を含む）
     function tick(): void {
+      // 待機判定: 次の beginFrame で新しい cycle が始まる直前（state.playFrame % CYCLE_FRAMES === 0）に、
+      // 全ピアの ack が揃っているかを確認する。desync 未防止のため、待機中は state を一切進めない。
+      // cycle 1 の開始（state.cycle が 0→1 になる直前）は待たない（state.cycle >= 1 の条件でスキップ）。
+      // kick（待機解除）は段階4で実装する。
+      if (state.phase === 'playing' && !state.ended && state.cycle >= 1 && (state.playFrame % C.CYCLE_FRAMES) === 0) {
+        var shouldWait: boolean = false;
+        for (var pi = 0; pi < peers.length; pi++) {
+          var peer = peers[pi];
+          if (peer.ackRequired !== false && LTS.protocol.cycleDiff(peer.lastAckCycle, state.cycle) < -maxLag) {
+            shouldWait = true;
+            break;
+          }
+        }
+        if (shouldWait) {
+          // 待機: beginFrame もイベント処理も sync 送信も行わない
+          stats.waitFrames++;
+          waitingFlag = true;
+          return;
+        }
+      }
+      waitingFlag = false;
+
       var advanced = LTS.game.beginFrame(state);
       if (advanced) {
         LTS.game.advance(state, LTS.driver.collectCommands(state, remote));
@@ -221,11 +255,20 @@ LTS.host = (function () {
       pendingEvents.length = 0;
     }
 
+    // waiting(): 直近の tick が待機だったかを返す
+    // peerAckCycle(peerId): そのピアの lastAckCycle を返す（テスト用）
     return {
       state: state,
       tick: tick,
       remote: remote,
-      stats: stats
+      stats: stats,
+      waiting: function (): boolean { return waitingFlag; },
+      peerAckCycle: function (peerId: number): number {
+        for (var i = 0; i < peers.length; i++) {
+          if (peers[i].peerId === peerId) return peers[i].lastAckCycle;
+        }
+        return 0;
+      }
     };
   }
 
