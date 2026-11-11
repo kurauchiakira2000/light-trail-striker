@@ -3,7 +3,7 @@
 ## プロジェクト構成
 - ソースは src/*.ts（編集対象）。js/*.js は tsc の生成物なので直接編集しない
 - 型定義は src/lts.d.ts に集約する（LTS.Player / LTS.GameState / LTS.Config など）
-- index.html は <script src="js/xxx.js"> の読み込み順に依存する（config → audio → input → ai → game → render → ui → main）。順序を変える変更は事前に相談する
+- index.html は <script src="js/xxx.js"> の読み込み順に依存する（config → rules → rng → audio → input → ai → game → driver → protocol → snapshot → transport → extrapolate → client → host → session → render → ui → main）。順序を変える変更・スクリプト追加は事前に相談する。index.html は Cline に編集させず、人が手で編集する（?v= の更新も同様）
 
 ## 言語・方式
 - グローバル名前空間 window.LTS に登録する IIFE 方式を維持する。import / export は使わない（トップレベルに書かない）
@@ -33,6 +33,9 @@
 - 状態は state.grid（軌跡セル）と LTS.Player の各プロパティで管理する
 - AI の閾値は config.ts の AI_* 定数に集約されている。マジックナンバーを ai.ts に直書きしない
 - 乱数を使う処理（Math.random）の変更は、挙動の再現性に影響するため報告する
+- tools/check-*.js の検証は、依頼文の条件を弱めたり別の確認にすり替えたりしない。実現できない場合は黙って変更せず報告する
+- 検証件数や実行結果は実際の出力をそのまま報告する（途中版の数字を書かない）
+- 「旧実装なら失敗するテスト」を求められた場合は、その根拠（何が変わると落ちるか）を報告に書く
 
 ## 報告
 - 作業後は、変更ファイル・変更内容・tsc の結果（エラー件数）を簡潔に報告する
