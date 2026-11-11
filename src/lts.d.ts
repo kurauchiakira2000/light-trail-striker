@@ -369,6 +369,27 @@ declare namespace LTS {
     SNAP_KEYS: string[];
   }
 
+  // トランスポート層（通信用。未使用・挙動不変）
+  interface HostTransport {
+    send(peerId: number, msg: Msg): void;      // 指定ピアへ送信(キューに積む)
+    broadcast(msg: Msg): void;                 // 接続中の全ピアへ送信
+    onMessage(cb: (peerId: number, msg: Msg) => void): void;
+    peers(): number[];                         // 接続中のピアID一覧(昇順)
+  }
+  interface ClientTransport {
+    send(msg: Msg): void;                      // ホストへ送信(キューに積む)
+    onMessage(cb: (msg: Msg) => void): void;
+  }
+  interface LoopbackHub {
+    host: HostTransport;
+    connect(): { peerId: number; transport: ClientTransport };  // 新しいクライアントを接続(peerId は 1,2,3...)
+    pump(): number;                            // キューにあるメッセージを配信し、配信した件数を返す
+    pending(): number;                         // 未配信のメッセージ件数
+  }
+  interface Transport {
+    createLoopbackHub(): LoopbackHub;
+  }
+
   // render.js: TPSプロジェクタ
   interface TPSProjector {
     s: number;
@@ -411,4 +432,5 @@ declare var LTS: {
   main?: Main;
   protocol?: Protocol;
   snapshot?: Snapshot;
+  transport?: Transport;
 };
