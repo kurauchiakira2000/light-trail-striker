@@ -66,7 +66,7 @@ function runMatch(count, seed, mode, yourIdsList, inputSeed) {
       for (let ci = 0; ci < clients.length; ci++) {
         if (clients[ci].conn.peerId === peerId) { clientIdx = ci; break; }
       }
-      hostSyncOks.push({ clientIdx: clientIdx, frame: state.frame, playFrame: state.playFrame, cycle: state.cycle, input: msg.input });
+      hostSyncOks.push({ clientIdx: clientIdx, frame: state.frame, playFrame: state.playFrame, cycle: state.cycle, msgCycle: msg.cycle, input: msg.input });
     }
   });
 
@@ -230,7 +230,8 @@ function runMatch(count, seed, mode, yourIdsList, inputSeed) {
   for (var i = 0; i < hostSyncOks.length; i++) {
     var ack = hostSyncOks[i];
     check(ack.playFrame % 3 === 0, '(5) ack playFrame%3===0 count=' + count + ' seed=' + seed + ' mode=' + mode + ' pf=' + ack.playFrame);
-    var cycKey = ack.clientIdx + '-' + ack.cycle;
+    check(ack.msgCycle === ack.cycle, '(5) ack msgCycle===ack.cycle(受信時 state.cycle) count=' + count + ' seed=' + seed + ' mode=' + mode + ' ci=' + ack.clientIdx + ' msgCycle=' + ack.msgCycle + ' ack.cycle=' + ack.cycle);
+    var cycKey = ack.clientIdx + '-' + ack.msgCycle;
     if (!ackByCycle[cycKey]) ackByCycle[cycKey] = 0;
     ackByCycle[cycKey]++;
   }
@@ -280,10 +281,17 @@ function runMatch(count, seed, mode, yourIdsList, inputSeed) {
 function runOldSync() {
   const hub = LTS.transport.createLoopbackHub();
   const clients = [];
+  var oldSyncEvents = [];
 
   for (let ci = 0; ci < 2; ci++) {
+    var onEventCb = undefined;
+    if (ci === 0) {
+      onEventCb = function (ev, frame) {
+        oldSyncEvents.push({ frame: frame, ev: ev });
+      };
+    }
     const conn = hub.connect();
-    const client = LTS.client.create({ transport: conn.transport, sendAck: true });
+    const client = LTS.client.create({ transport: conn.transport, sendAck: true, onEvent: onEventCb });
     clients.push({ conn, client });
   }
 
@@ -341,6 +349,9 @@ function runOldSync() {
   var phaseBefore = clients[0].client.phase;
   var winnerBefore = clients[0].client.winnerId;
 
+  // 壊れた sync の送信前にイベント記録を空にする
+  oldSyncEvents.length = 0;
+
   // 壊れた sync をクライアント0に送る
   hub.host.send(clients[0].conn.peerId, {
     type: 'sync',
@@ -360,6 +371,8 @@ function runOldSync() {
   // クライアント0の tick
   clients[0].client.tick();
   hub.pump();
+
+  check(oldSyncEvents.length === 0, '(7) 古い sync 受信後 stopAll イベントが届かない（oldSyncEvents.length=' + oldSyncEvents.length + '）');
 
   check(JSON.stringify(clients[0].client.view) === viewBefore, '(7) 古い sync 受信後 view 不変');
   check(clients[0].client.cycle === cycleBefore, '(7) 古い sync 受信後 cycle 不変');
