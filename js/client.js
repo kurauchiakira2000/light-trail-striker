@@ -1,7 +1,8 @@
 "use strict";
 /* ============================================================
  * client.js - ゲームクライアント（通信用。未使用・挙動不変）
- *  補間は3-5bで追加することをコメントに書く（実装はしない）。
+ *  補間は extrapolate.ts(LTS.extrapolate)で行い、sync を受信しないframeだけ tick() で適用する。
+ *  古い sync の判定は補間で進む view.frame ではなく、最後に適用した sync の frame で行う。
  *  GameClient はゲーム状態作成を呼ばず、GameState も参照しない（ViewState のみ）。
  * ============================================================ */
 window.LTS = window.LTS || {};
@@ -13,6 +14,8 @@ LTS.client = (function () {
         var onEvent = opts.onEvent;
         var sendAck = opts.sendAck !== false; // 既定 true
         var doExtrapolate = opts.extrapolate !== false; // 既定 true
+        // 最後に適用した sync の frame（古い sync 判定用）。init でも -1 に戻す。
+        var lastSyncFrame = -1;
         // view は同一参照を保ち、中身だけ更新する。
         var view = { frame: 0, countFrame: 0, ended: false, players: [] };
         // 今回の tick で sync を適用したか（init で false、sync 適用時に true）
@@ -96,6 +99,7 @@ LTS.client = (function () {
                 client.phase = 'countdown';
                 client.winnerId = null;
                 client.needResync = false;
+                lastSyncFrame = -1;
                 view.frame = 0;
                 view.countFrame = 0;
                 view.ended = false;
@@ -117,8 +121,9 @@ LTS.client = (function () {
                 return;
             }
             var syncMsg = msg;
-            // 古いメッセージなら無視する。
-            if (syncMsg.frame < view.frame) {
+            // 古いメッセージなら無視する。view.frame は補間で進むため、
+            // 最後に適用した sync の frame (lastSyncFrame) と比較する。
+            if (syncMsg.frame < lastSyncFrame) {
                 return;
             }
             // cycle が変更された場合は frameInCycle をリセットしてから cycle を更新する。
@@ -130,6 +135,7 @@ LTS.client = (function () {
                 client.cycle = syncMsg.cycle;
             }
             // view の各項目を msg から更新する。
+            lastSyncFrame = syncMsg.frame;
             view.frame = syncMsg.frame;
             view.countFrame = syncMsg.countFrame;
             view.ended = syncMsg.ended;

@@ -652,6 +652,150 @@ for (const count of [2, 4, 6]) {
   }
 }
 
+// ===== 古い sync の判定テスト (runLateSync) =====
+function runLateSync() {
+  const hub = LTS.transport.createLoopbackHub();
+  const conn = hub.connect();
+  const client = LTS.client.create({
+    transport: conn.transport,
+    sendAck: true,
+    extrapolate: true,
+    onEvent: function (ev, frame) { /* スキップ */ }
+  });
+  client.yourIds = [0, 1];
+
+  const players = [
+    { name: 'CPU-1', colorIdx: 0, control: 'arrows', isHuman: false },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ];
+  var state = LTS.game.createGame({ count: 2, showPersonality: false, players });
+
+  const staticPlayers = state.players.map(p => ({
+    id: p.id, name: p.name, colorIdx: p.colorIdx, color: p.color, isHuman: p.isHuman
+  }));
+
+  hub.host.send(conn.peerId, {
+    type: 'init', version: '0.0.0', players: staticPlayers,
+    yourIds: [0, 1], showPersonality: false
+  });
+  hub.pump();
+
+  check(client.inited === true, '(runLateSync) inited===true');
+  check(client.view.players.length === 2, '(runLateSync) view.players 長=2');
+
+  var pendingEvents = [];
+  var lateSyncSent = false;
+  var lateFrame = -1;
+
+  while (!state.ended && state.frame < MAX_FRAMES && !lateSyncSent) {
+    var beginOk = LTS.game.beginFrame(state);
+    if (beginOk) {
+      LTS.game.advance(state, LTS.driver.collectCommands(state));
+      for (var i = 0; i < state.events.length; i++) {
+        pendingEvents.push(state.events[i]);
+      }
+      state.events.length = 0;
+    }
+
+    // playFrame > 100 まで進める（毎frame sync を送る）
+    if (state.playFrame > 100) {
+      // 通常の sync(frame=F)を送って pump し tick する
+      var cv = client.view;
+      var acks = client.ackLens();
+      var syncMsg = {
+        type: 'sync',
+        cycle: state.cycle,
+        frame: state.frame,
+        playFrame: state.playFrame,
+        countFrame: state.countFrame,
+        phase: state.phase,
+        ended: state.ended,
+        winnerId: null,
+        full: false,
+        players: LTS.snapshot.makePlayers(state, acks),
+        events: pendingEvents.slice()
+      };
+      hub.host.send(conn.peerId, syncMsg);
+      pendingEvents = [];
+      hub.pump();
+      client.tick();
+      hub.pump();
+
+      lateFrame = state.frame;
+
+      // 続けて、同じ host 状態から client.ackLens() を ack にして makePlayers した sync メッセージ late(frame=F)を作る
+      var lateMsg = {
+        type: 'sync',
+        cycle: state.cycle,
+        frame: state.frame,
+        playFrame: state.playFrame,
+        countFrame: state.countFrame,
+        phase: state.phase,
+        ended: state.ended,
+        winnerId: null,
+        full: false,
+        players: LTS.snapshot.makePlayers(state, acks),
+        events: []
+      };
+
+      // その後、sync を送らずに client.tick() を2回呼ぶ(view.frame は F+2 になる)
+      client.tick();
+      hub.pump();
+      client.tick();
+      hub.pump();
+
+      // late を送って pump し、tick する
+      hub.host.send(conn.peerId, lateMsg);
+      hub.pump();
+      client.tick();
+      hub.pump();
+
+      // 検証: late が適用されたこと
+      check(client.view.frame === lateFrame,
+        '(runLateSync) late 適用後 view.frame=' + lateFrame + ' 実際=' + client.view.frame);
+      check(client.needResync === false, '(runLateSync) needResync===false');
+      for (var pi = 0; pi < state.players.length; pi++) {
+        var p = state.players[pi];
+        var proj = LTS.snapshot.project(p);
+        var v = client.view.players[pi];
+        if (v) {
+          check(JSON.stringify(v) === JSON.stringify(proj),
+            '(runLateSync) player 不一致 pi=' + pi + ' f=' + state.frame);
+        }
+      }
+
+      lateSyncSent = true;
+      break;
+    }
+
+    // 毎frame sync を送る
+    var cv2 = client.view;
+    var acks2 = client.ackLens();
+    var syncMsg2 = {
+      type: 'sync',
+      cycle: state.cycle,
+      frame: state.frame,
+      playFrame: state.playFrame,
+      countFrame: state.countFrame,
+      phase: state.phase,
+      ended: state.ended,
+      winnerId: null,
+      full: false,
+      players: LTS.snapshot.makePlayers(state, acks2),
+      events: pendingEvents.slice()
+    };
+    hub.host.send(conn.peerId, syncMsg2);
+    pendingEvents = [];
+    hub.pump();
+    client.tick();
+    hub.pump();
+  }
+
+  check(lateSyncSent, '(runLateSync) late sync を送信できた');
+}
+
+runLateSync();
+
 console.log('検証項目数=' + checks + ' 違反=' + violations);
 console.log(violations === 0 ? '✔ クライアントOK' : '✘ 違反あり');
 process.exit(violations === 0 ? 0 : 1);

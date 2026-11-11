@@ -419,7 +419,7 @@ declare namespace LTS {
     p2?: { x: number; y: number };
   }
 
-  // ゲームクライアント（通信用。未使用・挙動不変。補間は3-5bで追加予定）
+  // ゲームクライアント（通信用。未使用・挙動不変。補間は extrapolate.ts で実装済み）
   interface GameClient {
     view: ViewState;                 // 描画用状態(init で作り、sync で更新)
     inited: boolean;                 // init 受信済みか
