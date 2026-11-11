@@ -40,12 +40,24 @@ function runMatch(count, seed, mode, yourIdsList, inputSeed) {
   const clients = [];
   const hostSyncOks = [];
 
+  const got = [];   // onEvent で受けた {frame, ev} の配列（クライアントごと）
+  const exp = [];   // 期待イベント列（クライアントごと）
+  const held = [];  // setInput で保持した非0値（クライアントごと）
+
   for (let ci = 0; ci < count; ci++) {
     const conn = hub.connect();
-    const client = LTS.client.create({ transport: conn.transport, sendAck: true });
+    const client = LTS.client.create({
+      transport: conn.transport,
+      sendAck: true,
+      onEvent: function (ev, frame) {
+        got[ci].push({ frame: frame, ev: ev });
+      }
+    });
     const yids = yourIdsList[ci] || [ci];
-    client.yourIds = yids;
     clients.push({ conn, client, yids });
+    got[ci] = [];
+    exp[ci] = [];
+    held[ci] = 0;
   }
 
   hub.host.onMessage(function (peerId, msg) {
@@ -57,10 +69,6 @@ function runMatch(count, seed, mode, yourIdsList, inputSeed) {
       hostSyncOks.push({ clientIdx: clientIdx, frame: state.frame, playFrame: state.playFrame, cycle: state.cycle, input: msg.input });
     }
   });
-
-  for (let ci = 0; ci < clients.length; ci++) {
-    clients[ci].client.onEvent = function (ev, frame) { /* スキップ */ };
-  }
 
   const players = [];
   for (let i = 0; i < count; i++) {
@@ -132,6 +140,21 @@ function runMatch(count, seed, mode, yourIdsList, inputSeed) {
             spinLen: (myPlayer && myPlayer.spinCells !== null) ? myPlayer.spinCells.length : 0
           };
         }
+        // exp に期待イベントを追加（turn は yids に含まれるものだけ、それ以外は全部）
+        for (var ei = 0; ei < pendingEvents.length; ei++) {
+          var ev = pendingEvents[ei];
+          var isTurnForMe = false;
+          if (ev.type === 'turn') {
+            for (var yi = 0; yi < clients[ci].yids.length; yi++) {
+              if (clients[ci].yids[yi] === ev.id) { isTurnForMe = true; break; }
+            }
+          }
+          if (ev.type === 'turn' && !isTurnForMe) {
+            continue;  // 他クライアントの turn は期待しない
+          }
+          exp[ci].push({ frame: state.frame, ev: ev });
+        }
+
         var syncMsg = {
           type: 'sync',
           cycle: state.cycle,
@@ -154,38 +177,51 @@ function runMatch(count, seed, mode, yourIdsList, inputSeed) {
 
     hub.pump();
 
+    var ackCountBefore = hostSyncOks.length;
+
     for (var ci = 0; ci < clients.length; ci++) {
       if (inputSeed !== null) {
         var r = mulberry32(inputSeed + state.frame * 100 + ci)();
         var rel = r < 0.33 ? -1 : (r < 0.66 ? 0 : 1);
         clients[ci].client.setInput(rel);
+        if (rel !== 0) {
+          held[ci] = rel;
+        }
       }
       clients[ci].client.tick();
     }
 
     hub.pump();
 
+    // (6) ack の input 検証：このフレームの tick 後に新しい syncOk が記録されていたら input をチェック
+    for (var i = ackCountBefore; i < hostSyncOks.length; i++) {
+      var ack = hostSyncOks[i];
+      var ci = ack.clientIdx;
+      if (ci >= 0 && ci < count) {
+        check(ack.input === held[ci], '(6) ack input 不一致 count=' + count + ' seed=' + seed + ' mode=' + mode + ' ci=' + ci + ' cycle=' + ack.cycle + ' input=' + ack.input + ' held=' + held[ci]);
+        held[ci] = 0;
+      }
+    }
+
     for (var ci = 0; ci < clients.length; ci++) {
       var c = clients[ci];
       var shouldCheck = (mode === 'full') || (sendSync && lastSyncFrame === state.frame);
       if (shouldCheck) {
-        var p = state.players[ci];
-        var proj = LTS.snapshot.project(p);
-        var v = c.client.view.players[ci];
-        if (v) {
-          if (JSON.stringify(v) !== JSON.stringify(proj) || c.client.view.frame !== state.frame || c.client.view.countFrame !== state.countFrame || c.client.view.ended !== state.ended || c.client.cycle !== state.cycle || c.client.phase !== state.phase) {
-            console.log('DEBUG mismatch: count=' + count + ' seed=' + seed + ' mode=' + mode + ' ci=' + ci + ' f=' + state.frame + ' view.frame=' + c.client.view.frame + ' view.countFrame=' + c.client.view.countFrame + ' view.ended=' + c.client.view.ended + ' client.cycle=' + c.client.cycle + ' client.phase=' + c.client.phase + ' state.frame=' + state.frame + ' state.countFrame=' + state.countFrame + ' state.ended=' + state.ended + ' state.cycle=' + state.cycle + ' state.phase=' + state.phase);
-            console.log('  view.player=' + JSON.stringify(v));
-            console.log('  project=' + JSON.stringify(proj));
+        // (2) 全クライアントの全プレイヤーを project と比較
+        for (var pi = 0; pi < state.players.length; pi++) {
+          var p = state.players[pi];
+          var proj = LTS.snapshot.project(p);
+          var v = c.client.view.players[pi];
+          if (v) {
+            check(JSON.stringify(v) === JSON.stringify(proj),
+              '(2/3) view 不一致 count=' + count + ' seed=' + seed + ' mode=' + mode + ' ci=' + ci + ' pi=' + pi + ' f=' + state.frame);
           }
-          check(JSON.stringify(v) === JSON.stringify(proj),
-            '(2/3) view 不一致 count=' + count + ' seed=' + seed + ' mode=' + mode + ' ci=' + ci + ' f=' + state.frame);
-          check(c.client.view.frame === state.frame, '(2) view.frame 不一致 count=' + count + ' seed=' + seed + ' mode=' + mode + ' ci=' + ci);
-          check(c.client.view.countFrame === state.countFrame, '(2) view.countFrame 不一致 count=' + count + ' seed=' + seed + ' mode=' + mode + ' ci=' + ci);
-          check(c.client.view.ended === state.ended, '(2) view.ended 不一致 count=' + count + ' seed=' + seed + ' mode=' + mode + ' ci=' + ci);
-          check(c.client.cycle === state.cycle, '(2) client.cycle 不一致 count=' + count + ' seed=' + seed + ' mode=' + mode + ' ci=' + ci);
-          check(c.client.phase === state.phase, '(2) client.phase 不一致 count=' + count + ' seed=' + seed + ' mode=' + mode + ' ci=' + ci);
         }
+        check(c.client.view.frame === state.frame, '(2) view.frame 不一致 count=' + count + ' seed=' + seed + ' mode=' + mode + ' ci=' + ci);
+        check(c.client.view.countFrame === state.countFrame, '(2) view.countFrame 不一致 count=' + count + ' seed=' + seed + ' mode=' + mode + ' ci=' + ci);
+        check(c.client.view.ended === state.ended, '(2) view.ended 不一致 count=' + count + ' seed=' + seed + ' mode=' + mode + ' ci=' + ci);
+        check(c.client.cycle === state.cycle, '(2) client.cycle 不一致 count=' + count + ' seed=' + seed + ' mode=' + mode + ' ci=' + ci);
+        check(c.client.phase === state.phase, '(2) client.phase 不一致 count=' + count + ' seed=' + seed + ' mode=' + mode + ' ci=' + ci);
       }
     }
   }
@@ -202,7 +238,218 @@ function runMatch(count, seed, mode, yourIdsList, inputSeed) {
     check(ackByCycle[cyc] === 1, '(5) client=' + cyc.split('-')[0] + ' cycle=' + cyc.split('-')[1] + ' の ack が 1回 count=' + count + ' seed=' + seed + ' mode=' + mode + ' 実際=' + ackByCycle[cyc]);
   }
 
+  // (5C) クライアントごとに cycle 1..(state.cycle-1) で ack がちょうど1回（欠落チェック）
+  var lastCycle = state.cycle;
+  if (lastCycle > 1) {
+    for (var ci = 0; ci < count; ci++) {
+      for (var cyc = 1; cyc < lastCycle; cyc++) {
+        var cycKey2 = ci + '-' + cyc;
+        var cnt = ackByCycle[cycKey2] || 0;
+        check(cnt === 1, '(5C) client=' + ci + ' cycle=' + cyc + ' の ack が 欠落/重複 count=' + count + ' seed=' + seed + ' mode=' + mode + ' 実際=' + cnt);
+      }
+    }
+  }
+
+  // (4) イベント列の比較
+  var totalExp = 0;
+  for (var ci = 0; ci < count; ci++) {
+    totalExp += exp[ci].length;
+    check(JSON.stringify(got[ci]) === JSON.stringify(exp[ci]),
+      '(4) イベント列 不一致 count=' + count + ' seed=' + seed + ' mode=' + mode + ' ci=' + ci + ' got=' + got[ci].length + ' exp=' + exp[ci].length);
+  }
+  check(totalExp > 0, '(4) 期待イベント列が空（検証が空振り） count=' + count + ' seed=' + seed + ' mode=' + mode);
+
+  // yids=[0] のクライアントで、id!==0 の turn が got に1つも無いこと
+  for (var ci = 0; ci < count; ci++) {
+    if (clients[ci].yids.length === 1 && clients[ci].yids[0] === 0) {
+      var otherTurn = false;
+      for (var gi = 0; gi < got[ci].length; gi++) {
+        if (got[ci][gi].ev.type === 'turn' && got[ci][gi].ev.id !== 0) {
+          otherTurn = true;
+          break;
+        }
+      }
+      check(!otherTurn, '(4B) yids=[0] クライアントに他プレイヤーの turn が届いた count=' + count + ' seed=' + seed + ' mode=' + mode + ' ci=' + ci);
+    }
+  }
+
   return { count, seed, mode, frame: state.frame, ended: state.ended };
+}
+
+// ===== (7) 古い sync の無視 =====
+function runOldSync() {
+  const hub = LTS.transport.createLoopbackHub();
+  const clients = [];
+
+  for (let ci = 0; ci < 2; ci++) {
+    const conn = hub.connect();
+    const client = LTS.client.create({ transport: conn.transport, sendAck: true });
+    clients.push({ conn, client });
+  }
+
+  hub.host.onMessage(function (peerId, msg) {
+    /* syncOk は記録不要 */
+  });
+
+  const players = [
+    { name: 'CPU-1', colorIdx: 0, control: 'arrows', isHuman: false },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ];
+  var state = LTS.game.createGame({ count: 2, showPersonality: false, players });
+
+  const staticPlayers = state.players.map(p => ({
+    id: p.id, name: p.name, colorIdx: p.colorIdx, color: p.color, isHuman: p.isHuman
+  }));
+
+  for (let ci = 0; ci < 2; ci++) {
+    hub.host.send(clients[ci].conn.peerId, {
+      type: 'init', version: '0.0.0', players: staticPlayers, yourIds: [ci], showPersonality: false
+    });
+  }
+  hub.pump();
+
+  // playFrame > 100 まで進める（毎フレームクライアントに sync を送る）
+  while (state.playFrame <= 100 && state.frame < MAX_FRAMES) {
+    var beginOk = LTS.game.beginFrame(state);
+    if (beginOk) {
+      LTS.game.advance(state, LTS.driver.collectCommands(state));
+      state.events.length = 0;
+    }
+    // 各クライアントに sync を送信
+    for (var ci = 0; ci < 2; ci++) {
+      var cv = clients[ci].client.view;
+      var acks = [];
+      for (var pi = 0; pi < state.players.length; pi++) {
+        var myPlayer = cv.players[pi];
+        acks[pi] = { pathLen: myPlayer ? myPlayer.path.length : 0, spinLen: 0 };
+      }
+      hub.host.send(clients[ci].conn.peerId, {
+        type: 'sync', cycle: state.cycle, frame: state.frame, playFrame: state.playFrame,
+        countFrame: state.countFrame, phase: state.phase, ended: state.ended,
+        winnerId: null, full: false,
+        players: LTS.snapshot.makePlayers(state, acks), events: []
+      });
+    }
+    hub.pump();
+    for (var ci = 0; ci < 2; ci++) clients[ci].client.tick();
+    hub.pump();
+  }
+
+  // 変更前のスナップショット
+  var viewBefore = JSON.stringify(clients[0].client.view);
+  var cycleBefore = clients[0].client.cycle;
+  var phaseBefore = clients[0].client.phase;
+  var winnerBefore = clients[0].client.winnerId;
+
+  // 壊れた sync をクライアント0に送る
+  hub.host.send(clients[0].conn.peerId, {
+    type: 'sync',
+    frame: state.frame - 5,
+    cycle: 99999,
+    playFrame: state.playFrame,
+    countFrame: state.countFrame,
+    phase: 'ended',
+    ended: true,
+    winnerId: 0,
+    full: false,
+    players: [],
+    events: [{ type: 'stopAll' }]
+  });
+  hub.pump();
+
+  // クライアント0の tick
+  clients[0].client.tick();
+  hub.pump();
+
+  check(JSON.stringify(clients[0].client.view) === viewBefore, '(7) 古い sync 受信後 view 不変');
+  check(clients[0].client.cycle === cycleBefore, '(7) 古い sync 受信後 cycle 不変');
+  check(clients[0].client.phase === phaseBefore, '(7) 古い sync 受信後 phase 不変');
+  check(clients[0].client.winnerId === winnerBefore, '(7) 古い sync 受信後 winnerId 不変');
+}
+
+// ===== (8) 取りこぼし検出 =====
+function runResync() {
+  const hub = LTS.transport.createLoopbackHub();
+  const clients = [];
+
+  for (let ci = 0; ci < 2; ci++) {
+    const conn = hub.connect();
+    const client = LTS.client.create({ transport: conn.transport, sendAck: true });
+    clients.push({ conn, client });
+  }
+
+  const players = [
+    { name: 'CPU-1', colorIdx: 0, control: 'arrows', isHuman: false },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ];
+  var state = LTS.game.createGame({ count: 2, showPersonality: false, players });
+
+  const staticPlayers = state.players.map(p => ({
+    id: p.id, name: p.name, colorIdx: p.colorIdx, color: p.color, isHuman: p.isHuman
+  }));
+
+  for (let ci = 0; ci < 2; ci++) {
+    hub.host.send(clients[ci].conn.peerId, {
+      type: 'init', version: '0.0.0', players: staticPlayers, yourIds: [ci], showPersonality: false
+    });
+  }
+  hub.pump();
+
+  // playFrame > 60 まで進める（毎フレームクライアントに sync を送る）
+  while (state.playFrame <= 60 && state.frame < MAX_FRAMES) {
+    var beginOk = LTS.game.beginFrame(state);
+    if (beginOk) {
+      LTS.game.advance(state, LTS.driver.collectCommands(state));
+      state.events.length = 0;
+    }
+    // 各クライアントに sync を送信
+    for (var ci = 0; ci < 2; ci++) {
+      var cv = clients[ci].client.view;
+      var acks = [];
+      for (var pi = 0; pi < state.players.length; pi++) {
+        var myPlayer = cv.players[pi];
+        acks[pi] = { pathLen: myPlayer ? myPlayer.path.length : 0, spinLen: 0 };
+      }
+      hub.host.send(clients[ci].conn.peerId, {
+        type: 'sync', cycle: state.cycle, frame: state.frame, playFrame: state.playFrame,
+        countFrame: state.countFrame, phase: state.phase, ended: state.ended,
+        winnerId: null, full: false,
+        players: LTS.snapshot.makePlayers(state, acks), events: []
+      });
+    }
+    hub.pump();
+    for (var ci = 0; ci < 2; ci++) clients[ci].client.tick();
+    hub.pump();
+  }
+
+  check(clients[0].client.needResync === false, '(8) 取りこぼし前 needResync===false');
+
+  // 次のフレームで pathLen を実際+5 にした sync をクライアント0に送る
+  var cv = clients[0].client.view;
+  var myPlayer = cv.players[0];
+  var actualPathLen = myPlayer ? myPlayer.path.length : 0;
+  var ack = [{ pathLen: actualPathLen + 5, spinLen: 0 },
+             { pathLen: 0, spinLen: 0 }];
+  var snapPlayers = LTS.snapshot.makePlayers(state, ack);
+  // makePlayers 内で pathFrom がクリップされるため、テスト用に水増しして取りこぼしを検出
+  snapPlayers[0].pathFrom = actualPathLen + 5;
+  var syncMsg = {
+    type: 'sync',
+    cycle: state.cycle,
+    frame: state.frame,
+    playFrame: state.playFrame,
+    countFrame: state.countFrame,
+    phase: state.phase,
+    ended: state.ended,
+    winnerId: null,
+    full: false,
+    players: snapPlayers,
+    events: []
+  };
+  hub.host.send(clients[0].conn.peerId, syncMsg);
+  hub.pump();
+
+  check(clients[0].client.needResync === true, '(8) 取りこぼし後 needResync===true');
 }
 
 // ===== メイン検証ループ =====
@@ -214,6 +461,9 @@ for (const count of [2, 4]) {
     }
   }
 }
+
+runOldSync();
+runResync();
 
 console.log('検証項目数=' + checks + ' 違反=' + violations);
 console.log(violations === 0 ? '✔ クライアントOK' : '✘ 違反あり');
