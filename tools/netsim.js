@@ -1,0 +1,163 @@
+// tools/netsim.js — 段階4-3b 共有ライブラリ（require して使う。console 出力はしない）
+'use strict';
+
+const path = require('path');
+const OUT_DIR = path.join(__dirname, '..', 'js');
+
+let loaded = false;
+function loadLTS() {
+  if (loaded) return;
+  loaded = true;
+  globalThis.window = globalThis;
+  globalThis.LTS = {};
+  const FILES = ['config.js', 'rules.js', 'rng.js', 'ai.js', 'game.js', 'driver.js', 'protocol.js', 'snapshot.js', 'transport.js', 'extrapolate.js', 'client.js', 'host.js'];
+  for (const f of FILES) require(path.join(OUT_DIR, f));
+}
+
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const MAX_FRAMES = 30 * 60 * 10;
+
+function newPlayers(count) {
+  const players = [];
+  for (let i = 0; i < count; i++) players.push({ name: 'CPU-' + (i + 1), colorIdx: i, control: 'arrows', isHuman: false });
+  return players;
+}
+
+function summaryOf(state) {
+  return {
+    frame: state.frame, ended: state.ended,
+    winner: state.winner ? state.winner.id : null,
+    personalities: state.players.map(p => p.personality),
+    crashes: (state.crashLog || []).map(c => [c.frame, c.id, c.cause])
+  };
+}
+
+function staticPlayersOf(state) {
+  return state.players.map(p => ({ id: p.id, name: p.name, colorIdx: p.colorIdx, color: p.color, isHuman: p.isHuman }));
+}
+
+function runRaw(count, seed) {
+  LTS.rng.setSource(mulberry32(seed * 100 + count));
+  const players = newPlayers(count);
+  const state = LTS.game.createGame({ count, showPersonality: false, players });
+  while (!state.ended && state.frame < MAX_FRAMES) {
+    if (LTS.game.beginFrame(state)) LTS.game.advance(state, LTS.driver.collectCommands(state));
+    state.events.length = 0;
+  }
+  return { count, seed, ...summaryOf(state) };
+}
+
+function runNetMatch(opts) {
+  const count = opts.count;
+  const seed = opts.seed;
+  const guests = opts.guests;
+  const syncMode = opts.syncMode || 'strict';
+  const graceCycles = opts.graceCycles;
+  const hubSeed = opts.hubSeed !== undefined ? opts.hubSeed : 1;
+  const faultScript = opts.faultScript;
+  const maxNetFrames = opts.maxNetFrames || 30 * 60 * 20;
+
+  LTS.rng.setSource(mulberry32(seed * 100 + count));
+  const players = newPlayers(count);
+  const settings = { count, showPersonality: false, players };
+
+  const hub = LTS.transport.createLoopbackHub({ seed: hubSeed });
+
+  const conns = [];
+  const clients = [];
+  const peerIds = [];
+  for (let g = 0; g < guests; g++) {
+    const conn = hub.connect();
+    peerIds.push(conn.peerId);
+    const client = LTS.client.create({
+      transport: conn.transport,
+      sendAck: true,
+      extrapolate: true
+    });
+    conns.push(conn);
+    clients.push(client);
+  }
+
+  const peers = peerIds.map(peerId => ({
+    peerId: peerId,
+    yourIds: [],
+    syncEveryFrame: false,
+    ackRequired: true,
+    remoteControl: false
+  }));
+
+  const host = LTS.host.create({
+    transport: hub.host,
+    settings,
+    peers,
+    syncMode,
+    graceCycles
+  });
+
+  for (let gi = 0; gi < guests; gi++) {
+    hub.host.send(peerIds[gi], {
+      type: 'init', version: '0.0.0',
+      players: staticPlayersOf(host.state),
+      yourIds: [], showPersonality: false
+    });
+  }
+  hub.pump();
+
+  let netFrames = 0;
+  let timedOut = false;
+  let hostEnded = false;
+  let endedExtraLoops = 0;
+
+  for (let netFrame = 0; netFrame < maxNetFrames; netFrame++) {
+    netFrames = netFrame + 1;
+    hub.frameTick();
+    hub.pump();
+    host.tick();
+    hub.pump();
+    for (let gi = 0; gi < guests; gi++) {
+      clients[gi].tick();
+      hub.pump();
+    }
+    if (faultScript) {
+      faultScript(netFrame, hub, { host, clients, peerIds });
+    }
+    if (host.state.ended && !hostEnded) {
+      hostEnded = true;
+      endedExtraLoops = 0;
+    }
+    if (hostEnded) {
+      endedExtraLoops++;
+      if (endedExtraLoops >= 5) break;
+    }
+  }
+
+  if (netFrames >= maxNetFrames) timedOut = true;
+
+  const hostStatsCopy = {
+    syncSent: host.stats.syncSent,
+    syncOkAccepted: host.stats.syncOkAccepted,
+    syncOkRejected: host.stats.syncOkRejected,
+    takeCalls: host.stats.takeCalls,
+    takeOnNonRide: host.stats.takeOnNonRide,
+    waitFrames: host.stats.waitFrames
+  };
+
+  return {
+    count, seed, netFrames, timedOut,
+    ...summaryOf(host.state),
+    stats: hostStatsCopy,
+    waitFrames: host.stats.waitFrames,
+    hostState: host.state,
+    host, clients
+  };
+}
+
+module.exports = { loadLTS, mulberry32, runRaw, runNetMatch };
