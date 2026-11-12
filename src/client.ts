@@ -1,5 +1,5 @@
 /* ============================================================
- * client.js - ゲームクライアント（通信用。未使用・挙動不変）
+ * client.js - ゲームクライアント（Session とネットワーククライアントで使用）
  *  補間は extrapolate.ts(LTS.extrapolate)で行い、sync を受信しないframeだけ tick() で適用する。
  *  古い sync の判定は補間で進む view.frame ではなく、最後に適用した sync の frame で行う。
  *  GameClient はゲーム状態作成を呼ばず、GameState も参照しない（ViewState のみ）。
@@ -70,8 +70,8 @@ LTS.client = (function () {
             extrapolatedSinceSync++;
             client.stalled = false;
           } else {
-            // 上限に達したら補間せず view を止める
-            client.stalled = true;
+            // 上限に達したら補間せず view を止める（match 終了後は stalled を立てない）
+            client.stalled = !view.ended;
           }
         }
         if (client.phase !== 'playing') return;

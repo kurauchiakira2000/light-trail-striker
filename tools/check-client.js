@@ -1071,7 +1071,178 @@ function runStall() {
   check(client.stalled === false, '(runStall) sync 適用後 stalled===false');
 }
 
+// ===== 補間上限でストールしないテスト (match 終了後) (runStallEnded) =====
+function runStallEnded(seed) {
+  const hub = LTS.transport.createLoopbackHub();
+  const conn = hub.connect();
+  const client = LTS.client.create({
+    transport: conn.transport,
+    sendAck: false,
+    extrapolate: true,
+    onEvent: function (ev, frame) { /* スキップ */ }
+  });
+  client.yourIds = [0, 1];
+
+  // 乱数を固定
+  LTS.rng.setSource(mulberry32(seed));
+
+  const players = [
+    { name: 'CPU-1', colorIdx: 0, control: 'arrows', isHuman: false },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ];
+  var state = LTS.game.createGame({ count: 2, showPersonality: false, players });
+
+  var staticPlayers = state.players.map(function (p) {
+    return { id: p.id, name: p.name, colorIdx: p.colorIdx, color: p.color, isHuman: p.isHuman };
+  });
+
+  hub.host.send(conn.peerId, { type: 'init', version: '0.0.0', players: staticPlayers, yourIds: [0, 1], showPersonality: false });
+  hub.pump();
+
+  check(client.inited === true, '(runStallEnded) inited===true');
+
+  var pendingEvents = [];
+
+  // 試合が ended になるまで cycle モードの sync 規則で進める
+  while (!state.ended && state.frame < MAX_FRAMES) {
+    var beginOk = LTS.game.beginFrame(state);
+    if (beginOk) {
+      LTS.game.advance(state, LTS.driver.collectCommands(state));
+      for (var i = 0; i < state.events.length; i++) {
+        pendingEvents.push(state.events[i]);
+      }
+      state.events.length = 0;
+    }
+
+    var sendSync = false;
+    if (state.phase === 'countdown') {
+      sendSync = true;
+    } else if (state.phase === 'playing' && (state.playFrame - 1) % LTS.config.CYCLE_FRAMES === 0) {
+      sendSync = true;
+    } else if (state.ended) {
+      sendSync = true;
+    }
+
+    if (sendSync) {
+      var cv = client.view;
+      var acks = client.ackLens();
+      var syncMsg = {
+        type: 'sync', cycle: state.cycle, frame: state.frame, playFrame: state.playFrame,
+        countFrame: state.countFrame, phase: state.phase, ended: state.ended,
+        winnerId: null, full: false,
+        players: LTS.snapshot.makePlayers(state, acks), events: pendingEvents.slice()
+      };
+      hub.host.send(conn.peerId, syncMsg);
+      pendingEvents = [];
+    }
+
+    hub.pump();
+    client.tick();
+    hub.pump();
+  }
+
+  // b. 空振り防止: 試合が ended になっていることを check
+  var endedOk = state.ended;
+  check(endedOk, '(runStallEnded) 試合が ended になった (ended=' + state.ended + ' frame=' + state.frame + ')');
+  check(client.view.ended === true, '(runStallEnded) client.view.ended === true');
+
+  if (endedOk) {
+    // c. sync を送らずに tick 10回、stalled === false かつ frame 不変
+    var frameAtEnd = client.view.frame;
+    for (var ti = 0; ti < 10; ti++) {
+      hub.pump();
+      client.tick();
+      hub.pump();
+      check(client.stalled === false, '(runStallEnded) stalled===false at tick ' + (ti + 1) + ' (ended後のストールチェック)');
+      check(client.view.frame === frameAtEnd, '(runStallEnded) frame 変化なし at tick ' + (ti + 1));
+    }
+  }
+
+  // d. 対比: 試合途中(playFrame>60)で sync を止めて tick 10回、3回目以降 stalled===true
+  var hub2 = LTS.transport.createLoopbackHub();
+  var conn2 = hub2.connect();
+  var client2 = LTS.client.create({
+    transport: conn2.transport,
+    sendAck: false,
+    extrapolate: true,
+    onEvent: function (ev, frame) { /* スキップ */ }
+  });
+  client2.yourIds = [0, 1];
+
+  // 乱数を再設定（別シードで）
+  LTS.rng.setSource(mulberry32(seed + 1));
+
+  var players2 = [
+    { name: 'CPU-1', colorIdx: 0, control: 'arrows', isHuman: false },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ];
+  var state2 = LTS.game.createGame({ count: 2, showPersonality: false, players: players2 });
+
+  var staticPlayers2 = state2.players.map(function (p) {
+    return { id: p.id, name: p.name, colorIdx: p.colorIdx, color: p.color, isHuman: p.isHuman };
+  });
+
+  hub2.host.send(conn2.peerId, { type: 'init', version: '0.0.0', players: staticPlayers2, yourIds: [0, 1], showPersonality: false });
+  hub2.pump();
+
+  check(client2.inited === true, '(runStallEnded d) inited===true');
+
+  var pendingEvents2 = [];
+
+  // playFrame > 60 まで進める（cycle モードの sync 規則）
+  while (!state2.ended && state2.playFrame <= 60 && state2.frame < MAX_FRAMES) {
+    var beginOk = LTS.game.beginFrame(state2);
+    if (beginOk) {
+      LTS.game.advance(state2, LTS.driver.collectCommands(state2));
+      for (var i = 0; i < state2.events.length; i++) {
+        pendingEvents2.push(state2.events[i]);
+      }
+      state2.events.length = 0;
+    }
+
+    var sendSync = false;
+    if (state2.phase === 'countdown') {
+      sendSync = true;
+    } else if (state2.phase === 'playing' && (state2.playFrame - 1) % LTS.config.CYCLE_FRAMES === 0) {
+      sendSync = true;
+    } else if (state2.ended) {
+      sendSync = true;
+    }
+
+    if (sendSync) {
+      var cv = client2.view;
+      var acks = client2.ackLens();
+      var syncMsg = {
+        type: 'sync', cycle: state2.cycle, frame: state2.frame, playFrame: state2.playFrame,
+        countFrame: state2.countFrame, phase: state2.phase, ended: state2.ended,
+        winnerId: null, full: false,
+        players: LTS.snapshot.makePlayers(state2, acks), events: pendingEvents2.slice()
+      };
+      hub2.host.send(conn2.peerId, syncMsg);
+      pendingEvents2 = [];
+    }
+
+    hub2.pump();
+    client2.tick();
+    hub2.pump();
+  }
+
+  check(state2.playFrame > 60, '(runStallEnded d) playFrame > 60 (playFrame=' + state2.playFrame + ')');
+
+  // sync を送らないまま client.tick() を10回
+  for (var ti = 0; ti < 10; ti++) {
+    hub2.pump();
+    client2.tick();
+    hub2.pump();
+  }
+  // 3回目以降 stalled === true
+  for (var ti = 2; ti < 10; ti++) {
+    check(client2.stalled === true, '(runStallEnded d) stalled=true at tick ' + (ti + 1));
+  }
+}
+
 runStall();
+runStallEnded(1);
 
 console.log('検証項目数=' + checks + ' 違反=' + violations);
 console.log(violations === 0 ? '✔ クライアントOK' : '✘ 違反あり');
