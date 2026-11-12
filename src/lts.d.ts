@@ -106,6 +106,18 @@ declare namespace LTS {
     AI_BOUNDARY_ONLY: boolean;
     SYNC_CYCLE_TOLERANCE: number;
     CLIENT_MAX_EXTRAPOLATE: number;
+    // 通信同期設定（未使用・挙動不変。次のステップで実装予定）
+    KICK_SEC: number;                        // ホスト: ゲストの同期OKが無音でこの秒数続いたらキック(秒)
+    CLIENT_LOST_MSG_SEC: number;             // ゲスト: ホストの sync/hold が無音でこの秒数続いたら「通信が途切れました」表示(秒)
+    CLIENT_KICKED_SEC: number;               // ゲスト: 同上の無音がこの秒数続いたらキックされたと判断(秒)
+    CLIENT_HOST_DEAD_SEC: number;            // ゲスト: ホストからの何らかの信号が無音でこの秒数続いたらホスト停止と判断(秒)
+    WAIT_HOLD_INTERVAL_FRAMES: number;       // ホスト待機中に健全なピアへ hold を送る間隔(frame)
+    KEEPALIVE_INTERVAL_SEC: number;          // 部屋およびキック後ピアへの生存確認の周期(秒)
+    ROOM_KICK_SEC: number;                   // 部屋: 生存確認の応答が滞ったゲストをキックする秒数(秒)
+    VANISH_NOTICE_SEC: number;               // 「{名前}消失」の表示時間(秒)
+    MAX_MSG_BYTES_UP: number;                // ゲスト→ホストのメッセージ最大サイズ(JSON文字列長)
+    MAX_MSG_BYTES_DOWN: number;              // ホスト→ゲストのメッセージ最大サイズ
+    INPUT_RATE_MAX_PER_SEC: number;          // ゲストからの syncOk の最大受理頻度(回/秒)
     DEBUG: { enabled: boolean; AI: boolean; TURN: boolean; TRAIL: boolean; EVAL: boolean; RENDER: boolean };
     dlog(category: string, ...args: any[]): void; // TODO(type): config.dlog の引数型
   }
@@ -130,7 +142,8 @@ declare namespace LTS {
     | { type: 'spin' }
     | { type: 'explosion' }
     | { type: 'stopAll' }
-    | { type: 'turn'; id: number; fromDir: number; toDir: number };
+    | { type: 'turn'; id: number; fromDir: number; toDir: number }
+    | { type: 'kick'; id: number };
 
   // 相対入力: -1=左, 0=入力なし, 1=右
   type RelInput = -1 | 0 | 1;
@@ -166,12 +179,14 @@ declare namespace LTS {
     | { type: 'init'; version: string; players: StaticPlayer[]; yourIds: number[]; showPersonality: boolean }
     | { type: 'sync'; cycle: number; frame: number; playFrame: number; countFrame: number;
         phase: 'countdown' | 'playing' | 'ended'; ended: boolean; winnerId: number | null;
-        full: boolean; players: SnapPlayer[]; events: GameEvent[]; pings?: number[] }
-    | { type: 'syncOk'; cycle: number; input: RelInput }
+        full: boolean; players: SnapPlayer[]; events: GameEvent[]; pings?: number[]; aborted?: boolean }
+    | { type: 'syncOk'; cycle: number; input: RelInput; lens?: { pathLen: number; spinLen: number }[] }
     | { type: 'readyCheck'; matchId: string }
     | { type: 'ready'; matchId: string }
     | { type: 'keepAlive'; seq: number }
-    | { type: 'keepAliveAck'; seq: number };
+    | { type: 'keepAliveAck'; seq: number }
+    | { type: 'hold'; cycle: number }
+    | { type: 'resync' };
 
   // audio.js: Web Audio API によるサウンド生成
   interface Audio {
@@ -292,6 +307,9 @@ declare namespace LTS {
     kimagureSub: string | null;
     kimagureAt: number;
 
+    // キックされたプレイヤー（game.ts の kickPlayer が設定する予定）
+    kicked?: boolean;
+
     // --- game.js が途中で追加（createGame では未初期化）---
     spinSoundCount?: number;
     spinStartFrame?: number;
@@ -328,6 +346,7 @@ declare namespace LTS {
     resultShown: boolean;
     events: GameEvent[];          // 1フレーム分のゲーム内イベント（音声などは dispatch 側で処理）
     crashLog?: any[];             // game.js logCrash が追加
+    aborted?: boolean;            // キックで試合中断。戦績に反映しない。
   }
 
   // render.js: ビューポート

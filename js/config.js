@@ -111,6 +111,17 @@ LTS.config = (function () {
     var SYNC_CYCLE_TOLERANCE = 2; // syncOk の cycle 番号が現在値からこの範囲を超えてずれたら破棄
     var CLIENT_MAX_EXTRAPOLATE = 2; // sync を受信しないとき、補間で進めてよい最大frame数。
     // 仕様2.2「3frame以内に届かなければ一時停止」に対応する設定値。CYCLE_FRAMES-1 を既定とする。
+    var KICK_SEC = 2; // ホスト: ゲストの同期OKが無音でこの秒数続いたらキック(秒)
+    var CLIENT_LOST_MSG_SEC = 1; // ゲスト: ホストの sync/hold が無音でこの秒数続いたら「通信が途切れました」表示(秒)
+    var CLIENT_KICKED_SEC = 2; // ゲスト: 同上の無音がこの秒数続いたらキックされたと判断(秒)
+    var CLIENT_HOST_DEAD_SEC = 5; // ゲスト: ホストからの何らかの信号が無音でこの秒数続いたらホスト停止と判断(秒)
+    var WAIT_HOLD_INTERVAL_FRAMES = 10; // ホスト待機中に健全なピアへ hold を送る間隔(frame)
+    var KEEPALIVE_INTERVAL_SEC = 1; // 部屋およびキック後ピアへの生存確認の周期(秒)
+    var ROOM_KICK_SEC = 5; // 部屋: 生存確認の応答が滞ったゲストをキックする秒数(秒)
+    var VANISH_NOTICE_SEC = 3; // 「{名前}消失」の表示時間(秒)
+    var MAX_MSG_BYTES_UP = 4096; // ゲスト→ホストのメッセージ最大サイズ(JSON文字列長)
+    var MAX_MSG_BYTES_DOWN = 262144; // ホスト→ゲストのメッセージ最大サイズ
+    var INPUT_RATE_MAX_PER_SEC = 40; // ゲストからの syncOk の最大受理頻度(回/秒)
     // CPU判定をセル境界frameのみで行うか（true: セル境界のみ / false: 毎frame）
     var AI_BOUNDARY_ONLY = true;
     // TPSビュー（プレイヤー後方上空から見下ろす）用定数
@@ -169,6 +180,17 @@ LTS.config = (function () {
         LOCAL_CLIENT_SYNC_EVERY_FRAME: LOCAL_CLIENT_SYNC_EVERY_FRAME,
         SYNC_CYCLE_TOLERANCE: SYNC_CYCLE_TOLERANCE,
         CLIENT_MAX_EXTRAPOLATE: CLIENT_MAX_EXTRAPOLATE,
+        KICK_SEC: KICK_SEC,
+        CLIENT_LOST_MSG_SEC: CLIENT_LOST_MSG_SEC,
+        CLIENT_KICKED_SEC: CLIENT_KICKED_SEC,
+        CLIENT_HOST_DEAD_SEC: CLIENT_HOST_DEAD_SEC,
+        WAIT_HOLD_INTERVAL_FRAMES: WAIT_HOLD_INTERVAL_FRAMES,
+        KEEPALIVE_INTERVAL_SEC: KEEPALIVE_INTERVAL_SEC,
+        ROOM_KICK_SEC: ROOM_KICK_SEC,
+        VANISH_NOTICE_SEC: VANISH_NOTICE_SEC,
+        MAX_MSG_BYTES_UP: MAX_MSG_BYTES_UP,
+        MAX_MSG_BYTES_DOWN: MAX_MSG_BYTES_DOWN,
+        INPUT_RATE_MAX_PER_SEC: INPUT_RATE_MAX_PER_SEC,
         AI_BOUNDARY_ONLY: AI_BOUNDARY_ONLY
     };
 })();
