@@ -403,25 +403,39 @@ declare namespace LTS {
     SNAP_KEYS: string[];
   }
 
-  // トランスポート層（通信用。未使用・挙動不変）
+  // 障害注入設定（段階4-3a）
+  interface FaultSpec {
+    delayFrames?: number;   // 送信から配信までの遅延フレーム数
+    jitterFrames?: number;  // 遅延に加算するジッタフレーム数（0..jitterFrames のランダム）
+    dropRate?: number;      // メッセージ欠落確率 (0..1)
+  }
+
+  // トランスポート層（通信用。段階4-3aで障害注入対応）
   interface HostTransport {
     send(peerId: number, msg: Msg): void;      // 指定ピアへ送信(キューに積む)
     broadcast(msg: Msg): void;                 // 接続中の全ピアへ送信
     onMessage(cb: (peerId: number, msg: Msg) => void): void;
+    onPeerClose(cb: (peerId: number) => void): void;   // ピア切断時通知（1つだけ）
     peers(): number[];                         // 接続中のピアID一覧(昇順)
   }
   interface ClientTransport {
     send(msg: Msg): void;                      // ホストへ送信(キューに積む)
     onMessage(cb: (msg: Msg) => void): void;
+    onClose(cb: () => void): void;             // 切断時通知（1つだけ）
   }
   interface LoopbackHub {
     host: HostTransport;
     connect(): { peerId: number; transport: ClientTransport };  // 新しいクライアントを接続(peerId は 1,2,3...)
     pump(): number;                            // キューにあるメッセージを配信し、配信した件数を返す
     pending(): number;                         // 未配信のメッセージ件数
+    frameTick(): void;                         // Hub 内部クロックを 1 進める
+    setFault(target: number | 'all', dir: 'up' | 'down' | 'both', f: FaultSpec): void;  // 障害設定を上書き
+    stall(peerId: number, dir: 'up' | 'down' | 'both', frames: number): void;   // 指定方向を frames 間配信保留
+    disconnect(peerId: number): void;          // ピアを永久に切断
+    clearFaults(): void;                       // 障害設定と stall を解除（切断は戻さない）
   }
   interface Transport {
-    createLoopbackHub(): LoopbackHub;
+    createLoopbackHub(opts?: { seed?: number }): LoopbackHub;
   }
 
   // render.js: TPSプロジェクタ
