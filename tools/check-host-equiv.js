@@ -94,7 +94,7 @@ function runRemote(seed) {
   const host = LTS.host.create({
     transport: hub.host,
     settings,
-    peers: [{ peerId: conn.peerId, yourIds: [0], syncEveryFrame: false }]
+    peers: [{ peerId: 1, yourIds: [0], syncEveryFrame: false, ackRequired: true, remoteControl: true }]
   });
   hub.host.send(conn.peerId, { type: 'init', version: '0.0.0', players: staticPlayersOf(host.state), yourIds: [0], showPersonality: false });
   hub.pump();
@@ -537,6 +537,18 @@ function main() {
   }
   console.log('(I) 試合数=' + iCount);
 
+  // ---------- (J) lens 検証 ----------
+  console.log('=== (J) lens 検証 ===');
+  runLensValidation();
+
+  // ---------- (K) resync→full ----------
+  console.log('=== (K) resync→full ===');
+  runResyncToFull();
+
+  // ---------- (L) confirmedLens 経路 ----------
+  console.log('=== (L) confirmedLens 経路 ===');
+  runConfirmedLensPath();
+
   // 最終判定
   if (checks === 0) {
     check(false, '検証が1件も行われなかった');
@@ -546,5 +558,267 @@ function main() {
   process.exit(violations === 0 ? 0 : 1);
 }
 
+// ---------- (J) lens 検証 ----------
+function runLensValidation() {
+  const { hub, conn, host, syncRecords } = makeHostWithGuest();
+  const client = makeGuestClient(hub, conn);
+  // 1 frame ずつ進めて ackLens が非0になるまで（空振り防止）
+  for (let ti = 0; ti < 100 && client.ackLens().every(l => l.pathLen === 0) && !host.state.ended; ti++) {
+    host.tick();
+    hub.pump();
+    client.tick();
+    hub.pump();
+  }
+  check(client.ackLens().some(l => l.pathLen > 0), '(J) ackLens が非0');
+
+  const ackCycleBefore = host.peerAckCycle(1);
+  const rejectedBefore = host.stats.syncOkRejected;
+  const acceptedBefore = host.stats.syncOkAccepted;
+
+  // 不正な lens を送る（各ケースで rejected +1、ackCycle 変化なし）
+  const p0len = host.state.players[0].path.length;
+  const p1len = host.state.players[1].path.length;
+  const p0spin = host.state.players[0].spinCells ? host.state.players[0].spinCells.length : 0;
+  const p1spin = host.state.players[1].spinCells ? host.state.players[1].spinCells.length : 0;
+
+  const badLenses = [
+    'x',           // 配列でない
+    [],            // 長さ不一致
+    [{ pathLen: -1, spinLen: 0 }], // pathLen 負
+    [{ pathLen: 1.5, spinLen: 0 }], // pathLen 小数
+    [{ pathLen: p0len + 1, spinLen: 0 }], // pathLen がホスト現在長+1
+    [{ pathLen: 9999, spinLen: 0 }], // pathLen が大きすぎる
+    [{ pathLen: 0, spinLen: 'x' }], // spinLen 文字列
+    [null]        // 要素が null
+  ];
+  for (let bi = 0; bi < badLenses.length; bi++) {
+    conn.transport.send({ type: 'syncOk', cycle: host.state.cycle, input: 0, lens: badLenses[bi] });
+    hub.pump();
+  }
+  check(host.stats.syncOkRejected === rejectedBefore + badLenses.length,
+    '(J) 不正 lens で syncOkRejected が ' + badLenses.length + ' 増えること (rejected=' + host.stats.syncOkRejected + ')');
+  check(host.peerAckCycle(1) === ackCycleBefore,
+    '(J) 不正 lens 後も lastAckCycle 変化なし (cycle=' + host.peerAckCycle(1) + ')');
+
+  // 正しい lens 付き syncOk は accepted +1
+  const correctLens = [
+    { pathLen: p0len, spinLen: p0spin },
+    { pathLen: p1len, spinLen: p1spin }
+  ];
+  conn.transport.send({ type: 'syncOk', cycle: host.state.cycle, input: 0, lens: correctLens });
+  hub.pump();
+  check(host.stats.syncOkAccepted === acceptedBefore + 1,
+    '(J) 正しい lens 付き syncOk で accepted +1 (accepted=' + host.stats.syncOkAccepted + ')');
+
+  // lens 無しの正しい syncOk も accepted +1 (従来互換)
+  conn.transport.send({ type: 'syncOk', cycle: host.state.cycle, input: 0 });
+  hub.pump();
+  check(host.stats.syncOkAccepted === acceptedBefore + 2,
+    '(J) lens 無し syncOk も accepted +1 (accepted=' + host.stats.syncOkAccepted + ')');
+
+  // 正しい lens を送る前に client を tick しない（自動 syncOk を止める）
+  // 正しい lens(host.state の現在長)を送った後、host.tick(); hub.pump() だけを回す
+  const syncCountBeforeLens = syncRecords.length;
+  let foundSyncAfterLens = false;
+  for (let ti = 0; ti < 50 && !host.state.ended && !foundSyncAfterLens; ti++) {
+    host.tick();
+    hub.pump();
+    // syncRecords の件数が増えた最初の sync(full:false) を取る（件数増加を条件にする）
+    if (syncRecords.length > syncCountBeforeLens) {
+      const lastSync = syncRecords[syncRecords.length - 1];
+      if (lastSync.full === false && lastSync.players) {
+        foundSyncAfterLens = true;
+        for (let pi = 0; pi < lastSync.players.length; pi++) {
+          check(lastSync.players[pi].pathFrom === correctLens[pi].pathLen,
+            '(J) 最初の sync(full:false) の players[' + pi + '].pathFrom=' + lastSync.players[pi].pathFrom +
+            ' が lens pathLen=' + correctLens[pi].pathLen + ' と一致');
+        }
+      }
+    }
+  }
+  check(foundSyncAfterLens, '(J) 正しい lens 適用後の sync(full:false) が届くこと');
+}
+
+// ---------- (K) resync→full ----------
+function runResyncToFull() {
+  const { hub, conn, host, syncRecords } = makeHostWithGuest();
+  const client = makeGuestClient(hub, conn);
+
+  // 通常運用で十分 tick 回して pathFrom>0 の sync(full:false) が記録されるまで待つ
+  for (let ti = 0; ti < 500 && !host.state.ended; ti++) {
+    host.tick();
+    hub.pump();
+    client.tick();
+    hub.pump();
+    const latest = syncRecords[syncRecords.length - 1];
+    if (latest && latest.players && latest.players.some(p => p.pathFrom > 0)) break;
+  }
+  const syncsBeforeResync = syncRecords.filter(s => s.full === false);
+  check(syncsBeforeResync.length >= 1, '(K) 通常運用で sync(full:false) が1件以上 (件数=' + syncsBeforeResync.length + ')');
+  // resync を送る前の記録済み sync の中に、players のどれかの pathFrom>0 のものが存在する
+  let somePathFromGt0 = false;
+  for (let si = 0; si < syncsBeforeResync.length; si++) {
+    const players = syncsBeforeResync[si].players;
+    if (players) {
+      for (let pi = 0; pi < players.length; pi++) {
+        if (players[pi].pathFrom > 0) { somePathFromGt0 = true; break; }
+      }
+    }
+    if (somePathFromGt0) break;
+  }
+  check(somePathFromGt0, '(K) resync 前の sync の中に pathFrom>0 のプレイヤーが存在すること');
+
+  // ゲストが resync を送る
+  conn.transport.send({ type: 'resync' });
+  hub.pump();
+
+  // 次に記録される sync が full===true で、全プレイヤーの pathFrom===0
+  const syncCountAfterResync = syncRecords.length;
+  for (let ti = 0; ti < 50 && !host.state.ended; ti++) {
+    host.tick();
+    hub.pump();
+    client.tick();
+    hub.pump();
+    if (syncRecords.length > syncCountAfterResync) break;
+  }
+  const syncsAfterResync = syncRecords.slice(syncCountAfterResync);
+  check(syncsAfterResync.length >= 1, '(K) resync 後 sync が1件以上届く (件数=' + syncsAfterResync.length + ')');
+  if (syncsAfterResync.length >= 1) {
+    const fullSync = syncsAfterResync[syncsAfterResync.length - 1];
+    check(fullSync.full === true, '(K) resync 後の sync が full:true であること (full=' + fullSync.full + ')');
+    if (fullSync.players) {
+      let allZero = true;
+      for (let pi = 0; pi < fullSync.players.length; pi++) {
+        if (fullSync.players[pi].pathFrom !== 0) allZero = false;
+      }
+      check(allZero, '(K) resync 後の sync 全プレイヤー pathFrom===0 であること');
+    }
+
+    // 次に記録される sync は full===false に戻る
+    const syncCountAfterFull = syncRecords.length;
+    for (let ti = 0; ti < 30 && !host.state.ended; ti++) {
+      host.tick();
+      hub.pump();
+      client.tick();
+      hub.pump();
+      if (syncRecords.length > syncCountAfterFull) break;
+    }
+    const syncsAfterFull = syncRecords.slice(syncCountAfterFull);
+    if (syncsAfterFull.length >= 1) {
+      const nextSync = syncsAfterFull[syncsAfterFull.length - 1];
+      check(nextSync.full === false, '(K) full:true 後の sync が full:false に戻ること (full=' + nextSync.full + ')');
+    }
+  }
+
+  // ackRequired:false のピアが resync を送っても full にならない
+  const hub2 = LTS.transport.createLoopbackHub();
+  const conn2 = hub2.connect(); // peerId 1
+  const syncRecords2 = [];
+  const origHostSend2 = hub2.host.send;
+  hub2.host.send = function(peerId, msg) {
+    if (msg.type === 'sync') syncRecords2.push(JSON.parse(JSON.stringify(msg)));
+    return origHostSend2.call(hub2.host, peerId, msg);
+  };
+  const players2 = [
+    { name: 'P0', colorIdx: 0, control: 'arrows', isHuman: true },
+    { name: 'CPU-1', colorIdx: 1, control: 'arrows', isHuman: false }
+  ];
+  const settings2 = { count: 2, showPersonality: false, players: players2 };
+  const host2 = LTS.host.create({
+    transport: hub2.host,
+    settings: settings2,
+    peers: [{ peerId: 1, yourIds: [0], syncEveryFrame: true, ackRequired: false, remoteControl: true }]
+  });
+  // 5 frame 進める
+  for (let i = 0; i < 5 && !host2.state.ended; i++) {
+    hub2.pump();
+    host2.tick();
+    hub2.pump();
+  }
+  // ackRequired:false のピアが resync を送る
+  conn2.transport.send({ type: 'resync' });
+  hub2.pump();
+  check(host2.stats.resyncReceived === 0, '(K) ackRequired:false ピアの resync は無視されること (resyncReceived=' + host2.stats.resyncReceived + ')');
+  for (let ti = 0; ti < 30 && !host2.state.ended; ti++) {
+    hub2.pump();
+    host2.tick();
+    hub2.pump();
+  }
+  check(host2.stats.fullSent === 0, '(K) ackRequired:false ピアでは full sync が送信されないこと (fullSent=' + host2.stats.fullSent + ')');
+}
+
+// ---------- (L) confirmedLens 経路 ----------
+function runConfirmedLensPath() {
+  const { hub, conn, host, syncRecords } = makeHostWithGuest();
+  const client = makeGuestClient(hub, conn);
+  let compared = 0;
+  let mismatched = 0;
+  let lastSyncApplied = client.syncApplied;
+  for (let ti = 0; ti < 300 && !host.state.ended; ti++) {
+    const before = client.syncApplied;
+    host.tick();
+    hub.pump();
+    client.tick();
+    hub.pump();
+    if (client.syncApplied > before) {
+      lastSyncApplied = client.syncApplied;
+      compared++;
+        for (let pi = 0; pi < host.state.players.length; pi++) {
+          const p = host.state.players[pi];
+          const proj = LTS.snapshot.project(p);
+          const vp = client.view.players[pi];
+          if (vp) {
+            if (JSON.stringify(vp) !== JSON.stringify(proj)) mismatched++;
+          }
+        }
+      }
+    }
+  check(compared >= 20, "(L) 比較件数 >= 20 (compared=" + compared + ")");
+  check(mismatched === 0, "(L) view と project が不一致なし (mismatched=" + mismatched + ")");
+}
+
+// ---------- ヘルパー: 1ゲスト(ackRequired:true)付きホストを作成 ----------
+function makeHostWithGuest() {
+  const hub = LTS.transport.createLoopbackHub();
+  const conn = hub.connect(); // peerId 1
+  const syncRecords = []; // sync メッセージ全体の記録
+  // hub.host.send をラップして sync を記録（client.create 後に conn.transport.onMessage が上書きされるのを避ける）
+  const origHostSend = hub.host.send;
+  hub.host.send = function(peerId, msg) {
+    if (msg.type === 'sync') syncRecords.push(JSON.parse(JSON.stringify(msg)));
+    return origHostSend.call(hub.host, peerId, msg);
+  };
+  const players = [
+    { name: 'P0', colorIdx: 0, control: 'arrows', isHuman: true },
+    { name: 'CPU-1', colorIdx: 1, control: 'arrows', isHuman: false }
+  ];
+  const settings = { count: 2, showPersonality: false, players };
+  const host = LTS.host.create({
+    transport: hub.host,
+    settings,
+    peers: [{ peerId: 1, yourIds: [0], syncEveryFrame: false, ackRequired: true, remoteControl: true }]
+  });
+  return { hub, conn, host, syncRecords };
+}
+
+function makeGuestClient(hub, conn) {
+  const client = LTS.client.create({
+    transport: conn.transport,
+    sendAck: true,
+    extrapolate: false,
+    onEvent: function (ev, frame) { /* スキップ */ }
+  });
+  client.yourIds = [0];
+  return client;
+}
+
+function advanceHost(host, hub, nFrames) {
+  for (let i = 0; i < nFrames; i++) {
+    host.tick();
+    hub.pump();
+  }
+}
+
 main();
+
 

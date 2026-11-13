@@ -1,5 +1,5 @@
 /* ============================================================
- * host.js - ゲームホスト（通信用。未使用・挙動不変）
+ * host.js - ゲームホスト（段階4-4b で lens/resync/full 対応）
  *
  * 責務:
  *  - GameState の唯一の所有者。host.create 内で LTS.game.createGame を呼び、
@@ -23,6 +23,8 @@ LTS.host = (function () {
     remoteControl: boolean;           // このピアをネットワーク入力で操作するか（既定 true。false は remote.has の対象外）
     held: LTS.RelInput;               // 最後に受理した非0入力（0 は保持）
     sentLens: { pathLen: number; spinLen: number }[];  // 直前送信時の各プレイヤー確認済み長
+    confirmedLens: { pathLen: number; spinLen: number }[];  // クライアントが確認した各プレイヤー長（lens 検証済み）
+    needFull: boolean;                // 次 sync を full:true で送るか（resync 要求後など）
     lastAckCycle: number;
     endedSynced: boolean;             // ended 後に sync を1回送ったか
     pending: LTS.GameEvent[];         // 未送信イベントキュー（次送信時まで保持）
@@ -53,12 +55,14 @@ LTS.host = (function () {
       var src = opts.peers[i];
       peers.push({
         peerId: src.peerId,
-        yourIds: src.yourIds,
+        yourIds: src.yourIds.slice(),
         syncEveryFrame: src.syncEveryFrame,
         ackRequired: src.ackRequired !== false,  // 未指定なら true
         remoteControl: src.remoteControl !== false,  // 未指定なら true（false のピアはネットワーク入力で操作せず、remote.has の対象外）
         held: 0,
         sentLens: [],
+        confirmedLens: state.players.map(function () { return { pathLen: 0, spinLen: 0 }; }),
+        needFull: false,
         lastAckCycle: 0,
         endedSynced: false,
         pending: []
@@ -89,8 +93,27 @@ LTS.host = (function () {
       syncOkRejected: 0,
       takeCalls: 0,
       takeOnNonRide: 0,
-      waitFrames: 0
+      waitFrames: 0,
+      resyncReceived: 0,
+      fullSent: 0
     };
+
+    // lens 検証: Array で長さ===players.length、各要素が object で pathLen/spinLen が整数かつ 0 以上、
+    // pathLen <= 現在の state.players[i].path.length、spinLen <= spinCells 長
+    function validateLens(peer: PeerState, lens: { pathLen: number; spinLen: number }[]): boolean {
+      if (!Array.isArray(lens)) return false;
+      if (lens.length !== state.players.length) return false;
+      for (var i = 0; i < lens.length; i++) {
+        var l = lens[i];
+        if (typeof l !== 'object' || l === null) return false;
+        if (!Number.isInteger(l.pathLen) || !Number.isInteger(l.spinLen)) return false;
+        if (l.pathLen < 0 || l.spinLen < 0) return false;
+        var sp = state.players[i];
+        if (l.pathLen > sp.path.length) return false;
+        if (l.spinLen > (sp.spinCells ? sp.spinCells.length : 0)) return false;
+      }
+      return true;
+    }
 
     // リモート入力の取り出し口（driver に渡す）
     var remote: LTS.RemoteInput = {
@@ -123,12 +146,20 @@ LTS.host = (function () {
 
     // 受信メッセージ処理（syncOk のみ処理）
     opts.transport.onMessage(function (peerId: number, msg: LTS.Msg): void {
-      if (msg.type !== 'syncOk') return;
       var peer: PeerState | null = null;
       for (var i = 0; i < peers.length; i++) {
         if (peers[i].peerId === peerId) { peer = peers[i]; break; }
       }
       if (!peer) return;  // 該当ピアが無ければ無視（なりすまし等）
+
+      if (msg.type === 'resync') {
+        if (peer.ackRequired !== false) {
+          peer.needFull = true;
+          stats.resyncReceived++;
+        }
+        return;
+      }
+      if (msg.type !== 'syncOk') return;
 
       var input = msg.input;
       var ok = false;
@@ -139,6 +170,10 @@ LTS.host = (function () {
           }
         }
       }
+      // lens 検証（msg.lens が存在する場合のみ）
+      if (ok && msg.lens) {
+        ok = validateLens(peer, msg.lens);
+      }
       if (ok) {
         stats.syncOkAccepted++;
         if (input === -1 || input === 1) {
@@ -146,6 +181,10 @@ LTS.host = (function () {
         }
         // input === 0 は held を変更しない
         peer.lastAckCycle = msg.cycle;
+        // lens が正しければ confirmedLens にコピー（参照共有しない）
+        if (msg.lens) {
+          peer.confirmedLens = msg.lens.map(function (l) { return { pathLen: l.pathLen, spinLen: l.spinLen }; });
+        }
       } else {
         stats.syncOkRejected++;
       }
@@ -226,7 +265,18 @@ LTS.host = (function () {
           }
           peer.pending = [];  // 送信したらキューを空にする
 
-          var players = LTS.snapshot.makePlayers(state, peer.sentLens);
+          // needFull なら全員 {0,0}、ackRequired なピアは confirmedLens、それ以外は sentLens
+          var ackLens: { pathLen: number; spinLen: number }[] = [];
+          for (var i = 0; i < state.players.length; i++) {
+            if (peer.needFull) {
+              ackLens.push({ pathLen: 0, spinLen: 0 });
+            } else if (peer.ackRequired !== false) {
+              ackLens.push(peer.confirmedLens[i]);
+            } else {
+              ackLens.push(peer.sentLens[i]);
+            }
+          }
+          var players = LTS.snapshot.makePlayers(state, ackLens);
           var syncMsg: LTS.Msg = {
             type: 'sync',
             cycle: state.cycle,
@@ -236,13 +286,14 @@ LTS.host = (function () {
             phase: state.phase,
             ended: state.ended,
             winnerId: state.winner ? state.winner.id : null,
-            full: false,
+            full: peer.needFull,
             players: players,
             events: events
           };
           opts.transport.send(peer.peerId, syncMsg);
           stats.syncSent++;
-          anySent = true;
+          if (peer.needFull) stats.fullSent++;
+          peer.needFull = false;
 
           // sentLens を現在の state で更新
           var newLens: { pathLen: number; spinLen: number }[] = [];
