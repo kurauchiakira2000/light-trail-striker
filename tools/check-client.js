@@ -924,6 +924,7 @@ function runDelayedSyncs() {
     for (var qi = 0; qi < delayQueue.length; qi++) {
       var item = delayQueue[qi];
       hub.host.send(conn.peerId, item.msg);
+      deliveredCount++;
     }
     delayQueue = [];
     hub.pump();
@@ -950,8 +951,14 @@ function runDelayedSyncs() {
     '(runDelayedSyncs) pathLen増加回数が半分未満 deliveredCount=' + deliveredCount +
     ' 増加回数=' + pathLenIncreasedCount);
 
+  // 検証 (5) syncApplied === deliveredCount
+  check(client.syncApplied === deliveredCount,
+    '(runDelayedSyncs) syncApplied === deliveredCount syncApplied=' + client.syncApplied +
+    ' deliveredCount=' + deliveredCount);
+
   console.log('(runDelayedSyncs) deliveredCount=' + deliveredCount +
-    ' pathLenIncreasedCount=' + pathLenIncreasedCount);
+    ' pathLenIncreasedCount=' + pathLenIncreasedCount +
+    ' syncApplied=' + client.syncApplied);
 }
 
 runDelayedSyncs();
@@ -1241,6 +1248,554 @@ function runStallEnded(seed) {
   }
 }
 
+// ===== (a) runLens: syncOk に lens が含まれること =====
+function runLens() {
+  const hub = LTS.transport.createLoopbackHub();
+  const conn = hub.connect();
+  const syncOks = [];
+  const client = LTS.client.create({
+    transport: conn.transport,
+    sendAck: true,
+    extrapolate: false,
+    onEvent: function (ev, frame) { /* スキップ */ }
+  });
+  client.yourIds = [0, 1];
+
+  const players = [
+    { name: 'CPU-1', colorIdx: 0, control: 'arrows', isHuman: false },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ];
+  var state = LTS.game.createGame({ count: 2, showPersonality: false, players });
+
+  var staticPlayers = state.players.map(function (p) {
+    return { id: p.id, name: p.name, colorIdx: p.colorIdx, color: p.color, isHuman: p.isHuman };
+  });
+
+  hub.host.send(conn.peerId, { type: 'init', version: '0.0.0', players: staticPlayers, yourIds: [0, 1], showPersonality: false });
+  hub.pump();
+
+  check(client.inited === true, '(runLens) inited===true');
+
+  hub.host.onMessage(function (peerId, msg) {
+    if (msg.type === 'syncOk') {
+      syncOks.push(msg);
+    }
+  });
+
+  var pendingEvents = [];
+  var compared = 0;
+
+  while (!state.ended && state.playFrame <= 60 && state.frame < MAX_FRAMES) {
+    var beginOk = LTS.game.beginFrame(state);
+    if (beginOk) {
+      LTS.game.advance(state, LTS.driver.collectCommands(state));
+      for (var i = 0; i < state.events.length; i++) {
+        pendingEvents.push(state.events[i]);
+      }
+      state.events.length = 0;
+    }
+
+    var sendSync = false;
+    if (state.phase === 'countdown') {
+      sendSync = true;
+    } else if (state.phase === 'playing' && (state.playFrame - 1) % LTS.config.CYCLE_FRAMES === 0) {
+      sendSync = true;
+    } else if (state.ended) {
+      sendSync = true;
+    }
+
+    if (sendSync) {
+      var acks = client.ackLens();
+      var syncMsg = {
+        type: 'sync', cycle: state.cycle, frame: state.frame, playFrame: state.playFrame,
+        countFrame: state.countFrame, phase: state.phase, ended: state.ended,
+        winnerId: null, full: false,
+        players: LTS.snapshot.makePlayers(state, acks), events: pendingEvents.slice()
+      };
+      hub.host.send(conn.peerId, syncMsg);
+      hub.pump();  // sync 送信直後に pump
+      pendingEvents = [];
+    }
+
+    // sync 受信 (ホスト→クライアント)
+    hub.pump();
+
+    // 送信直前(sync 適用後)の値
+    var acksBeforeTick = client.ackLens();
+
+    // tick の前に取る
+    var syncOksBefore = syncOks.length;
+
+    // ここで syncOk が送られる
+    client.tick();
+
+    // ホストが受信
+    hub.pump();
+
+    // lens を acksBeforeTick と比較
+    for (var si = syncOksBefore; si < syncOks.length; si++) {
+      compared++;
+      var so = syncOks[si];
+      if (!so.lens || !Array.isArray(so.lens) || so.lens.length !== 2) {
+        check(false, '(runLens) syncOk に lens が含まれない (件数=' + syncOks.length + ')');
+      } else {
+        var lensMatch = true;
+        for (var pi = 0; pi < so.lens.length; pi++) {
+          if (typeof so.lens[pi].pathLen !== 'number' || so.lens[pi].pathLen < 0 ||
+              typeof so.lens[pi].spinLen !== 'number' || so.lens[pi].spinLen < 0 ||
+              so.lens[pi].pathLen !== acksBeforeTick[pi].pathLen ||
+              so.lens[pi].spinLen !== acksBeforeTick[pi].spinLen) {
+            lensMatch = false;
+          }
+        }
+        check(lensMatch, '(runLens) syncOk の lens が送信直前の client.ackLens() と一致すること');
+      }
+    }
+  }
+
+  check(syncOks.length > 0, '(runLens) syncOk 件数>0 (件数=' + syncOks.length + ')');
+  check(compared > 0, '(runLens) 比較対象の syncOk が1件以上あること (compared=' + compared + ')');
+  check(compared === syncOks.length, '(runLens) 全 syncOk を比較したこと (compared=' + compared + ' syncOks.length=' + syncOks.length + ')');
+
+  // sendAck:false のクライアントは syncOk を1件も送らないこと
+  const hubNoAck = LTS.transport.createLoopbackHub();
+  const connNoAck = hubNoAck.connect();
+  const clientNoAck = LTS.client.create({
+    transport: connNoAck.transport,
+    sendAck: false,
+    extrapolate: false,
+    onEvent: function (ev, frame) { /* スキップ */ }
+  });
+  clientNoAck.yourIds = [0, 1];
+
+  var playersNoAck = [
+    { name: 'CPU-1', colorIdx: 0, control: 'arrows', isHuman: false },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ];
+  var stateNoAck = LTS.game.createGame({ count: 2, showPersonality: false, players: playersNoAck });
+  var staticPlayersNoAck = stateNoAck.players.map(function (p) {
+    return { id: p.id, name: p.name, colorIdx: p.colorIdx, color: p.color, isHuman: p.isHuman };
+  });
+
+  var syncOkCountNoAck = 0;
+  hubNoAck.host.onMessage(function (peerId, msg) {
+    if (msg.type === 'syncOk') {
+      syncOkCountNoAck++;
+    }
+  });
+
+  hubNoAck.host.send(connNoAck.peerId, { type: 'init', version: '0.0.0', players: staticPlayersNoAck, yourIds: [0, 1], showPersonality: false });
+  hubNoAck.pump();
+
+  var pendingEventsNoAck = [];
+  while (!stateNoAck.ended && stateNoAck.playFrame <= 60 && stateNoAck.frame < MAX_FRAMES) {
+    var beginOk = LTS.game.beginFrame(stateNoAck);
+    if (beginOk) {
+      LTS.game.advance(stateNoAck, LTS.driver.collectCommands(stateNoAck));
+      for (var i = 0; i < stateNoAck.events.length; i++) {
+        pendingEventsNoAck.push(stateNoAck.events[i]);
+      }
+      stateNoAck.events.length = 0;
+    }
+
+    var sendSync = false;
+    if (stateNoAck.phase === 'countdown') {
+      sendSync = true;
+    } else if (stateNoAck.phase === 'playing' && (stateNoAck.playFrame - 1) % LTS.config.CYCLE_FRAMES === 0) {
+      sendSync = true;
+    } else if (stateNoAck.ended) {
+      sendSync = true;
+    }
+
+    if (sendSync) {
+      var acks = clientNoAck.ackLens();
+      var syncMsg = {
+        type: 'sync', cycle: stateNoAck.cycle, frame: stateNoAck.frame, playFrame: stateNoAck.playFrame,
+        countFrame: stateNoAck.countFrame, phase: stateNoAck.phase, ended: stateNoAck.ended,
+        winnerId: null, full: false,
+        players: LTS.snapshot.makePlayers(stateNoAck, acks), events: pendingEventsNoAck.slice()
+      };
+      hubNoAck.host.send(connNoAck.peerId, syncMsg);
+      pendingEventsNoAck = [];
+    }
+
+    hubNoAck.pump();
+    clientNoAck.tick();
+    hubNoAck.pump();
+  }
+
+  check(syncOkCountNoAck === 0, '(runLens) sendAck:false のクライアントは syncOk を送らない (件数=' + syncOkCountNoAck + ')');
+}
+
+// ===== (b) runResyncRecovery: needResync から resync 送信と full 解除 =====
+function runResyncRecovery() {
+  const hub = LTS.transport.createLoopbackHub();
+  const conn = hub.connect();
+  const client = LTS.client.create({
+    transport: conn.transport,
+    sendAck: false,
+    extrapolate: true,
+    onEvent: function (ev, frame) { /* スキップ */ }
+  });
+  client.yourIds = [0, 1];
+
+  const players = [
+    { name: 'CPU-1', colorIdx: 0, control: 'arrows', isHuman: false },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ];
+  var state = LTS.game.createGame({ count: 2, showPersonality: false, players });
+
+  var staticPlayers = state.players.map(function (p) {
+    return { id: p.id, name: p.name, colorIdx: p.colorIdx, color: p.color, isHuman: p.isHuman };
+  });
+
+  hub.host.send(conn.peerId, { type: 'init', version: '0.0.0', players: staticPlayers, yourIds: [0, 1], showPersonality: false });
+  hub.pump();
+
+  check(client.inited === true, '(runResyncRecovery) inited===true');
+
+  var pendingEvents = [];
+  var resyncs = [];
+
+  hub.host.onMessage(function (peerId, msg) {
+    if (msg.type === 'resync') {
+      resyncs.push(msg);
+    }
+  });
+
+  while (!state.ended && state.playFrame <= 60 && state.frame < MAX_FRAMES) {
+    var beginOk = LTS.game.beginFrame(state);
+    if (beginOk) {
+      LTS.game.advance(state, LTS.driver.collectCommands(state));
+      for (var i = 0; i < state.events.length; i++) {
+        pendingEvents.push(state.events[i]);
+      }
+      state.events.length = 0;
+    }
+
+    var sendSync = false;
+    if (state.phase === 'countdown') {
+      sendSync = true;
+    } else if (state.phase === 'playing' && (state.playFrame - 1) % LTS.config.CYCLE_FRAMES === 0) {
+      sendSync = true;
+    } else if (state.ended) {
+      sendSync = true;
+    }
+
+    if (sendSync) {
+      var acks = client.ackLens();
+      var syncMsg = {
+        type: 'sync', cycle: state.cycle, frame: state.frame, playFrame: state.playFrame,
+        countFrame: state.countFrame, phase: state.phase, ended: state.ended,
+        winnerId: null, full: false,
+        players: LTS.snapshot.makePlayers(state, acks), events: pendingEvents.slice()
+      };
+      hub.host.send(conn.peerId, syncMsg);
+      pendingEvents = [];
+    }
+
+    hub.pump();
+    client.tick();
+    hub.pump();
+  }
+
+  var acks = client.ackLens();
+  acks[0].pathLen += 5;
+  var snapPlayers = LTS.snapshot.makePlayers(state, acks);
+  snapPlayers[0].pathFrom = client.view.players[0].path.length + 5;
+  var badSync = {
+    type: 'sync', cycle: state.cycle, frame: state.frame, playFrame: state.playFrame,
+    countFrame: state.countFrame, phase: state.phase, ended: state.ended,
+    winnerId: null, full: false,
+    players: snapPlayers, events: []
+  };
+  hub.host.send(conn.peerId, badSync);
+  hub.pump();
+  client.tick();
+  hub.pump();
+
+  check(client.needResync === true, '(runResyncRecovery) needResync===true (取りこぼし後)');
+
+  // 取りこぼし直後のtickで即座に送られたresyncは除き、間隔制限を検証するため配列をリセット
+  resyncs = [];
+
+  var cycleFrames = LTS.config.CYCLE_FRAMES;
+  for (var ti = 0; ti < cycleFrames * 4; ti++) {
+    hub.pump();
+    client.tick();
+    hub.pump();
+  }
+
+  check(resyncs.length >= 1 && resyncs.length <= 4, '(runResyncRecovery) resync 件数が 1 以上 4 以下 (件数=' + resyncs.length + ')');
+
+  var zeroAcks = [];
+  for (var pi = 0; pi < state.players.length; pi++) {
+    zeroAcks.push({ pathLen: 0, spinLen: 0 });
+  }
+  var fullSync = {
+    type: 'sync', cycle: state.cycle, frame: state.frame, playFrame: state.playFrame,
+    countFrame: state.countFrame, phase: state.phase, ended: state.ended,
+    winnerId: null, full: true,
+    players: LTS.snapshot.makePlayers(state, zeroAcks), events: []
+  };
+  hub.host.send(conn.peerId, fullSync);
+  hub.pump();
+  client.tick();
+  hub.pump();
+
+  check(client.needResync === false, '(runResyncRecovery) full===true 適用後 needResync===false');
+
+  // view の各プレイヤーが project と JSON 一致することを check
+  for (var pi = 0; pi < state.players.length; pi++) {
+    var p = state.players[pi];
+    var proj = LTS.snapshot.project(p);
+    var v = client.view.players[pi];
+    if (v) {
+      check(JSON.stringify(v) === JSON.stringify(proj),
+        '(runResyncRecovery) view.player JSON 一致 pi=' + pi);
+    }
+  }
+
+  // 対照: full===false の通常 sync(正しい ack)を送っても needResync が true のまま
+  // 先に実際に needResync を立てる（上記の badSync と同じ手法で）
+  acks[0].pathLen += 5;
+  snapPlayers = LTS.snapshot.makePlayers(state, acks);
+  snapPlayers[0].pathFrom = client.view.players[0].path.length + 5;
+  var badSync2 = {
+    type: 'sync', cycle: state.cycle, frame: state.frame, playFrame: state.playFrame,
+    countFrame: state.countFrame, phase: state.phase, ended: state.ended,
+    winnerId: null, full: false,
+    players: snapPlayers, events: []
+  };
+  hub.host.send(conn.peerId, badSync2);
+  hub.pump();
+  client.tick();
+  hub.pump();
+  check(client.needResync === true, '(runResyncRecovery) 再取りこぼし後 needResync===true');
+
+  // 正しい ack の通常 sync(full:false)を送って true のままであることを check
+  var normalSync = {
+    type: 'sync', cycle: state.cycle, frame: state.frame, playFrame: state.playFrame,
+    countFrame: state.countFrame, phase: state.phase, ended: state.ended,
+    winnerId: null, full: false,
+    players: LTS.snapshot.makePlayers(state, client.ackLens()), events: []
+  };
+  hub.host.send(conn.peerId, normalSync);
+  hub.pump();
+  client.tick();
+  hub.pump();
+
+  check(client.needResync === true, '(runResyncRecovery) full===false 適用後 needResync は true のまま');
+}
+
+// ===== (c) runSyncApplied: syncApplied カウンタ =====
+function runSyncApplied() {
+  const hub = LTS.transport.createLoopbackHub();
+  const conn = hub.connect();
+  const client = LTS.client.create({
+    transport: conn.transport,
+    sendAck: false,
+    extrapolate: true,
+    onEvent: function (ev, frame) { /* スキップ */ }
+  });
+  client.yourIds = [0, 1];
+
+  const players = [
+    { name: 'CPU-1', colorIdx: 0, control: 'arrows', isHuman: false },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ];
+  var state = LTS.game.createGame({ count: 2, showPersonality: false, players });
+
+  var staticPlayers = state.players.map(function (p) {
+    return { id: p.id, name: p.name, colorIdx: p.colorIdx, color: p.color, isHuman: p.isHuman };
+  });
+
+  hub.host.send(conn.peerId, { type: 'init', version: '0.0.0', players: staticPlayers, yourIds: [0, 1], showPersonality: false });
+  hub.pump();
+
+  check(client.inited === true, '(runSyncApplied) inited===true');
+
+  var pendingEvents = [];
+  var delayQueue = [];   // {deliverFrame, msg}
+  var delivered = 0;
+
+  while (!state.ended && state.frame < MAX_FRAMES) {
+    var beginOk = LTS.game.beginFrame(state);
+    if (beginOk) {
+      LTS.game.advance(state, LTS.driver.collectCommands(state));
+      for (var i = 0; i < state.events.length; i++) {
+        pendingEvents.push(state.events[i]);
+      }
+      state.events.length = 0;
+    }
+
+    // cycle モードの sync 送信規則
+    var sendSync = false;
+    if (state.phase === 'countdown') {
+      sendSync = true;
+    } else if (state.phase === 'playing' && (state.playFrame - 1) % LTS.config.CYCLE_FRAMES === 0) {
+      sendSync = true;
+    } else if (state.ended) {
+      sendSync = true;
+    }
+
+    if (sendSync) {
+      var acks = client.ackLens();
+      var syncMsg = {
+        type: 'sync', cycle: state.cycle, frame: state.frame, playFrame: state.playFrame,
+        countFrame: state.countFrame, phase: state.phase, ended: state.ended,
+        winnerId: null, full: false,
+        players: LTS.snapshot.makePlayers(state, acks), events: pendingEvents.slice()
+      };
+      // すぐ送らず、2frame後に配送するキューに積む
+      delayQueue.push({ deliverFrame: state.frame + 2, msg: syncMsg });
+      pendingEvents = [];
+    }
+
+    // キューから deliverFrame <= state.frame のものを順に送信
+    var deliveredThisFrame = [];
+    var nextQueue = [];
+    for (var qi = 0; qi < delayQueue.length; qi++) {
+      var item = delayQueue[qi];
+      if (item.deliverFrame <= state.frame) {
+        hub.host.send(conn.peerId, item.msg);
+        deliveredThisFrame.push(item);
+        delivered++;
+      } else {
+        nextQueue.push(item);
+      }
+    }
+    delayQueue = nextQueue;
+
+    // pump して配送した sync をクライアントに届ける
+    hub.pump();
+
+    // 各frame、client.tick() を呼ぶ（sync が届かないframeは補間が走る）
+    client.tick();
+
+    hub.pump();
+  }
+
+  // 試合終了後、キューを全部配送する
+  while (delayQueue.length > 0) {
+    var nextQueue2 = [];
+    for (var qi = 0; qi < delayQueue.length; qi++) {
+      var item = delayQueue[qi];
+      hub.host.send(conn.peerId, item.msg);
+      delivered++;
+    }
+    delayQueue = [];
+    hub.pump();
+    client.tick();
+    hub.pump();
+  }
+
+  check(client.syncApplied > 0, '(runSyncApplied) syncApplied>0 (値=' + client.syncApplied + ')');
+  check(client.syncApplied === delivered, '(runSyncApplied) syncApplied === delivered syncApplied=' + client.syncApplied + ' delivered=' + delivered);
+}
+
+// ===== (b-2) runResyncCountdown: カウントダウン中に取りこぼしを作っても resync が送られる =====
+function runResyncCountdown() {
+  const hub = LTS.transport.createLoopbackHub();
+  const conn = hub.connect();
+  const client = LTS.client.create({
+    transport: conn.transport,
+    sendAck: false,
+    extrapolate: true,
+    onEvent: function (ev, frame) { /* スキップ */ }
+  });
+  client.yourIds = [0, 1];
+
+  const players = [
+    { name: 'CPU-1', colorIdx: 0, control: 'arrows', isHuman: false },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ];
+  var state = LTS.game.createGame({ count: 2, showPersonality: false, players });
+
+  var staticPlayers = state.players.map(function (p) {
+    return { id: p.id, name: p.name, colorIdx: p.colorIdx, color: p.color, isHuman: p.isHuman };
+  });
+
+  hub.host.send(conn.peerId, { type: 'init', version: '0.0.0', players: staticPlayers, yourIds: [0, 1], showPersonality: false });
+  hub.pump();
+
+  check(client.inited === true, '(runResyncCountdown) inited===true');
+
+  var pendingEvents = [];
+  var resyncs = [];
+
+  hub.host.onMessage(function (peerId, msg) {
+    if (msg.type === 'resync') {
+      resyncs.push(msg);
+    }
+  });
+
+  // カウントダウン中(phase==='countdown')に取りこぼしを作る
+  while (!state.ended && state.phase === 'countdown' && state.frame < MAX_FRAMES) {
+    var beginOk = LTS.game.beginFrame(state);
+    if (beginOk) {
+      LTS.game.advance(state, LTS.driver.collectCommands(state));
+      for (var i = 0; i < state.events.length; i++) {
+        pendingEvents.push(state.events[i]);
+      }
+      state.events.length = 0;
+    }
+
+    var sendSync = false;
+    if (state.phase === 'countdown') {
+      sendSync = true;
+    }
+
+    if (sendSync) {
+      var acks = client.ackLens();
+      var syncMsg = {
+        type: 'sync', cycle: state.cycle, frame: state.frame, playFrame: state.playFrame,
+        countFrame: state.countFrame, phase: state.phase, ended: state.ended,
+        winnerId: null, full: false,
+        players: LTS.snapshot.makePlayers(state, acks), events: pendingEvents.slice()
+      };
+      hub.host.send(conn.peerId, syncMsg);
+      pendingEvents = [];
+    }
+
+    hub.pump();
+    client.tick();
+    hub.pump();
+  }
+
+  // カウントダウン中に取りこぼしを送る
+  var acks = client.ackLens();
+  acks[0].pathLen += 5;
+  var snapPlayers = LTS.snapshot.makePlayers(state, acks);
+  snapPlayers[0].pathFrom = client.view.players[0].path.length + 5;
+  var badSync = {
+    type: 'sync', cycle: state.cycle, frame: state.frame, playFrame: state.playFrame,
+    countFrame: state.countFrame, phase: state.phase, ended: state.ended,
+    winnerId: null, full: false,
+    players: snapPlayers, events: []
+  };
+  hub.host.send(conn.peerId, badSync);
+  hub.pump();
+  client.tick();
+  hub.pump();
+
+  check(client.needResync === true, '(runResyncCountdown) needResync===true (カウントダウン中取りこぼし後)');
+
+  // 5回 tick して resync が1件以上送られること
+  for (var ti = 0; ti < 5; ti++) {
+    hub.pump();
+    client.tick();
+    hub.pump();
+  }
+
+  check(resyncs.length >= 1, '(runResyncCountdown) カウントダウン中取りこぼし後 resync 件数>=1 (件数=' + resyncs.length + ')');
+}
+
+// 全テストを実行
+runLens();
+runResyncRecovery();
+runResyncCountdown();
+runSyncApplied();
 runStall();
 runStallEnded(1);
 

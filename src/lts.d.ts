@@ -474,6 +474,7 @@ declare namespace LTS {
     winnerId: number | null;
     needResync: boolean;             // applyPlayers が false を返した(取りこぼし)ときに true(段階4で使用)
     stalled: boolean;                // 補間上限に達して view を止めている間 true。sync 適用で false。
+    syncApplied: number;             // sync を view に適用した累計回数（init でリセットしない）
     setInput(rel: RelInput): void;   // 入力を保持。0 は無視、-1/1 は上書き(cycle 内で最後の入力が勝つ)
     tick(): void;                    // 1frameに1回、トランスポートの pump 後に呼ぶ
     // 確認済みの path/spin の長さをクライアントごとに返す（ack 作成用）

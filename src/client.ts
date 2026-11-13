@@ -22,6 +22,11 @@ LTS.client = (function () {
     // sync を受信しないで補間で進めた連続frame数（CLIENT_MAX_EXTRAPOLATE で上限）
     var extrapolatedSinceSync: number = 0;
 
+    // 累計tick数（resync送信間隔判定用。initでリセットしない）
+    var tickCount: number = 0;
+    // 最後にresyncを送信したtickCount。-1で未送信。
+    var lastResyncAt: number = -1;
+
     // view は同一参照を保ち、中身だけ更新する。
     var view: LTS.ViewState = { frame: 0, countFrame: 0, ended: false, players: [] };
 
@@ -38,6 +43,7 @@ LTS.client = (function () {
       heldInput: LTS.RelInput;
       frameInCycle: number;
       ackedCycle: number;
+      syncApplied: number;
     };
     var client: InternalClient = {
       view: view,
@@ -49,6 +55,7 @@ LTS.client = (function () {
       winnerId: null,
       needResync: false,
       stalled: false,
+      syncApplied: 0,
       heldInput: 0,
       frameInCycle: 0,
       ackedCycle: 0,
@@ -60,6 +67,7 @@ LTS.client = (function () {
       },
       tick: function (): void {
         if (!client.inited) return;
+        tickCount++;
         if (gotSyncThisFrame) {
           gotSyncThisFrame = false;
           client.stalled = false;
@@ -74,6 +82,13 @@ LTS.client = (function () {
             client.stalled = !view.ended;
           }
         }
+        // needResync が true のとき、CYCLE_FRAMES tick 以上経過（または未送信）で resync を送る
+        if (client.needResync && !client.view.ended) {
+          if (lastResyncAt < 0 || tickCount - lastResyncAt >= LTS.config.CYCLE_FRAMES) {
+            transport.send({ type: 'resync' });
+            lastResyncAt = tickCount;
+          }
+        }
         if (client.phase !== 'playing') return;
         if (client.cycle < 1) return;
         if (client.view.ended) return;
@@ -81,7 +96,7 @@ LTS.client = (function () {
         client.frameInCycle++;
 
         if (sendAck && client.frameInCycle >= LTS.config.CYCLE_FRAMES && client.ackedCycle !== client.cycle) {
-          transport.send({ type: 'syncOk', cycle: client.cycle, input: client.heldInput });
+          transport.send({ type: 'syncOk', cycle: client.cycle, input: client.heldInput, lens: client.ackLens() });
           client.ackedCycle = client.cycle;
           client.heldInput = 0;
         }
@@ -179,9 +194,16 @@ LTS.client = (function () {
       gotSyncThisFrame = true;
       extrapolatedSinceSync = 0;
       client.stalled = false;
+      client.syncApplied++;
 
-      // applyPlayers が false を返したら needResync = true（自動では戻さない）。
-      if (!LTS.snapshot.applyPlayers(view, syncMsg.players)) {
+      // applyPlayers の結果で needResync を更新。
+      // full===true かつ applyPlayers が true を返したら needResync=false にする。
+      // full===false の場合は needResync を変更しない（false に戻さない）。
+      var applied = LTS.snapshot.applyPlayers(view, syncMsg.players);
+      if (syncMsg.full === true && applied) {
+        client.needResync = false;
+        lastResyncAt = -1;
+      } else if (!applied) {
         client.needResync = true;
       }
 
