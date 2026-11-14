@@ -500,12 +500,13 @@ declare namespace LTS {
     version?: string;              // 既定 '0.0.0'
     syncMode?: 'strict' | 'grace'; // 既定 LTS.config.SYNC_MODE
     graceCycles?: number;          // 既定 LTS.config.SYNC_GRACE_CYCLES
+    onKick?: (peerId: number, ids: number[]) => void;  // ピアキック時通知 (peerId, キック対象 yourIds のコピー)
   }
   interface GameHost {
     state: GameState;
     tick(): void;                  // 1frame進める(sync の送信を含む)
     remote: RemoteInput;           // 受信入力の取り出し口(driver に渡す)
-    stats: { syncSent: number; syncOkAccepted: number; syncOkRejected: number; takeCalls: number; takeOnNonRide: number; waitFrames: number };
+    stats: { syncSent: number; syncOkAccepted: number; syncOkRejected: number; takeCalls: number; takeOnNonRide: number; waitFrames: number; kicks: number };
     waiting(): boolean;            // 直近の tick が待機だったか
     peerAckCycle(peerId: number): number;  // そのピアの lastAckCycle を返す(テスト用)
   }

@@ -251,6 +251,111 @@ for (const count of COUNTS) {
 }
 console.log('(C) 試合数=' + (COUNTS.length * SEEDS.length * 2) + ' 欠落件数合計=' + caseCLostTotal + ' 比較件数=' + caseCCompared);
 
+// ---------- (D) キック ----------
+console.log('=== (D) キック ===');
+
+// (D1) ゲスト1だけ up 方向を完全停止: playFrame>90 初回で hub.setFault(1,'up',{dropRate:1})
+for (const seed of SEEDS) {
+  var dropSetFrame = null;
+  var kickNetFrame = null;
+  var lastAckCycle = null;
+  var lastAckNetFrame = null;
+  var waitFramesAtKick = null;
+  var prevKicks = 0;
+  var onKickCalls = [];
+  var syncAppliedAtKick = 0;
+  var r = netsim.runNetMatch({
+    count: 3, seed: seed, guests: GUESTS,
+    syncMode: 'strict', hubSeed: 1,
+    maxNetFrames: MAX_NET_FRAMES,
+    syncEveryFrame: false, ackRequired: true,
+    peerYourIds: [[1], [2]],
+    onKick: function (peerId, ids) {
+      onKickCalls.push({ peerId: peerId, ids: ids.slice() });
+    },
+    faultScript: function (netFrame, hub, ctx) {
+      if (dropSetFrame === null && ctx.host.state.playFrame > 90) {
+        hub.setFault(1, 'up', { dropRate: 1 });
+        dropSetFrame = netFrame;
+      }
+      // 最後の ack 受理フレームを基準にする: peerAckCycle(1) が変化した netFrame を記録し、
+      // 変化しなくなった後は最後の値を保持する（＝ kick 判定の基準となる最終 ack フレーム）。
+      var ac = ctx.host.peerAckCycle(1);
+      if (lastAckCycle === null || ac !== lastAckCycle) {
+        lastAckCycle = ac;
+        lastAckNetFrame = netFrame;
+      }
+      if (kickNetFrame === null && ctx.host.stats.kicks > prevKicks) {
+        kickNetFrame = netFrame;
+        syncAppliedAtKick = ctx.clients[0].syncApplied;
+        waitFramesAtKick = ctx.host.stats.waitFrames;  // キック前の waitFrames
+      }
+      prevKicks = ctx.host.stats.kicks;
+    }
+  });
+  var kickDiff = (lastAckNetFrame !== null && kickNetFrame !== null) ? kickNetFrame - lastAckNetFrame : null;
+  check(onKickCalls.length === 1, '(D1) onKick が1回呼ばれる count=3 seed=' + seed + ' called=' + onKickCalls.length);
+  check(onKickCalls.length === 1 && onKickCalls[0].peerId === 1, '(D1) onKick peerId===1 count=3 seed=' + seed);
+  check(onKickCalls.length === 1 && JSON.stringify(onKickCalls[0].ids) === JSON.stringify([1]), '(D1) onKick ids===yourIds [1] count=3 seed=' + seed);
+  check(r.stats.kicks === 1, '(D1) stats.kicks===1 count=3 seed=' + seed + ' kicks=' + r.stats.kicks);
+  check(r.timedOut === false, '(D1) timedOut===false count=3 seed=' + seed);
+  check(r.hostState.ended === true, '(D1) hostState.ended===true count=3 seed=' + seed);
+  check(r.hostState.players[1].kicked === true, '(D1) hostState.players[1].kicked===true count=3 seed=' + seed);
+  check(waitFramesAtKick !== null && waitFramesAtKick > 0, '(D1) キック前 waitFrames>0 (ゲスト1欠落で待機) count=3 seed=' + seed + ' waitFrames=' + waitFramesAtKick);
+  // 最後の ack 受理フレーム(lastAckNetFrame)を基準に、kick までの netFrame 差を 60..70 で check する。
+  // kick 判定は tickCount - lastAckTick === KICK_SEC*FPS(60) で、成立しない場合は緩めず値を報告して止まる。
+  check(kickDiff !== null && kickDiff >= 60 && kickDiff <= 70, '(D1) キックまで netFrame 差 60..70(count 60tick 以上) count=3 seed=' + seed + ' diff=' + kickDiff + ' lastAck=' + lastAckNetFrame + ' kick=' + kickNetFrame);
+  check((r.syncApplied[0] - syncAppliedAtKick) <= 1, '(D1) キック後ゲスト1 sync 増加は ended の1件まで count=3 seed=' + seed + ' diff=' + (r.syncApplied[0] - syncAppliedAtKick));
+  console.log('    (D1) count=3 seed=' + seed + ' kicks=' + r.stats.kicks + ' waitFrames=' + waitFramesAtKick + ' kickDiff=' + kickDiff + ' lastAck=' + lastAckNetFrame + ' kick=' + kickNetFrame + ' syncApplied=' + JSON.stringify(r.syncApplied) + ' ended=' + r.hostState.ended + ' aborted=' + r.hostState.aborted);
+}
+
+// (D2) 2人戦で唯一のゲストを黙らせる: ホストのキックにより残り非キックが1人以下 → ended/aborted
+{
+  var onKickCalls = [];
+  var r = netsim.runNetMatch({
+    count: 2, seed: 1, guests: 1,
+    syncMode: 'strict', hubSeed: 1,
+    maxNetFrames: MAX_NET_FRAMES,
+    syncEveryFrame: false, ackRequired: true,
+    peerYourIds: [[1]],
+    onKick: function (peerId, ids) {
+      onKickCalls.push({ peerId: peerId, ids: ids.slice() });
+    },
+    faultScript: function (netFrame, hub, ctx) {
+      if (netFrame === 0) hub.setFault(1, 'up', { dropRate: 1 });
+    }
+  });
+  check(onKickCalls.length === 1, '(D2) onKick が1回呼ばれる called=' + onKickCalls.length);
+  check(onKickCalls.length === 1 && onKickCalls[0].peerId === 1, '(D2) onKick peerId===1');
+  check(r.stats.kicks === 1, '(D2) stats.kicks===1 kicks=' + r.stats.kicks);
+  check(r.timedOut === false, '(D2) timedOut===false');
+  check(r.hostState.ended === true, '(D2) hostState.ended===true');
+  check(r.hostState.aborted === true, '(D2) hostState.aborted===true');
+  check(r.hostState.winner === null, '(D2) winner===null');
+  console.log('    (D2) count=2 kicks=' + r.stats.kicks + ' ended=' + r.hostState.ended + ' aborted=' + r.hostState.aborted + ' winner=' + r.hostState.winner);
+}
+
+// (D3) 健全な構成(A と同じ、欠落なし)では kicks===0
+for (const seed of SEEDS) {
+  var onKickCalls = [];
+  var r = netsim.runNetMatch({
+    count: 3, seed: seed, guests: GUESTS,
+    syncMode: 'strict', hubSeed: 1,
+    maxNetFrames: MAX_NET_FRAMES,
+    syncEveryFrame: false, ackRequired: true,
+    peerYourIds: [[1], [2]],
+    onKick: function (peerId, ids) {
+      onKickCalls.push({ peerId: peerId, ids: ids.slice() });
+    }
+  });
+  var raw = netsim.runRaw(3, seed);
+  check(r.stats.kicks === 0, '(D3) kicks===0 count=3 seed=' + seed + ' kicks=' + r.stats.kicks);
+  check(onKickCalls.length === 0, '(D3) onKick 未呼び出し count=3 seed=' + seed + ' called=' + onKickCalls.length);
+  check(r.timedOut === false, '(D3) timedOut===false count=3 seed=' + seed);
+  check(JSON.stringify(pickResult(r)) === JSON.stringify(pickResult(raw)), '(D3) result 一致 count=3 seed=' + seed);
+  console.log('    (D3) count=3 seed=' + seed + ' kicks=' + r.stats.kicks + ' ended=' + r.hostState.ended + ' frame=' + r.frame);
+}
+
 // 最終判定
 if (checks === 0) {
   check(false, '検証が1件も行われなかった');

@@ -66,6 +66,7 @@ function runNetMatch(opts) {
   const hubSeed = opts.hubSeed !== undefined ? opts.hubSeed : 1;
   const faultScript = opts.faultScript;
   const maxNetFrames = opts.maxNetFrames || 30 * 60 * 20;
+  const peerYourIds = opts.peerYourIds;      // ゲストごとの yourIds（省略時は空配列）
 
   LTS.rng.setSource(mulberry32(seed * 100 + count));
   const players = newPlayers(count);
@@ -88,27 +89,31 @@ function runNetMatch(opts) {
     clients.push(client);
   }
 
-  const peers = peerIds.map(peerId => ({
-    peerId: peerId,
-    yourIds: [],
-    syncEveryFrame: syncEveryFrame,
-    ackRequired: ackRequired,
-    remoteControl: false
-  }));
+  const peers = [];
+  for (let g = 0; g < guests; g++) {
+    peers.push({
+      peerId: peerIds[g],
+      yourIds: (peerYourIds && peerYourIds[g]) ? peerYourIds[g].slice() : [],
+      syncEveryFrame: syncEveryFrame,
+      ackRequired: ackRequired,
+      remoteControl: false
+    });
+  }
 
   const host = LTS.host.create({
     transport: hub.host,
     settings,
     peers,
     syncMode,
-    graceCycles
+    graceCycles,
+    onKick: opts.onKick
   });
 
   for (let gi = 0; gi < guests; gi++) {
     hub.host.send(peerIds[gi], {
       type: 'init', version: '0.0.0',
       players: staticPlayersOf(host.state),
-      yourIds: [], showPersonality: false
+      yourIds: peers[gi].yourIds, showPersonality: false
     });
   }
   hub.pump();
@@ -154,7 +159,8 @@ function runNetMatch(opts) {
     syncOkRejected: host.stats.syncOkRejected,
     takeCalls: host.stats.takeCalls,
     takeOnNonRide: host.stats.takeOnNonRide,
-    waitFrames: host.stats.waitFrames
+    waitFrames: host.stats.waitFrames,
+    kicks: host.stats.kicks
   };
 
   return {

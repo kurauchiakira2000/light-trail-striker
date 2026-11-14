@@ -26,7 +26,9 @@ LTS.host = (function () {
     confirmedLens: { pathLen: number; spinLen: number }[];  // クライアントが確認した各プレイヤー長（lens 検証済み）
     needFull: boolean;                // 次 sync を full:true で送るか（resync 要求後など）
     lastAckCycle: number;
+    lastAckTick: number;              // 最後に syncOk を受理した tickCount（-1 は未受理）
     endedSynced: boolean;             // ended 後に sync を1回送ったか
+    kicked: boolean;                  // キック済みか
     pending: LTS.GameEvent[];         // 未送信イベントキュー（次送信時まで保持）
   }
 
@@ -64,7 +66,9 @@ LTS.host = (function () {
         confirmedLens: state.players.map(function () { return { pathLen: 0, spinLen: 0 }; }),
         needFull: false,
         lastAckCycle: 0,
+        lastAckTick: -1,
         endedSynced: false,
+        kicked: false,
         pending: []
       });
     }
@@ -87,9 +91,12 @@ LTS.host = (function () {
     // 直近の tick が待機だったか（waiting() で返す）
     var waitingFlag: boolean = false;
 
+    var tickCount: number = 0;        // ホスト内 tick 累計（待機中も毎 tick インクリメント）
+
     var stats = {
       syncSent: 0,
       syncOkAccepted: 0,
+      kicks: 0,                       // キック累計
       syncOkRejected: 0,
       takeCalls: 0,
       takeOnNonRide: 0,
@@ -181,6 +188,7 @@ LTS.host = (function () {
         }
         // input === 0 は held を変更しない
         peer.lastAckCycle = msg.cycle;
+        peer.lastAckTick = tickCount; // 最後に ack を受理した tick
         // lens が正しければ confirmedLens にコピー（参照共有しない）
         if (msg.lens) {
           peer.confirmedLens = msg.lens.map(function (l) { return { pathLen: l.pathLen, spinLen: l.spinLen }; });
@@ -192,15 +200,38 @@ LTS.host = (function () {
 
     // 1frame進める（sync の送信を含む）
     function tick(): void {
+      tickCount++;
+      // キック判定: playing 中、ack を要求する未キックピアについて、
+      // KICK_SEC*FPS tick 間 ack が無ければキックする（段階4-5b-1）。
+      // kick で state が ended になっても後述の sync 送信（ended sync 1回）のため処理を続行する。
+      if (state.phase === 'playing' && !state.ended) {
+        for (var pi = 0; pi < peers.length; pi++) {
+          var peer = peers[pi];
+          if (peer.ackRequired !== false && !peer.kicked) {
+            if (peer.lastAckTick < 0) {
+              // playing 開始時点での初期化（それ以前の ack は待たない）
+              peer.lastAckTick = tickCount;
+            } else if (tickCount - peer.lastAckTick >= C.KICK_SEC * C.FPS) {
+              peer.kicked = true;
+              for (var yi = 0; yi < peer.yourIds.length; yi++) {
+                LTS.game.kickPlayer(state, peer.yourIds[yi]);
+              }
+              stats.kicks++;
+              if (opts.onKick) {
+                opts.onKick(peer.peerId, peer.yourIds.slice());
+              }
+            }
+          }
+        }
+      }
       // 待機判定: 次の beginFrame で新しい cycle が始まる直前（state.playFrame % CYCLE_FRAMES === 0）に、
       // 全ピアの ack が揃っているかを確認する。desync 未防止のため、待機中は state を一切進めない。
       // cycle 1 の開始（state.cycle が 0→1 になる直前）は待たない（state.cycle >= 1 の条件でスキップ）。
-      // kick（待機解除）は段階4で実装する。
       if (state.phase === 'playing' && !state.ended && state.cycle >= 1 && (state.playFrame % C.CYCLE_FRAMES) === 0) {
         var shouldWait: boolean = false;
         for (var pi = 0; pi < peers.length; pi++) {
           var peer = peers[pi];
-          if (peer.ackRequired !== false && LTS.protocol.cycleDiff(peer.lastAckCycle, state.cycle) < -maxLag) {
+          if (peer.ackRequired !== false && !peer.kicked && LTS.protocol.cycleDiff(peer.lastAckCycle, state.cycle) < -maxLag) {
             shouldWait = true;
             break;
           }
@@ -225,9 +256,12 @@ LTS.host = (function () {
       }
       state.events.length = 0;
 
-      // 各ピアの pending キューに今回分のイベントを追加（未送信分は次フレームまで保持）
+      // 各ピアの pending キューに今回分のイベントを追加（未送信分は次フレームまで保持）。
+      // キック済みピアには積まない：積む対象から kicked を除外する。これにより、
+      // ended の sync に載せるイベントはキック時点で溜まっていた分のみとなる。
       for (var pi = 0; pi < peers.length; pi++) {
         var peer = peers[pi];
+        if (peer.kicked) continue;
         for (var ei = 0; ei < pendingEvents.length; ei++) {
           peer.pending.push(pendingEvents[ei]);
         }
@@ -242,7 +276,9 @@ LTS.host = (function () {
         } else if (state.ended) {
           if (!peer.endedSynced) { sendSync = true; peer.endedSynced = true; }
         } else if (state.phase === 'playing') {
-          if (peer.syncEveryFrame) {
+          if (peer.kicked) {
+            // キック済みピアには通常の sync は送らない（ended の1回は上記ブロックで送信）
+          } else if (peer.syncEveryFrame) {
             sendSync = true;
           } else if ((state.playFrame - 1) % C.CYCLE_FRAMES === 0) {
             sendSync = true;
@@ -287,6 +323,7 @@ LTS.host = (function () {
             ended: state.ended,
             winnerId: state.winner ? state.winner.id : null,
             full: peer.needFull,
+            aborted: state.aborted === true,
             players: players,
             events: events
           };
@@ -322,7 +359,7 @@ LTS.host = (function () {
           if (peers[i].peerId === peerId) return peers[i].lastAckCycle;
         }
         return 0;
-      }
+      },
     };
   }
 
