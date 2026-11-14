@@ -227,6 +227,7 @@ declare namespace LTS {
     step(state: GameState, commands?: number[]): void;
     beginFrame(state: GameState): boolean;
     advance(state: GameState, commands: number[]): void;
+    kickPlayer(state: GameState, id: number): void;
     bikeBox(p: ViewPlayer): { x1: number; x2: number; y1: number; y2: number };
     trailAlpha(p: { fadeT: number }): number;
     cellIdx(x: number, y: number): number;

@@ -540,6 +540,40 @@ LTS.game = (function () {
             endGame(state, alive[0]); // 最後まで生存した1人が勝利
         }
     }
+    /* ---------------- プレイヤーキック（ホスト/管理操作） ----------------
+     * 対象プレイヤーを強制脱落させる。通常経路(キック無し)は一切変更しない。
+     * スピン/爆発中はフェードへ直行し、スピン・爆発をスキップする（軌跡は updateFade が処理）。
+     * キックされていないプレイヤーが1人以下になれば試合を中断(aborted)する。 */
+    function kickPlayer(state, id) {
+        var p = state.players[id];
+        if (!p || p.kicked === true)
+            return; // 存在しない or 既にキック済みは何もしない
+        if (p.state === 'ride' || p.state === 'spin' || p.state === 'explode') {
+            // スピン・爆発はスキップし、フェードへ直行
+            p.state = 'fade';
+            p.fadeT = 0;
+            p.expl = null;
+            p.pendingDir = -1;
+        }
+        // 'fade'|'gone' のときは状態を変えない
+        p.kicked = true;
+        emit(state, { type: 'kick', id: id });
+        emit(state, { type: 'engineStop', id: id });
+        if (!state.ended) {
+            var alive = 0;
+            for (var i = 0; i < state.players.length; i++) {
+                if (state.players[i].kicked !== true)
+                    alive++;
+            }
+            if (alive <= 1) {
+                state.ended = true;
+                state.aborted = true;
+                state.winner = null;
+                state.phase = 'ended';
+                emit(state, { type: 'stopAll' });
+            }
+        }
+    }
     /* ---------------- フレーム開始判定 ---------------- */
     // このフレームでロジックを進めるべきかを返す。ended / 非playing は false。
     // 本当の更新（applyInputs → moveRiders → … → checkEnd）は advance() で行う。
@@ -590,6 +624,7 @@ LTS.game = (function () {
         step: step,
         beginFrame: beginFrame,
         advance: advance,
+        kickPlayer: kickPlayer,
         bikeBox: bikeBox,
         trailAlpha: trailAlpha,
         cellIdx: cellIdx,
