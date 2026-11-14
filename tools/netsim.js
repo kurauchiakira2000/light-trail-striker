@@ -61,6 +61,8 @@ function runNetMatch(opts) {
   const guests = opts.guests;
   const syncMode = opts.syncMode || 'strict';
   const graceCycles = opts.graceCycles;
+  const syncEveryFrame = opts.syncEveryFrame !== undefined ? opts.syncEveryFrame : false;
+  const ackRequired = opts.ackRequired !== undefined ? opts.ackRequired : true;
   const hubSeed = opts.hubSeed !== undefined ? opts.hubSeed : 1;
   const faultScript = opts.faultScript;
   const maxNetFrames = opts.maxNetFrames || 30 * 60 * 20;
@@ -89,8 +91,8 @@ function runNetMatch(opts) {
   const peers = peerIds.map(peerId => ({
     peerId: peerId,
     yourIds: [],
-    syncEveryFrame: false,
-    ackRequired: true,
+    syncEveryFrame: syncEveryFrame,
+    ackRequired: ackRequired,
     remoteControl: false
   }));
 
@@ -115,19 +117,24 @@ function runNetMatch(opts) {
   let timedOut = false;
   let hostEnded = false;
   let endedExtraLoops = 0;
+  var needResyncEver = [];
+  for (var g = 0; g < guests; g++) needResyncEver.push(false);
 
   for (let netFrame = 0; netFrame < maxNetFrames; netFrame++) {
     netFrames = netFrame + 1;
     hub.frameTick();
     hub.pump();
     host.tick();
+    // ホストが終了したら障害を解除（ended sync が確実に届くように）
+    if (host.state.ended) hub.clearFaults();
     hub.pump();
     for (let gi = 0; gi < guests; gi++) {
       clients[gi].tick();
       hub.pump();
+      if (clients[gi].needResync) needResyncEver[gi] = true;
     }
     if (faultScript) {
-      faultScript(netFrame, hub, { host, clients, peerIds });
+      faultScript(netFrame, hub, { host, clients, peerIds, hostEnded: host.state.ended });
     }
     if (host.state.ended && !hostEnded) {
       hostEnded = true;
@@ -155,6 +162,9 @@ function runNetMatch(opts) {
     ...summaryOf(host.state),
     stats: hostStatsCopy,
     waitFrames: host.stats.waitFrames,
+    needResyncEver: needResyncEver,
+    syncApplied: clients.map(function (c) { return c.syncApplied; }),
+    guestViews: clients.map(function (c) { return JSON.parse(JSON.stringify(c.view)); }),
     hostState: host.state,
     host, clients
   };

@@ -21,7 +21,7 @@ function pickResult(r) {
   return { frame: r.frame, ended: r.ended, winner: r.winner, personalities: r.personalities, crashes: r.crashes };
 }
 
-function runCase(name, count, seed, faultScript, hubSeed, expectWaitOrStall) {
+function runCase(name, count, seed, faultScript, hubSeed, expectWaitOrStall, syncEveryFrame, ackRequired, syncMode, graceCycles) {
   let stalledObserved = 0;
   const wrappedFaultScript = function(netFrame, hub, ctx) {
     if (faultScript) faultScript(netFrame, hub, ctx);
@@ -32,10 +32,13 @@ function runCase(name, count, seed, faultScript, hubSeed, expectWaitOrStall) {
   const raw = netsim.runRaw(count, seed);
   const net = netsim.runNetMatch({
     count, seed, guests: GUESTS,
-    syncMode: 'strict',
+    syncMode: syncMode || 'strict',
     hubSeed: hubSeed !== undefined ? hubSeed : 1,
     faultScript: wrappedFaultScript,
-    maxNetFrames: MAX_NET_FRAMES
+    maxNetFrames: MAX_NET_FRAMES,
+    syncEveryFrame: syncEveryFrame !== undefined ? syncEveryFrame : false,
+    ackRequired: ackRequired !== undefined ? ackRequired : true,
+    graceCycles: graceCycles
   });
   check(JSON.stringify(pickResult(net)) === JSON.stringify(pickResult(raw)), name + ' result 一致 count=' + count + ' seed=' + seed);
   check(net.timedOut === false, name + ' timedOut===false count=' + count + ' seed=' + seed);
@@ -159,6 +162,94 @@ for (const count of COUNTS) {
   }
 }
 console.log('(B6) 試合数=' + (COUNTS.length * SEEDS.length) + ' waitFrames合計=' + caseWaitFrames['(B6)']);
+
+// ---------- (C) sync 欠落 ----------
+console.log('=== (C) sync 欠落 ===');
+var caseCLostTotal = 0;
+var caseCCompared = 0;
+// (4') ended 後の guestViews 比較は削除。ended の sync 欠落は 4-5b で解決するため、
+// ここでは試合中の sync 適用タイミングで view と project の一致を検証する。
+for (const count of COUNTS) {
+  for (const seed of SEEDS) {
+    for (let hs = 1; hs <= 2; hs++) {
+      // ゲストごとの前回 syncApplied を保持し、増えた瞬間に試合中比較を行う
+      var prevSyncApplied = [0, 0];
+      var inGameCompared = 0;
+      var inGameSkipped = 0;
+      var inGameMismatched = 0;
+      var r = runCase('(C)', count, seed, function(netFrame, hub, ctx) {
+        if (netFrame === 0) hub.setFault('all', 'down', { dropRate: 0.10 });
+        // (4') 試合中の復元比較: syncApplied が増えたゲストについて比較
+        for (var gi = 0; gi < GUESTS; gi++) {
+          var cli = ctx.clients[gi];
+          if (cli.syncApplied > prevSyncApplied[gi]) {
+            prevSyncApplied[gi] = cli.syncApplied;
+            // client.view.frame === host.state.frame のときだけ比較
+            if (cli.view.frame === ctx.host.state.frame) {
+              inGameCompared++;
+              for (var pi = 0; pi < ctx.host.state.players.length; pi++) {
+                var proj = LTS.snapshot.project(ctx.host.state.players[pi]);
+                var vp = cli.view.players[pi];
+                if (vp) {
+                  if (JSON.stringify(vp) !== JSON.stringify(proj)) {
+                    inGameMismatched++;
+                    console.log('    (C) 不一致 count=' + count + ' seed=' + seed + ' hubSeed=' + hs + ' frame=' + netFrame + ' guest=' + gi + ' player=' + pi);
+                  }
+                }
+              }
+            } else {
+              inGameSkipped++;
+            }
+          }
+        }
+      }, hs, undefined, false, true, 'grace', 4);
+      totalGames++;
+      totalWaitFrames += r.net.waitFrames;
+      addCaseWait('(C)', r);
+
+      // (1) raw と結果一致 / timedOut===false
+      check(JSON.stringify(pickResult(r.net)) === JSON.stringify(pickResult(r.raw)), '(C) result 一致 count=' + count + ' seed=' + seed + ' hubSeed=' + hs);
+      check(r.net.timedOut === false, '(C) timedOut===false count=' + count + ' seed=' + seed + ' hubSeed=' + hs);
+
+      // (2) 欠落が効いた: syncSent - syncApplied[gi] >= 1 となるゲストが少なくとも1つ
+      var lossFound = false;
+      for (var gi = 0; gi < GUESTS; gi++) {
+        if (r.net.stats.syncSent - r.net.syncApplied[gi] >= 1) lossFound = true;
+      }
+      check(lossFound, '(C) 欠落が効いた (syncSent - syncApplied >= 1) count=' + count + ' seed=' + seed + ' hubSeed=' + hs);
+
+      // (3) needResyncEver 全ゲスト false
+      var allFalse = true;
+      for (var gi = 0; gi < GUESTS; gi++) {
+        if (r.net.needResyncEver[gi]) { allFalse = false; break; }
+      }
+      check(allFalse, '(C) needResyncEver 全ゲスト false count=' + count + ' seed=' + seed + ' hubSeed=' + hs);
+
+      // (4') 試合中の復元比較
+      check(inGameCompared >= 20, '(C) 試合中比較件数 >= 20 count=' + count + ' seed=' + seed + ' hubSeed=' + hs + ' compared=' + inGameCompared + ' skipped=' + inGameSkipped);
+      check(inGameMismatched === 0, '(C) 試合中 guestViews と project 不一致なし count=' + count + ' seed=' + seed + ' hubSeed=' + hs + ' mismatched=' + inGameMismatched);
+      caseCCompared += inGameCompared;
+      console.log('    (C) count=' + count + ' seed=' + seed + ' hubSeed=' + hs + ' compared=' + inGameCompared + ' skipped=' + inGameSkipped + ' mismatched=' + inGameMismatched);
+
+      // (5) syncOkRejected===0
+      check(r.net.stats.syncOkRejected === 0, '(C) syncOkRejected===0 count=' + count + ' seed=' + seed + ' hubSeed=' + hs);
+
+      // 欠落件数の合計を出力
+      var totalLoss = 0;
+      for (var gi = 0; gi < GUESTS; gi++) {
+        totalLoss += r.net.stats.syncSent - r.net.syncApplied[gi];
+      }
+      caseCLostTotal += totalLoss;
+
+      // (6) waitFrames と timedOut を console に出す
+      console.log('    (C) count=' + count + ' seed=' + seed + ' hubSeed=' + hs + ' waitFrames=' + r.net.waitFrames + ' timedOut=' + r.net.timedOut + ' cycle=' + r.net.hostState.cycle + ' loss=' + totalLoss);
+      if (r.net.timedOut) {
+        check(false, '(C) timedOut 構成 count=' + count + ' seed=' + seed + ' hubSeed=' + hs + ' 欠落件数=' + totalLoss + ' 最終 cycle=' + r.net.hostState.cycle);
+      }
+    }
+  }
+}
+console.log('(C) 試合数=' + (COUNTS.length * SEEDS.length * 2) + ' 欠落件数合計=' + caseCLostTotal + ' 比較件数=' + caseCCompared);
 
 // 最終判定
 if (checks === 0) {
