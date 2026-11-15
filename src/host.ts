@@ -92,6 +92,8 @@ LTS.host = (function () {
     var waitingFlag: boolean = false;
 
     var tickCount: number = 0;        // ホスト内 tick 累計（待機中も毎 tick インクリメント）
+    var waitTicks: number = 0;        // 待機中の連続 tick 数（待機解除で0に戻す）
+    var keepAliveSeq: number = 0;     // keepAlive の連番（単調増加）
 
     var stats = {
       syncSent: 0,
@@ -101,6 +103,9 @@ LTS.host = (function () {
       takeCalls: 0,
       takeOnNonRide: 0,
       waitFrames: 0,
+      holdSent: 0,                    // 待機中に健全ピアへ送った hold 累計
+      resendSent: 0,                  // 待機中に遅れピアへ再送した sync 累計
+      keepAliveSent: 0,               // キック後ピアへ送った keepAlive 累計
       resyncReceived: 0,
       fullSent: 0
     };
@@ -224,6 +229,17 @@ LTS.host = (function () {
           }
         }
       }
+      // keepAlive: キック済みピアへの生存確認（ended 後も送る。tick() の先頭付近で行う）
+      if (tickCount % (C.KEEPALIVE_INTERVAL_SEC * C.FPS) === 0) {
+        for (var pi = 0; pi < peers.length; pi++) {
+          var peer = peers[pi];
+          if (peer.kicked) {
+            keepAliveSeq++;
+            opts.transport.send(peer.peerId, { type: 'keepAlive', seq: keepAliveSeq });
+            stats.keepAliveSent++;
+          }
+        }
+      }
       // 待機判定: 次の beginFrame で新しい cycle が始まる直前（state.playFrame % CYCLE_FRAMES === 0）に、
       // 全ピアの ack が揃っているかを確認する。desync 未防止のため、待機中は state を一切進めない。
       // cycle 1 の開始（state.cycle が 0→1 になる直前）は待たない（state.cycle >= 1 の条件でスキップ）。
@@ -239,11 +255,56 @@ LTS.host = (function () {
         if (shouldWait) {
           // 待機: beginFrame もイベント処理も sync 送信も行わない
           stats.waitFrames++;
+          waitTicks++;
+          // 待機中の hold / resend 送信（WAIT_HOLD_INTERVAL_FRAMES 毎に1回）
+          if (waitTicks % C.WAIT_HOLD_INTERVAL_FRAMES === 0) {
+            for (var pi = 0; pi < peers.length; pi++) {
+              var peer = peers[pi];
+              if (peer.kicked || !peer.ackRequired) continue;
+              var lagging = LTS.protocol.cycleDiff(peer.lastAckCycle, state.cycle) < -maxLag;
+              if (!lagging) {
+                // 健全なピアへ hold を送信
+                opts.transport.send(peer.peerId, { type: 'hold', cycle: state.cycle });
+                stats.holdSent++;
+              } else {
+                // 遅れているピア（待機の原因）へ sync を再送（events 空、pending は消費しない）
+                var ackLens: { pathLen: number; spinLen: number }[] = [];
+                for (var i = 0; i < state.players.length; i++) {
+                  if (peer.needFull) {
+                    ackLens.push({ pathLen: 0, spinLen: 0 });
+                  } else if (peer.ackRequired) {
+                    ackLens.push(peer.confirmedLens[i]);
+                  } else {
+                    ackLens.push(peer.sentLens[i]);
+                  }
+                }
+                var players = LTS.snapshot.makePlayers(state, ackLens);
+                var resendMsg: LTS.Msg = {
+                  type: 'sync',
+                  cycle: state.cycle,
+                  frame: state.frame,
+                  playFrame: state.playFrame,
+                  countFrame: state.countFrame,
+                  phase: state.phase,
+                  ended: state.ended,
+                  winnerId: state.winner ? state.winner.id : null,
+                  full: peer.needFull,
+                  aborted: state.aborted === true,
+                  players: players,
+                  events: []
+                };
+                opts.transport.send(peer.peerId, resendMsg);
+                stats.resendSent++;
+                if (peer.needFull) peer.needFull = false;
+              }
+            }
+          }
           waitingFlag = true;
           return;
         }
       }
       waitingFlag = false;
+      waitTicks = 0;  // 待機解除
 
       var advanced = LTS.game.beginFrame(state);
       if (advanced) {

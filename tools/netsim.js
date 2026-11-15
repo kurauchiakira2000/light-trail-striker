@@ -67,6 +67,8 @@ function runNetMatch(opts) {
   const faultScript = opts.faultScript;
   const maxNetFrames = opts.maxNetFrames || 30 * 60 * 20;
   const peerYourIds = opts.peerYourIds;      // ゲストごとの yourIds（省略時は空配列）
+  const onHostSend = opts.onHostSend;        // 各ホスト送信の直前に呼ばれる (peerId, msg)
+  const endedLoops = opts.endedLoops !== undefined ? opts.endedLoops : 5;  // ended 後ループ数（テスト用）
 
   LTS.rng.setSource(mulberry32(seed * 100 + count));
   const players = newPlayers(count);
@@ -109,6 +111,15 @@ function runNetMatch(opts) {
     onKick: opts.onKick
   });
 
+  // onHostSend ラップ（send 前に呼ばれる。テスト用に各送信メッセージを観測できる）
+  if (onHostSend) {
+    const _hostSend = hub.host.send;
+    hub.host.send = function (peerId, msg) {
+      onHostSend(peerId, msg);
+      _hostSend.call(hub.host, peerId, msg);
+    };
+  }
+
   for (let gi = 0; gi < guests; gi++) {
     hub.host.send(peerIds[gi], {
       type: 'init', version: '0.0.0',
@@ -147,7 +158,7 @@ function runNetMatch(opts) {
     }
     if (hostEnded) {
       endedExtraLoops++;
-      if (endedExtraLoops >= 5) break;
+      if (endedExtraLoops >= endedLoops) break;
     }
   }
 
@@ -160,6 +171,9 @@ function runNetMatch(opts) {
     takeCalls: host.stats.takeCalls,
     takeOnNonRide: host.stats.takeOnNonRide,
     waitFrames: host.stats.waitFrames,
+    holdSent: host.stats.holdSent,
+    resendSent: host.stats.resendSent,
+    keepAliveSent: host.stats.keepAliveSent,
     kicks: host.stats.kicks
   };
 

@@ -251,6 +251,36 @@ for (const count of COUNTS) {
 }
 console.log('(C) 試合数=' + (COUNTS.length * SEEDS.length * 2) + ' 欠落件数合計=' + caseCLostTotal + ' 比較件数=' + caseCCompared);
 
+// ---------- (C2) strict版回帰テスト（再送/holdで永久待機が解消するか）----------
+console.log('=== (C2) strict版回帰テスト ===');
+for (const count of COUNTS) {
+  for (const seed of SEEDS) {
+    var dropSetFrame = null;
+    var r = netsim.runNetMatch({
+      count, seed, guests: GUESTS,
+      syncMode: 'strict', hubSeed: 1,
+      maxNetFrames: MAX_NET_FRAMES,
+      syncEveryFrame: false, ackRequired: true,
+      peerYourIds: [[1], [2]],
+      onHostSend: function (peerId, msg) {
+        // hold/resend の観測（stats と併用）
+      },
+      faultScript: function (netFrame, hub, ctx) {
+        if (dropSetFrame === null && netFrame === 0) {
+          hub.setFault(1, 'down', { dropRate: 0.10 });
+          dropSetFrame = netFrame;
+        }
+      }
+    });
+    var raw = netsim.runRaw(count, seed);
+    check(JSON.stringify(pickResult(r)) === JSON.stringify(pickResult(raw)), '(C2) result 一致 count=' + count + ' seed=' + seed);
+    check(r.timedOut === false, '(C2) timedOut===false count=' + count + ' seed=' + seed);
+    check(r.stats.resendSent >= 1, '(C2) resendSent>=1 count=' + count + ' seed=' + seed + ' resendSent=' + r.stats.resendSent);
+    check(r.waitFrames > 0, '(C2) waitFrames>0 count=' + count + ' seed=' + seed + ' waitFrames=' + r.waitFrames);
+    console.log('    (C2) count=' + count + ' seed=' + seed + ' waitFrames=' + r.waitFrames + ' holdSent=' + r.stats.holdSent + ' resendSent=' + r.stats.resendSent + ' kicks=' + r.stats.kicks + ' timedOut=' + r.timedOut + ' ended=' + r.hostState.ended);
+  }
+}
+
 // ---------- (D) キック ----------
 console.log('=== (D) キック ===');
 
@@ -354,6 +384,74 @@ for (const seed of SEEDS) {
   check(r.timedOut === false, '(D3) timedOut===false count=3 seed=' + seed);
   check(JSON.stringify(pickResult(r)) === JSON.stringify(pickResult(raw)), '(D3) result 一致 count=3 seed=' + seed);
   console.log('    (D3) count=3 seed=' + seed + ' kicks=' + r.stats.kicks + ' ended=' + r.hostState.ended + ' frame=' + r.frame);
+}
+
+// ---------- (E) 他ゲスト保護: ゲスト1のupを40frame停止、待機中にゲスト2へholdが届く -----------
+console.log('=== (E) 他ゲスト保護 ===');
+for (const seed of SEEDS) {
+  var dropSetFrame = null;
+  var holdByPeer = {};
+  var r = netsim.runNetMatch({
+    count: 3, seed: seed, guests: 2,
+    syncMode: 'strict', hubSeed: 1,
+    maxNetFrames: MAX_NET_FRAMES,
+    syncEveryFrame: false, ackRequired: true,
+    peerYourIds: [[1], [2]],
+    onHostSend: function (peerId, msg) {
+      if (msg.type === 'hold') { holdByPeer[peerId] = (holdByPeer[peerId] || 0) + 1; }
+    },
+    faultScript: function (netFrame, hub, ctx) {
+      if (dropSetFrame === null && ctx.host.state.playFrame > 90) {
+        hub.stall(1, 'up', 40);  // ゲスト1のupを40frame停止（playing中に発動して待機を誘発）
+        dropSetFrame = netFrame;
+      }
+    }
+  });
+  var raw = netsim.runRaw(3, seed);
+  var p1hold = holdByPeer[1] || 0;
+  var p2hold = holdByPeer[2] || 0;
+  check(JSON.stringify(pickResult(r)) === JSON.stringify(pickResult(raw)), '(E) result 一致 seed=' + seed);
+  check(r.stats.kicks === 0, '(E) kicks===0 seed=' + seed + ' kicks=' + r.stats.kicks);
+  check(p1hold === 0, '(E) peer1宛てhold===0 (遅れた本人にはholdを送らない) seed=' + seed + ' p1hold=' + p1hold);
+  check(p2hold >= 1, '(E) peer2宛てhold>=1 (健全ゲストへholdを送る) seed=' + seed + ' p2hold=' + p2hold);
+  console.log('    (E) seed=' + seed + ' p1hold=' + p1hold + ' p2hold=' + p2hold + ' waitFrames=' + r.waitFrames + ' kicks=' + r.stats.kicks + ' ended=' + r.hostState.ended);
+}
+
+// ---------- (F) キック後keepAlive: kickedピアへ1秒おきにkeepAlive、ended後も送る ----------
+console.log('=== (F) キック後keepAlive ===');
+for (const seed of SEEDS) {
+  var dropSetFrame = null;
+  var keepAliveByPeer = {};
+  var kaAtEnd = null;
+  var r = netsim.runNetMatch({
+    count: 3, seed: seed, guests: 2,
+    syncMode: 'strict', hubSeed: 1,
+    maxNetFrames: MAX_NET_FRAMES,
+    syncEveryFrame: false, ackRequired: true,
+    peerYourIds: [[1], [2]],
+    endedLoops: 130,
+    onHostSend: function (peerId, msg) {
+      if (msg.type === 'keepAlive') { keepAliveByPeer[peerId] = (keepAliveByPeer[peerId] || 0) + 1; }
+    },
+    faultScript: function (netFrame, hub, ctx) {
+      if (dropSetFrame === null && ctx.host.state.playFrame > 90) {
+        hub.setFault(1, 'up', { dropRate: 1 });
+        dropSetFrame = netFrame;
+      }
+      if (ctx.host.state.ended && kaAtEnd === null) {
+        kaAtEnd = keepAliveByPeer[1] || 0;
+      }
+    }
+  });
+  var p1ka = keepAliveByPeer[1] || 0;
+  var p2ka = keepAliveByPeer[2] || 0;
+  check(r.stats.kicks === 1, '(F) kicks===1 seed=' + seed + ' kicks=' + r.stats.kicks);
+  check(r.hostState.ended === true, '(F) hostState.ended===true seed=' + seed);
+  check(p1ka >= 1, '(F) peer1宛てkeepAlive>=1 (キック後endedまでに送信) seed=' + seed + ' p1ka=' + p1ka);
+  check(p2ka === 0, '(F) peer2宛てkeepAlive===0 seed=' + seed + ' p2ka=' + p2ka);
+  check(p1ka > kaAtEnd, '(F) peer1宛てkeepAlive が ended 後も送信される (kaAtEnd=' + kaAtEnd + ' < p1ka=' + p1ka + ') seed=' + seed);
+  check(r.stats.keepAliveSent >= 1, '(F) keepAliveSent>=1 seed=' + seed + ' keepAliveSent=' + r.stats.keepAliveSent);
+  console.log('    (F) seed=' + seed + ' p1ka=' + p1ka + ' p2ka=' + p2ka + ' keepAliveSent=' + r.stats.keepAliveSent + ' kicks=' + r.stats.kicks + ' ended=' + r.hostState.ended);
 }
 
 // 最終判定
