@@ -454,6 +454,246 @@ for (const seed of SEEDS) {
   console.log('    (F) seed=' + seed + ' p1ka=' + p1ka + ' p2ka=' + p2ka + ' keepAliveSent=' + r.stats.keepAliveSent + ' kicks=' + r.stats.kicks + ' ended=' + r.hostState.ended);
 }
 
+// ---------- (G) クライアント異常: lost / kicked / hostDead 状態管理 ----------
+console.log('=== (G1) 健全なゲスト保護 ===');
+for (const seed of SEEDS) {
+  var dropSetFrame = null;
+  var r = netsim.runNetMatch({
+    count: 3, seed: seed, guests: 2,
+    syncMode: 'strict', hubSeed: 1,
+    maxNetFrames: MAX_NET_FRAMES,
+    syncEveryFrame: false, ackRequired: true,
+    peerYourIds: [[1], [2]],
+    faultScript: function (netFrame, hub, ctx) {
+      if (dropSetFrame === null && ctx.host.state.playFrame > 90) {
+        hub.stall(1, 'up', 50);
+        dropSetFrame = netFrame;
+      }
+    }
+  });
+  var h0 = r.linkHistory[0] || [];
+  var h1 = r.linkHistory[1] || [];
+  check(r.stats.kicks === 0, '(G1) kicks===0 seed=' + seed + ' kicks=' + r.stats.kicks);
+  check(h1.indexOf('lost') === -1, '(G1) ゲスト2(健全)にlostが出ない seed=' + seed + ' h1=' + JSON.stringify(h1));
+  check(h1.indexOf('kicked') === -1, '(G1) ゲスト2(健全)にkickedが出ない seed=' + seed + ' h1=' + JSON.stringify(h1));
+  check(h0.indexOf('hostDead') === -1, '(G1) ゲスト1にhostDeadが出ない seed=' + seed + ' h0=' + JSON.stringify(h0));
+  check(r.clients[0].linkState === 'ok', '(G1) ゲスト1はstall解除後にokへ復帰 seed=' + seed + ' linkState=' + r.clients[0].linkState);
+  check(JSON.stringify(pickResult(r)) === JSON.stringify(pickResult(netsim.runRaw(3, seed))), '(G1) result 一致 seed=' + seed);
+  console.log('    (G1) seed=' + seed + ' h0=' + JSON.stringify(h0) + ' h1=' + JSON.stringify(h1) + ' kicks=' + r.stats.kicks + ' linkState=' + r.clients[0].linkState + ' ended=' + r.hostState.ended);
+}
+
+console.log('=== (G2) キック本人 ===');
+for (const seed of SEEDS) {
+  var dropSetFrame = null;
+  var kickedMatchEndCalls = 0;
+  var hostLostCalls = 0;
+  var curFrame = 0;
+  var kickFrame = null;
+  var syncOkPeer1SentFrames = [];  // ゲスト1(ピア1) がクライアント側で送信した syncOk の netFrame
+  var r = netsim.runNetMatch({
+    count: 3, seed: seed, guests: 2,
+    syncMode: 'strict', hubSeed: 1,
+    maxNetFrames: MAX_NET_FRAMES,
+    syncEveryFrame: false, ackRequired: true,
+    peerYourIds: [[1], [2]],
+    clientOpts: {
+      onKickedMatchEnd: function () { kickedMatchEndCalls++; },
+      onHostLost: function () { hostLostCalls++; }
+    },
+    onClientSend: function (g, msg) {
+      if (g === 0 && msg.type === 'syncOk') syncOkPeer1SentFrames.push(curFrame);
+    },
+    faultScript: function (netFrame, hub, ctx) {
+      curFrame = netFrame;
+      if (kickFrame === null && ctx.clients[0].linkState === 'kicked') kickFrame = netFrame;
+      if (dropSetFrame === null && ctx.host.state.playFrame > 90) {
+        hub.setFault(1, 'up', { dropRate: 1 });
+        dropSetFrame = netFrame;
+      }
+    }
+  });
+  var h0 = r.linkHistory[0] || [];
+  var h1 = r.linkHistory[1] || [];
+  var lostIdx = h0.indexOf('lost');
+  var kickedIdx = h0.indexOf('kicked');
+  check(h0.indexOf('hostDead') === -1, '(G2) ゲスト1にhostDeadが出ない seed=' + seed + ' h0=' + JSON.stringify(h0));
+  check(kickedIdx >= 0, '(G2) ゲスト1にkickedが出る seed=' + seed + ' h0=' + JSON.stringify(h0));
+  check(lostIdx === -1 || lostIdx < kickedIdx, '(G2) ゲスト1 lostがkickedより先(または無し) seed=' + seed + ' h0=' + JSON.stringify(h0));
+  check(kickedMatchEndCalls === 1, '(G2) onKickedMatchEnd 1回 seed=' + seed + ' calls=' + kickedMatchEndCalls);
+  check(hostLostCalls === 0, '(G2) onHostLost は呼ばれない seed=' + seed + ' calls=' + hostLostCalls);
+  check(h1.indexOf('kicked') === -1 && h1.indexOf('lost') === -1, '(G2) ゲスト2はokのまま seed=' + seed + ' h1=' + JSON.stringify(h1));
+  check(kickFrame !== null, '(G2) kickFrame 検出 seed=' + seed);
+  check(syncOkPeer1SentFrames.every(function (f) { return f <= (kickFrame !== null ? kickFrame : -1); }), '(G2) キック後ゲスト1(syncOk)を送らない seed=' + seed + ' kickFrame=' + kickFrame + ' lastSyncOkSent=' + (syncOkPeer1SentFrames.length ? syncOkPeer1SentFrames[syncOkPeer1SentFrames.length - 1] : -1));
+  console.log('    (G2) seed=' + seed + ' h0=' + JSON.stringify(h0) + ' h1=' + JSON.stringify(h1) + ' kmEnd=' + kickedMatchEndCalls + ' hostLost=' + hostLostCalls + ' kickFrame=' + kickFrame + ' syncOkPeer1SentLast=' + (syncOkPeer1SentFrames.length ? syncOkPeer1SentFrames[syncOkPeer1SentFrames.length - 1] : -1) + ' kicks=' + r.stats.kicks + ' ended=' + r.hostState.ended);
+}
+
+console.log('=== (G2b) 単体: kicked後のsync/resync抑止 ===');
+{
+  // 3人分のゲーム状態を作り、makePlayers で SnapPlayer を用意する
+  LTS.rng.setSource(netsim.mulberry32(3 * 100 + 3));
+  var g2bPlayers = [];
+  for (var i = 0; i < 3; i++) g2bPlayers.push({ name: 'CPU-' + (i + 1), colorIdx: i, control: 'arrows', isHuman: false });
+  var g2bState = LTS.game.createGame({ count: 3, showPersonality: false, players: g2bPlayers });
+  var g2bStatic = g2bState.players.map(function (p) { return { id: p.id, name: p.name, colorIdx: p.colorIdx, color: p.color, isHuman: p.isHuman }; });
+  var g2bAck = g2bState.players.map(function () { return { pathLen: 0, spinLen: 0 }; });
+  var g2bSnap = LTS.snapshot.makePlayers(g2bState, g2bAck);
+
+  var g2bHub = LTS.transport.createLoopbackHub({ seed: 1 });
+  var g2bConn = g2bHub.connect();
+  var g2bPeer = g2bConn.peerId;
+
+  var g2bKickedEndCalls = 0, g2bHostLostCalls = 0, g2bSyncOkAfterKick = 0, g2bResyncAfterKick = 0;
+  var g2bKicked = false;
+  var g2bStates = [];
+  g2bHub.host.onMessage(function (pid, msg) {
+    if (msg.type === 'syncOk' && g2bKicked) g2bSyncOkAfterKick++;
+    if (msg.type === 'resync' && g2bKicked) g2bResyncAfterKick++;
+  });
+  var g2bClient = LTS.client.create({
+    transport: g2bConn.transport,
+    sendAck: true,
+    extrapolate: false,
+    onLinkChange: function (s) { g2bStates.push(s); if (s === 'kicked') g2bKicked = true; },
+    onKickedMatchEnd: function () { g2bKickedEndCalls++; },
+    onHostLost: function () { g2bHostLostCalls++; }
+  });
+
+  // init を送る
+  g2bHub.host.send(g2bPeer, { type: 'init', version: '0.0.0', players: g2bStatic, yourIds: [1], showPersonality: false });
+  g2bHub.pump();
+  g2bClient.tick(); g2bHub.pump();
+
+  // playing 中の sync(cycle=5) を送って frameInCycle を進める
+  var g2bSync5 = { type: 'sync', cycle: 5, frame: g2bState.frame, playFrame: g2bState.playFrame, countFrame: g2bState.countFrame, phase: 'playing', ended: false, winnerId: null, full: true, aborted: false, players: g2bSnap, events: [] };
+  g2bHub.host.send(g2bPeer, g2bSync5); g2bHub.pump();
+  g2bClient.tick(); g2bHub.pump();  // frameInCycle を進める
+
+  // hold も sync も送らず tick を進めて silentTicks を 59 まで上げる
+  for (var k = 0; k < 58; k++) { g2bClient.tick(); g2bHub.pump(); }
+
+  // kicked 化の直前: cycle=5 の ack を未送信・frameInCycle<3 にしておく。
+  //（通常 tick では frameInCycle が進み ack されてしまうため、単体テストとして状態を直接構成する）
+  g2bClient.frameInCycle = 2;
+  g2bClient.ackedCycle = 0;
+
+  // 60tick 目 → kicked になり、この tick で frameInCycle が 3 に達する
+  g2bClient.tick(); g2bHub.pump();
+  check(g2bClient.linkState === 'kicked', '(G2b) 60tick無音で kicked (linkState=' + g2bClient.linkState + ' states=' + JSON.stringify(g2bStates) + ')');
+  console.log('   [G2b] kick後: cycle=' + g2bClient.cycle + ' ackedCycle=' + g2bClient.ackedCycle + ' frameInCycle=' + g2bClient.frameInCycle + ' phase=' + g2bClient.phase);
+
+  // その後 cycle=6 の sync(ended:false) → 適用されない（cycle=5 のまま）
+  g2bHub.host.send(g2bPeer, { type: 'sync', cycle: 6, frame: g2bState.frame + 1, playFrame: g2bState.playFrame, countFrame: g2bState.countFrame, phase: 'playing', ended: false, winnerId: null, full: true, aborted: false, players: g2bSnap, events: [] });
+  g2bHub.pump();
+  g2bClient.tick(); g2bHub.pump();
+  check(g2bClient.cycle === 5, '(G2b) kicked中はcycle=6のsyncを適用しない (cycle=' + g2bClient.cycle + ')');
+
+  // tick を 10 回呼び、kicked 後に syncOk/resync が1件も増えないことを確認
+  var g2bBefore = g2bSyncOkAfterKick;
+  for (var t = 0; t < 10; t++) { g2bClient.tick(); g2bHub.pump(); }
+  check(g2bSyncOkAfterKick === 0, '(G2b) kicked後にsyncOkを送らない (count=' + g2bSyncOkAfterKick + ')');
+  check(g2bResyncAfterKick === 0, '(G2b) kicked後にresyncを送らない (count=' + g2bResyncAfterKick + ')');
+
+  // ended:true の sync → onKickedMatchEnd 1回 + view.ended===true
+  g2bHub.host.send(g2bPeer, { type: 'sync', cycle: 5, frame: g2bState.frame + 2, playFrame: g2bState.playFrame, countFrame: g2bState.countFrame, phase: 'playing', ended: true, winnerId: null, full: true, aborted: false, players: g2bSnap, events: [] });
+  g2bHub.pump();
+  g2bClient.tick(); g2bHub.pump();
+  check(g2bKickedEndCalls === 1, '(G2b) onKickedMatchEnd 1回 (calls=' + g2bKickedEndCalls + ')');
+  check(g2bClient.view.ended === true, '(G2b) ended syncで view.ended===true (ended=' + g2bClient.view.ended + ')');
+  check(g2bHostLostCalls === 0, '(G2b) onHostLost は呼ばれない (calls=' + g2bHostLostCalls + ')');
+
+  console.log('    (G2b) states=' + JSON.stringify(g2bStates) + ' cycle=' + g2bClient.cycle + ' kmEnd=' + g2bKickedEndCalls + ' syncOkAfterKick=' + g2bSyncOkAfterKick + ' resyncAfterKick=' + g2bResyncAfterKick + ' viewEnded=' + g2bClient.view.ended);
+}
+
+console.log('=== (G3) ホスト停止 ===');
+for (const seed of SEEDS) {
+  var disconnectFrame = null;
+  var hostLostCalls = 0;
+  var curFrame = 0;
+  var g3Transitions = [];  // {state, netFrame}（onLinkChange で遷移 netFrame を記録）
+  var r = netsim.runNetMatch({
+    count: 3, seed: seed, guests: 2,
+    syncMode: 'strict', hubSeed: 1,
+    maxNetFrames: MAX_NET_FRAMES,
+    syncEveryFrame: false, ackRequired: true,
+    peerYourIds: [[1], [2]],
+    clientOpts: {
+      onHostLost: function () { hostLostCalls++; },
+      onLinkChange: function (s) { g3Transitions.push({ state: s, netFrame: curFrame }); }
+    },
+    faultScript: function (netFrame, hub, ctx) {
+      curFrame = netFrame;
+      if (disconnectFrame === null && ctx.host.state.playFrame > 90) {
+        hub.disconnect(1);
+        disconnectFrame = netFrame;
+      }
+    }
+  });
+  var h0 = r.linkHistory[0] || [];
+  var h1 = r.linkHistory[1] || [];
+  var hostDeadT = null;
+  for (var ti = 0; ti < g3Transitions.length; ti++) {
+    if (g3Transitions[ti].state === 'hostDead') { hostDeadT = g3Transitions[ti]; break; }
+  }
+  check(h0.indexOf('hostDead') >= 0, '(G3) ゲスト1にhostDeadが出る seed=' + seed + ' h0=' + JSON.stringify(h0));
+  check(h0[0] === 'hostDead', '(G3) ゲスト1は切断直後に即座にhostDeadへ (onClose) seed=' + seed + ' h0=' + JSON.stringify(h0));
+  check(hostDeadT !== null && Math.abs(hostDeadT.netFrame - disconnectFrame) <= 2, '(G3) 切断→hostDead遷移が2frame以内 (disconnect=' + disconnectFrame + ' hostDead=' + (hostDeadT ? hostDeadT.netFrame : 'n/a') + ') seed=' + seed);
+  check(hostLostCalls === 1, '(G3) onHostLost 1回 seed=' + seed + ' calls=' + hostLostCalls);
+  check(h0[h0.length - 1] === 'hostDead', '(G3) ゲスト1はhostDeadで終了(後戻りなし) seed=' + seed + ' h0=' + JSON.stringify(h0));
+  check(h1.indexOf('hostDead') === -1, '(G3) ゲスト2はhostDeadにならない seed=' + seed + ' h1=' + JSON.stringify(h1));
+  check(r.clients[0].linkState === 'hostDead', '(G3) ゲスト1 linkState=hostDead seed=' + seed);
+  console.log('    (G3) seed=' + seed + ' h0=' + JSON.stringify(h0) + ' h1=' + JSON.stringify(h1) + ' disconnectFrame=' + disconnectFrame + ' hostDeadFrame=' + (hostDeadT ? hostDeadT.netFrame : 'n/a') + ' diff=' + (hostDeadT ? Math.abs(hostDeadT.netFrame - disconnectFrame) : 'n/a') + ' hostLost=' + hostLostCalls + ' ended=' + r.hostState.ended);
+}
+
+console.log('=== (G4) 5秒無音 ===');
+for (const seed of SEEDS) {
+  var silenceStart = null;
+  var curFrame = 0;
+  var transitions = []; // {state, netFrame}（2ゲストが同一タイミングで遷移するため重複あり）
+  var r = netsim.runNetMatch({
+    count: 3, seed: seed, guests: 2,
+    syncMode: 'strict', hubSeed: 1,
+    maxNetFrames: MAX_NET_FRAMES,
+    syncEveryFrame: false, ackRequired: false,  // ホストの待機/キックを発生させず、試合を継続させる
+    peerYourIds: [[1], [2]],
+    clientOpts: {
+      onLinkChange: function (state) {
+        transitions.push({ state: state, netFrame: curFrame });
+      }
+    },
+    faultScript: function (netFrame, hub, ctx) {
+      curFrame = netFrame;
+      if (silenceStart === null && ctx.host.state.playFrame > 60) {
+        hub.setFault('all', 'down', { dropRate: 1 });
+        silenceStart = netFrame;
+      }
+    }
+  });
+  var states = transitions.map(function (t) { return t.state; });
+  // 連続重複を除去（2ゲストが同じフレームに遷移するため）
+  var uniq = [];
+  for (var i = 0; i < states.length; i++) {
+    if (i === 0 || states[i] !== states[i - 1]) uniq.push(states[i]);
+  }
+  check(JSON.stringify(uniq) === JSON.stringify(['lost', 'kicked', 'hostDead']), '(G4) linkHistory(uniq)=[' + uniq + '] seed=' + seed);
+  check(silenceStart !== null, '(G4) 無音設定が行われた seed=' + seed);
+  var firstOf = function (st) {
+    for (var i = 0; i < transitions.length; i++) {
+      if (transitions[i].state === st) return transitions[i].netFrame;
+    }
+    return null;
+  };
+  var L = firstOf('lost');
+  var K = firstOf('kicked');
+  var H = firstOf('hostDead');
+  if (L !== null && K !== null && H !== null) {
+    check(Math.abs(L - (silenceStart + 30)) <= 5, '(G4) lost遷移 ≈ silence+30 (actual=' + (L - silenceStart) + ') seed=' + seed);
+    check(Math.abs(K - (silenceStart + 60)) <= 5, '(G4) kicked遷移 ≈ silence+60 (actual=' + (K - silenceStart) + ') seed=' + seed);
+    check(Math.abs(H - (silenceStart + 150)) <= 5, '(G4) hostDead遷移 ≈ silence+150 (actual=' + (H - silenceStart) + ') seed=' + seed);
+  }
+  check(r.clients[0].linkState === 'hostDead', '(G4) ゲスト1 linkState=hostDead seed=' + seed + ' states=' + JSON.stringify(states));
+  console.log('    (G4) seed=' + seed + ' states=' + JSON.stringify(states) + ' uniq=' + JSON.stringify(uniq) + ' silenceStart=' + silenceStart + ' LKH=' + JSON.stringify([L, K, H]) + ' diffs=' + JSON.stringify([L ? L - silenceStart : null, K ? K - silenceStart : null, H ? H - silenceStart : null]) + ' linkState=' + r.clients[0].linkState + ' ended=' + r.hostState.ended);
+}
+
 // 最終判定
 if (checks === 0) {
   check(false, '検証が1件も行われなかった');

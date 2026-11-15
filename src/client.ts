@@ -27,6 +27,24 @@ LTS.client = (function () {
     // 最後にresyncを送信したtickCount。-1で未送信。
     var lastResyncAt: number = -1;
 
+    // 連続無信号tick数（ホストからの sync/hold/keepAlive などの着信でリセット。lost/kicked 判定に使用）
+    var silentTicks: number = 0;
+    // 連続無任意信号tick数（hold/keepAlive/sync などあらゆる着信でリセット。hostDead 判定に使用）
+    var anySignalTicks: number = 0;
+    // kicked 中に ended の sync を受けて onKickedMatchEnd を通知済みか（1回だけ通知するため）
+    var kickedMatchEndNotified: boolean = false;
+
+    // linkState を遷移させる（後戻りしない。同じ状態なら何もしない）。
+    // hostDead へ遷移したときだけ onHostLost を1回呼ぶ。
+    function setLink(s: LTS.LinkState): void {
+      if (client.linkState === s) return;
+      client.linkState = s;
+      opts.onLinkChange?.(s);
+      if (s === 'hostDead') {
+        opts.onHostLost?.();
+      }
+    }
+
     // view は同一参照を保ち、中身だけ更新する。
     var view: LTS.ViewState = { frame: 0, countFrame: 0, ended: false, players: [] };
 
@@ -48,6 +66,7 @@ LTS.client = (function () {
     var client: InternalClient = {
       view: view,
       inited: false,
+      linkState: 'ok',
       yourIds: [],
       showPersonality: false,
       cycle: 0,
@@ -68,6 +87,18 @@ LTS.client = (function () {
       tick: function (): void {
         if (!client.inited) return;
         tickCount++;
+        // ホストからの無信号が続くと linkState を遷移させる（ok→lost→kicked→hostDead、後戻りなし）。
+        if (!client.view.ended && client.linkState !== 'hostDead') {
+          silentTicks++;
+          anySignalTicks++;
+        }
+        if (anySignalTicks >= LTS.config.CLIENT_HOST_DEAD_SEC * LTS.config.FPS) {
+          setLink('hostDead');
+        } else if (client.linkState !== 'kicked' && silentTicks >= LTS.config.CLIENT_KICKED_SEC * LTS.config.FPS) {
+          setLink('kicked');
+        } else if (client.linkState === 'ok' && silentTicks >= LTS.config.CLIENT_LOST_MSG_SEC * LTS.config.FPS) {
+          setLink('lost');
+        }
         if (gotSyncThisFrame) {
           gotSyncThisFrame = false;
           client.stalled = false;
@@ -82,8 +113,9 @@ LTS.client = (function () {
             client.stalled = !view.ended;
           }
         }
-        // needResync が true のとき、CYCLE_FRAMES tick 以上経過（または未送信）で resync を送る
-        if (client.needResync && !client.view.ended) {
+        // needResync が true のとき、CYCLE_FRAMES tick 以上経過（または未送信）で resync を送る。
+        // kicked 中は syncOk/resync を送信しない。
+        if (client.linkState !== 'kicked' && client.needResync && !client.view.ended) {
           if (lastResyncAt < 0 || tickCount - lastResyncAt >= LTS.config.CYCLE_FRAMES) {
             transport.send({ type: 'resync' });
             lastResyncAt = tickCount;
@@ -95,7 +127,7 @@ LTS.client = (function () {
 
         client.frameInCycle++;
 
-        if (sendAck && client.frameInCycle >= LTS.config.CYCLE_FRAMES && client.ackedCycle !== client.cycle) {
+        if (sendAck && client.linkState !== 'kicked' && client.frameInCycle >= LTS.config.CYCLE_FRAMES && client.ackedCycle !== client.cycle) {
           transport.send({ type: 'syncOk', cycle: client.cycle, input: client.heldInput, lens: client.ackLens() });
           client.ackedCycle = client.cycle;
           client.heldInput = 0;
@@ -121,6 +153,11 @@ LTS.client = (function () {
 
     // 受信ハンドラを登録する。
     transport.onMessage(function (msg: LTS.Msg): void {
+      // ホスト停止中は全メッセージを無視する。
+      if (client.linkState === 'hostDead') {
+        return;
+      }
+
       if (msg.type === 'init') {
         // --- init を受信 ---
         var initMsg = msg;
@@ -153,11 +190,32 @@ LTS.client = (function () {
         client.inited = true;
         extrapolatedSinceSync = 0;
         client.stalled = false;
+        // リンク状態とタイマーを初期化
+        silentTicks = 0;
+        anySignalTicks = 0;
+        kickedMatchEndNotified = false;
+        setLink('ok');
         return;
       }
 
-      // inited でなければ sync は無視する。
+      // inited でなければそれ以降は無視する。
       if (!client.inited) {
+        return;
+      }
+
+      if (msg.type === 'hold') {
+        // 着信あり：無音タイマーをリセットし、lost から ok に戻す（view/cycle は変更しない）。
+        silentTicks = 0;
+        anySignalTicks = 0;
+        if (client.linkState === 'lost') {
+          setLink('ok');
+        }
+        return;
+      }
+
+      if (msg.type === 'keepAlive') {
+        // 着信あり：anySignal タイマーだけリセット（silentTicks は戻さない）。
+        anySignalTicks = 0;
         return;
       }
 
@@ -171,6 +229,18 @@ LTS.client = (function () {
       // 最後に適用した sync の frame (lastSyncFrame) と比較する。
       if (syncMsg.frame < lastSyncFrame) {
         return;
+      }
+
+      // キック中は ended の sync だけ適用する。それ以外は無視（タイマーも戻さない）。
+      if (client.linkState === 'kicked') {
+        if (syncMsg.ended !== true) {
+          return;
+        }
+        // ended の sync：onKickedMatchEnd を1回だけ通知する。
+        if (!kickedMatchEndNotified) {
+          kickedMatchEndNotified = true;
+          opts.onKickedMatchEnd?.();
+        }
       }
 
       // cycle が変更された場合は frameInCycle をリセットしてから cycle を更新する。
@@ -234,6 +304,20 @@ LTS.client = (function () {
           onEvent(ev, syncMsg.frame);
         }
       }
+
+      // キックでなければタイマーをリセットし、lost から ok に戻す。
+      if (client.linkState !== 'kicked') {
+        silentTicks = 0;
+        anySignalTicks = 0;
+        if (client.linkState === 'lost') {
+          setLink('ok');
+        }
+      }
+    });
+
+    // 切断（ホスト停止）検出：transport.onClose があれば hostDead へ遷移させる。
+    transport.onClose(function (): void {
+      setLink('hostDead');
     });
 
     return client;

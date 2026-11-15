@@ -76,17 +76,49 @@ function runNetMatch(opts) {
 
   const hub = LTS.transport.createLoopbackHub({ seed: hubSeed });
 
+  // onHostMessage ラップ（ホストが受信したメッセージを観測：クライアント→ホスト方向）。
+  // host.create 内で transport.onMessage を呼ぶため、host 作成の前にラップを適用する必要がある。
+  if (opts.onHostMessage) {
+    const _hostOnMessage = hub.host.onMessage;
+    hub.host.onMessage = function (cb) {
+      _hostOnMessage(function (peerId, msg) {
+        opts.onHostMessage(peerId, msg);
+        cb(peerId, msg);
+      });
+    };
+  }
+
   const conns = [];
   const clients = [];
   const peerIds = [];
+  // ゲストごとの linkState 遷移履歴（onLinkChange で記録）
+  const linkHistory = [];
+  for (let g = 0; g < guests; g++) linkHistory.push([]);
   for (let g = 0; g < guests; g++) {
     const conn = hub.connect();
     peerIds.push(conn.peerId);
-    const client = LTS.client.create({
+    // opts.clientOpts をマージし、onLinkChange は履歴記録用にラップする
+    const guestClientOpts = {
       transport: conn.transport,
       sendAck: true,
-      extrapolate: true
-    });
+      extrapolate: true,
+      ...(opts.clientOpts || {}),
+      onLinkChange: function (state) {
+        linkHistory[g].push(state);
+        if (opts.clientOpts && opts.clientOpts.onLinkChange) {
+          opts.clientOpts.onLinkChange(state);
+        }
+      }
+    };
+    const client = LTS.client.create(guestClientOpts);
+    // クライアント→ホスト方向の送信を観測（ホスト側の onMessage は up 方向の欠落でマスクされうるため）
+    if (opts.onClientSend) {
+      const _clientSend = conn.transport.send;
+      conn.transport.send = function (msg) {
+        opts.onClientSend(g, msg);
+        _clientSend.call(conn.transport, msg);
+      };
+    }
     conns.push(conn);
     clients.push(client);
   }
@@ -185,6 +217,7 @@ function runNetMatch(opts) {
     needResyncEver: needResyncEver,
     syncApplied: clients.map(function (c) { return c.syncApplied; }),
     guestViews: clients.map(function (c) { return JSON.parse(JSON.stringify(c.view)); }),
+    linkHistory: linkHistory,
     hostState: host.state,
     host, clients
   };

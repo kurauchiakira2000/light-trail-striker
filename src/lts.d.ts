@@ -28,6 +28,9 @@ declare namespace LTS {
 
   interface Point { x: number; y: number; }
 
+// 通信リンク状態：ok=正常 / lost=メッセージ途切れ / kicked=キック判定 / hostDead=ホスト停止判定（状態は後戻りしない）
+type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
+
   // rules.js: 旋回・セル位置計算の共通ルール
   interface Rules {
     cellOf(v: number): number;
@@ -476,6 +479,7 @@ declare namespace LTS {
     needResync: boolean;             // applyPlayers が false を返した(取りこぼし)ときに true(段階4で使用)
     stalled: boolean;                // 補間上限に達して view を止めている間 true。sync 適用で false。
     syncApplied: number;             // sync を view に適用した累計回数（init でリセットしない）
+    linkState: LinkState;            // 通信リンク状態（ok / lost / kicked / hostDead。状態は後戻りしない）
     setInput(rel: RelInput): void;   // 入力を保持。0 は無視、-1/1 は上書き(cycle 内で最後の入力が勝つ)
     tick(): void;                    // 1frameに1回、トランスポートの pump 後に呼ぶ
     // 確認済みの path/spin の長さをクライアントごとに返す（ack 作成用）
@@ -486,6 +490,9 @@ declare namespace LTS {
     onEvent?: (ev: GameEvent, frame: number) => void;   // 音・旋回エフェクト等の通知先
     sendAck?: boolean;                                   // 既定 true
     extrapolate?: boolean;                               // 補間を有効にするか(既定 true)
+    onLinkChange?: (state: LinkState) => void;           // linkState 遷移時通知
+    onKickedMatchEnd?: () => void;                       // キック中に ended の sync を受信した際に1回通知
+    onHostLost?: () => void;                             // hostDead 遷移時に1回通知
   }
   interface ClientModule {
     create(opts: ClientOptions): GameClient;
