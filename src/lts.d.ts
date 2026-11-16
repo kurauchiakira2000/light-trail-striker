@@ -20,6 +20,7 @@ interface Window {
     host?: HostModule;
     session?: SessionModule;
     extrapolate?: Extrapolate;
+    roomlink?: RoomLinkModule;
   };
   webkitAudioContext?: typeof AudioContext;
 }
@@ -538,6 +539,13 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     // view を1frameぶん補間で進める(host の advance と同じ順序。旋回確定・衝突判定・誘発爆発はしない)。
     step(view: ViewState, phase: 'countdown' | 'playing' | 'ended'): void;
   }
+
+  // 部屋の生存確認（段階4-6）
+  interface RoomHost { addPeer(peerId: number): void; removePeer(peerId: number): void; tick(): void; peerLastAckAt(peerId: number): number; kickedCount(): number; destroy(): void; }
+  interface RoomGuest { tick(): void; hostLost(): boolean; destroy(): void; }
+  interface RoomHostOptions { transport: HostTransport; now: () => number; onKick?: (peerId: number) => void; }
+  interface RoomGuestOptions { transport: ClientTransport; now: () => number; onHostLost?: () => void; }
+  interface RoomLinkModule { createHost(opts: RoomHostOptions): RoomHost; createGuest(opts: RoomGuestOptions): RoomGuest; }
 }
 
 // LTS 全体の値としての型（window.LTS への代入およびプロパティアクセス用）
@@ -561,4 +569,5 @@ declare var LTS: {
   host?: HostModule;
   session?: SessionModule;
   extrapolate?: Extrapolate;
+  roomlink?: RoomLinkModule;
 };
