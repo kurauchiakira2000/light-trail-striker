@@ -269,6 +269,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
   interface Main {
     startGame(s: { count: number; showPersonality: boolean; players: PlayerRowData[] }): void;
     stop(): void;
+    getSession(): LTS.GameSession | null;  // デバッグ・手動確認用
   }
 
   // ui.js rowData: スロット毎のプレイヤー設定

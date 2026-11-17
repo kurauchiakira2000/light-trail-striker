@@ -15,9 +15,12 @@ LTS.main = (function () {
     var paused = false; // 一時停止状態（[ESC] でトグル）
     var acc = 0;
     var last = 0;
+    var shownLink = 'ok'; // リンク通知の前回表示状態
     /* ---------------- ゲーム開始 ---------------- */
     function startGame(s) {
         console.clear(); // ゲームスタート時にコンソールをクリア
+        LTS.ui.clearNotices(); // 通知をクリア
+        shownLink = 'ok'; // リンク通知状態をリセット
         settings = s;
         // Web Audio はユーザー操作（スタート押下）で初期化
         if (LTS.audio) {
@@ -58,7 +61,11 @@ LTS.main = (function () {
     }
     /* ---------------- 勝敗処理 ---------------- */
     function onGameEnd() {
-        if (session.state.winner) {
+        if (session.state.aborted) {
+            // 試合中断（通信異常）：戦績に反映しない
+            LTS.ui.setResult('試合中断（通信異常）');
+        }
+        else if (session.state.winner) {
             LTS.ui.recordWin(session.state.winner.name);
             LTS.ui.setResult(session.state.winner.name + ' の勝利！');
         }
@@ -70,6 +77,11 @@ LTS.main = (function () {
     // ゲーム内イベントを audio / render へ dispatch する。
     // turn は audio が無くても処理。それ以外は audio が無ければスキップ。
     function onGameEvent(ev, frame) {
+        if (ev.type === 'kick') {
+            var kp = settings ? settings.players[ev.id] : undefined;
+            LTS.ui.showVanishNotice(kp ? kp.name : ('プレイヤー' + (ev.id + 1)));
+            return; // kick はここで処理を終了（engineStop は別 case で音を停止）
+        }
         if (!LTS.audio && ev.type !== 'turn')
             return;
         switch (ev.type) {
@@ -118,6 +130,17 @@ LTS.main = (function () {
                 }
                 if (acc >= DT_MS)
                     acc = 0; // 追いつかない場合は積算をリセット（スパイラル防止）
+                // リンク状態の変化を通知（変化時のみ）
+                var curLink = session.client.linkState;
+                if (curLink !== shownLink) {
+                    shownLink = curLink;
+                    if (curLink === 'ok') {
+                        LTS.ui.hideLinkNotice();
+                    }
+                    else {
+                        LTS.ui.showLinkNotice(curLink);
+                    }
+                }
                 if (session.state.ended && !session.state.resultShown) {
                     session.state.resultShown = true;
                     onGameEnd();
@@ -146,13 +169,23 @@ LTS.main = (function () {
         requestAnimationFrame(loop);
     }
     // 控室へ戻った時などにループを停止する
-    function stop() { running = false; session = null; viewports = []; }
+    function stop() {
+        running = false;
+        session = null;
+        viewports = [];
+        LTS.ui.clearNotices(); // 控室へ戻る際に通知を消去
+        shownLink = 'ok'; // リンク通知状態をリセット
+    }
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', boot);
     }
     else {
         boot();
     }
-    return { startGame: startGame, stop: stop };
+    // デバッグ・手動確認用。現在の GameSession を返す（未開始時は null）。
+    function getSession() {
+        return session;
+    }
+    return { startGame: startGame, stop: stop, getSession: getSession };
 })();
 //# sourceMappingURL=main.js.map
