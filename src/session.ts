@@ -1,5 +1,5 @@
 /* ============================================================
- * session.js - ゲームセッション（通信用。未使用・挙動不変）
+ * Hub + client(sendAck:false, extrapolate:false) + host(syncEveryFrame:true, ackRequired:false, remoteControl:false) によるローカル単独プレイ用セッション。main.ts から使用。ネットワーク対応時の土台。
  *
  * ホスト端末は毎frame sync のクライアントを介して描画する。
  * 人間入力は driver が直接読む(remote 不使用)。

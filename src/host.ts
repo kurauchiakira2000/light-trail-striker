@@ -359,7 +359,6 @@ LTS.host = (function () {
         }
       }
 
-      var anySent = false;
       for (var pi = 0; pi < peers.length; pi++) {
         var peer = peers[pi];
         var sendSync = false;
@@ -451,7 +450,7 @@ LTS.host = (function () {
           if (peers[i].peerId === peerId) return peers[i].lastAckCycle;
         }
         return 0;
-      },
+      }
     };
   }
 
