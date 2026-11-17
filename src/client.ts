@@ -75,6 +75,7 @@ LTS.client = (function () {
       needResync: false,
       stalled: false,
       syncApplied: 0,
+      rejectedMsgs: 0,
       heldInput: 0,
       frameInCycle: 0,
       ackedCycle: 0,
@@ -157,6 +158,19 @@ LTS.client = (function () {
       if (client.linkState === 'hostDead') {
         return;
       }
+      try {
+        // メッセージサイズ（stringify 例外/undefined は Infinity で拒否）
+        var bytes: number = Infinity;
+        try {
+          bytes = JSON.stringify(msg).length;
+        } catch (e) {
+          bytes = Infinity;
+        }
+        var r = LTS.validate.checkDown(msg, bytes);
+        if (!r.ok) {
+          client.rejectedMsgs++;
+          return;
+        }
 
       if (msg.type === 'init') {
         // --- init を受信 ---
@@ -312,6 +326,10 @@ LTS.client = (function () {
         if (client.linkState === 'lost') {
           setLink('ok');
         }
+      }
+      } catch (e) {
+        // 予期しない例外も破棄扱い（クライアントを落とさない）
+        client.rejectedMsgs++;
       }
     });
 

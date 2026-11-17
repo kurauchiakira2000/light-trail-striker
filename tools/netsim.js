@@ -10,7 +10,7 @@ function loadLTS() {
   loaded = true;
   globalThis.window = globalThis;
   globalThis.LTS = {};
-  const FILES = ['config.js', 'rules.js', 'rng.js', 'ai.js', 'game.js', 'driver.js', 'protocol.js', 'snapshot.js', 'transport.js', 'extrapolate.js', 'client.js', 'host.js'];
+  const FILES = ['config.js', 'rules.js', 'rng.js', 'ai.js', 'game.js', 'driver.js', 'protocol.js', 'snapshot.js', 'transport.js', 'extrapolate.js', 'validate.js', 'client.js', 'host.js'];
   for (const f of FILES) require(path.join(OUT_DIR, f));
 }
 
@@ -140,6 +140,7 @@ function runNetMatch(opts) {
     peers,
     syncMode,
     graceCycles,
+    now: function () { return frameClock; },  // ネットフレーム毎に進める偽時計（ヘッドレス高速実行でレート制限が誤作動しないよう）
     onKick: opts.onKick
   });
 
@@ -167,9 +168,11 @@ function runNetMatch(opts) {
   let endedExtraLoops = 0;
   var needResyncEver = [];
   for (var g = 0; g < guests; g++) needResyncEver.push(false);
+  var frameClock = 0;  // シミュレーション時刻（ms）。1 netFrame あたり約33ms（30fps）進める。
 
   for (let netFrame = 0; netFrame < maxNetFrames; netFrame++) {
     netFrames = netFrame + 1;
+    frameClock += 33;  // 約30fps でシミュレーション時刻を進める
     hub.frameTick();
     hub.pump();
     host.tick();

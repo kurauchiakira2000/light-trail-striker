@@ -59,6 +59,7 @@ LTS.client = (function () {
             needResync: false,
             stalled: false,
             syncApplied: 0,
+            rejectedMsgs: 0,
             heldInput: 0,
             frameInCycle: 0,
             ackedCycle: 0,
@@ -146,150 +147,169 @@ LTS.client = (function () {
             if (client.linkState === 'hostDead') {
                 return;
             }
-            if (msg.type === 'init') {
-                // --- init を受信 ---
-                var initMsg = msg;
-                // view.players を id 順に newViewPlayer で作る（ビューを置き換えず中身を更新）
-                var newPlayers = [];
-                for (var i = 0; i < initMsg.players.length; i++) {
-                    newPlayers.push(LTS.snapshot.newViewPlayer(initMsg.players[i]));
+            try {
+                // メッセージサイズ（stringify 例外/undefined は Infinity で拒否）
+                var bytes = Infinity;
+                try {
+                    bytes = JSON.stringify(msg).length;
                 }
-                view.players = newPlayers;
-                client.yourIds = copyNumberArray(initMsg.yourIds);
-                client.showPersonality = initMsg.showPersonality;
-                client.frameInCycle = 0;
-                client.ackedCycle = 0;
-                client.heldInput = 0;
-                client.cycle = 0;
-                client.phase = 'countdown';
-                client.winnerId = null;
-                client.needResync = false;
-                lastSyncFrame = -1;
-                view.frame = 0;
-                view.countFrame = 0;
-                view.ended = false;
-                // confirmedPath/confirmedSpin を初期化
-                confirmedPath = [];
-                confirmedSpin = [];
-                for (var i = 0; i < initMsg.players.length; i++) {
-                    confirmedPath.push(0);
-                    confirmedSpin.push(0);
+                catch (e) {
+                    bytes = Infinity;
                 }
-                client.inited = true;
-                extrapolatedSinceSync = 0;
-                client.stalled = false;
-                // リンク状態とタイマーを初期化
-                silentTicks = 0;
-                anySignalTicks = 0;
-                kickedMatchEndNotified = false;
-                setLink('ok');
-                return;
-            }
-            // inited でなければそれ以降は無視する。
-            if (!client.inited) {
-                return;
-            }
-            if (msg.type === 'hold') {
-                // 着信あり：無音タイマーをリセットし、lost から ok に戻す（view/cycle は変更しない）。
-                silentTicks = 0;
-                anySignalTicks = 0;
-                if (client.linkState === 'lost') {
-                    setLink('ok');
-                }
-                return;
-            }
-            if (msg.type === 'keepAlive') {
-                // 着信あり：anySignal タイマーだけリセット（silentTicks は戻さない）。
-                anySignalTicks = 0;
-                return;
-            }
-            if (msg.type !== 'sync') {
-                return;
-            }
-            var syncMsg = msg;
-            // 古いメッセージなら無視する。view.frame は補間で進むため、
-            // 最後に適用した sync の frame (lastSyncFrame) と比較する。
-            if (syncMsg.frame < lastSyncFrame) {
-                return;
-            }
-            // キック中は ended の sync だけ適用する。それ以外は無視（タイマーも戻さない）。
-            if (client.linkState === 'kicked') {
-                if (syncMsg.ended !== true) {
+                var r = LTS.validate.checkDown(msg, bytes);
+                if (!r.ok) {
+                    client.rejectedMsgs++;
                     return;
                 }
-                // ended の sync：onKickedMatchEnd を1回だけ通知する。
-                if (!kickedMatchEndNotified) {
-                    kickedMatchEndNotified = true;
-                    (_a = opts.onKickedMatchEnd) === null || _a === void 0 ? void 0 : _a.call(opts);
-                }
-            }
-            // cycle が変更された場合は frameInCycle をリセットしてから cycle を更新する。
-            // phase が 'countdown' のあいだの cycle=0 同士では何も起きない。
-            if (syncMsg.cycle !== client.cycle) {
-                if (!(client.phase === 'countdown' && client.cycle === 0 && syncMsg.cycle === 0)) {
+                if (msg.type === 'init') {
+                    // --- init を受信 ---
+                    var initMsg = msg;
+                    // view.players を id 順に newViewPlayer で作る（ビューを置き換えず中身を更新）
+                    var newPlayers = [];
+                    for (var i = 0; i < initMsg.players.length; i++) {
+                        newPlayers.push(LTS.snapshot.newViewPlayer(initMsg.players[i]));
+                    }
+                    view.players = newPlayers;
+                    client.yourIds = copyNumberArray(initMsg.yourIds);
+                    client.showPersonality = initMsg.showPersonality;
                     client.frameInCycle = 0;
+                    client.ackedCycle = 0;
+                    client.heldInput = 0;
+                    client.cycle = 0;
+                    client.phase = 'countdown';
+                    client.winnerId = null;
+                    client.needResync = false;
+                    lastSyncFrame = -1;
+                    view.frame = 0;
+                    view.countFrame = 0;
+                    view.ended = false;
+                    // confirmedPath/confirmedSpin を初期化
+                    confirmedPath = [];
+                    confirmedSpin = [];
+                    for (var i = 0; i < initMsg.players.length; i++) {
+                        confirmedPath.push(0);
+                        confirmedSpin.push(0);
+                    }
+                    client.inited = true;
+                    extrapolatedSinceSync = 0;
+                    client.stalled = false;
+                    // リンク状態とタイマーを初期化
+                    silentTicks = 0;
+                    anySignalTicks = 0;
+                    kickedMatchEndNotified = false;
+                    setLink('ok');
+                    return;
                 }
-                client.cycle = syncMsg.cycle;
-            }
-            // view の各項目を msg から更新する。
-            lastSyncFrame = syncMsg.frame;
-            view.frame = syncMsg.frame;
-            view.countFrame = syncMsg.countFrame;
-            view.ended = syncMsg.ended;
-            client.phase = syncMsg.phase;
-            client.winnerId = syncMsg.winnerId;
-            // 今回の tick で sync を適用した
-            gotSyncThisFrame = true;
-            extrapolatedSinceSync = 0;
-            client.stalled = false;
-            client.syncApplied++;
-            // applyPlayers の結果で needResync を更新。
-            // full===true かつ applyPlayers が true を返したら needResync=false にする。
-            // full===false の場合は needResync を変更しない（false に戻さない）。
-            var applied = LTS.snapshot.applyPlayers(view, syncMsg.players);
-            if (syncMsg.full === true && applied) {
-                client.needResync = false;
-                lastResyncAt = -1;
-            }
-            else if (!applied) {
-                client.needResync = true;
-            }
-            // 確認済み長を記録（applyPlayers の直後）
-            confirmedPath = [];
-            confirmedSpin = [];
-            for (var i = 0; i < view.players.length; i++) {
-                var vp = view.players[i];
-                confirmedPath.push(vp.path.length);
-                confirmedSpin.push(vp.spinCells === null ? 0 : vp.spinCells.length);
-            }
-            // events を順に見て通知する（applyPlayers の後）。
-            // type が 'turn' のものは ev.id が yourIds に含まれる場合だけ、
-            // それ以外の type はすべて通知する。
-            if (onEvent) {
-                for (var i = 0; i < syncMsg.events.length; i++) {
-                    var ev = syncMsg.events[i];
-                    if (ev.type === 'turn') {
-                        var isYours = false;
-                        for (var j = 0; j < client.yourIds.length; j++) {
-                            if (client.yourIds[j] === ev.id) {
-                                isYours = true;
-                                break;
+                // inited でなければそれ以降は無視する。
+                if (!client.inited) {
+                    return;
+                }
+                if (msg.type === 'hold') {
+                    // 着信あり：無音タイマーをリセットし、lost から ok に戻す（view/cycle は変更しない）。
+                    silentTicks = 0;
+                    anySignalTicks = 0;
+                    if (client.linkState === 'lost') {
+                        setLink('ok');
+                    }
+                    return;
+                }
+                if (msg.type === 'keepAlive') {
+                    // 着信あり：anySignal タイマーだけリセット（silentTicks は戻さない）。
+                    anySignalTicks = 0;
+                    return;
+                }
+                if (msg.type !== 'sync') {
+                    return;
+                }
+                var syncMsg = msg;
+                // 古いメッセージなら無視する。view.frame は補間で進むため、
+                // 最後に適用した sync の frame (lastSyncFrame) と比較する。
+                if (syncMsg.frame < lastSyncFrame) {
+                    return;
+                }
+                // キック中は ended の sync だけ適用する。それ以外は無視（タイマーも戻さない）。
+                if (client.linkState === 'kicked') {
+                    if (syncMsg.ended !== true) {
+                        return;
+                    }
+                    // ended の sync：onKickedMatchEnd を1回だけ通知する。
+                    if (!kickedMatchEndNotified) {
+                        kickedMatchEndNotified = true;
+                        (_a = opts.onKickedMatchEnd) === null || _a === void 0 ? void 0 : _a.call(opts);
+                    }
+                }
+                // cycle が変更された場合は frameInCycle をリセットしてから cycle を更新する。
+                // phase が 'countdown' のあいだの cycle=0 同士では何も起きない。
+                if (syncMsg.cycle !== client.cycle) {
+                    if (!(client.phase === 'countdown' && client.cycle === 0 && syncMsg.cycle === 0)) {
+                        client.frameInCycle = 0;
+                    }
+                    client.cycle = syncMsg.cycle;
+                }
+                // view の各項目を msg から更新する。
+                lastSyncFrame = syncMsg.frame;
+                view.frame = syncMsg.frame;
+                view.countFrame = syncMsg.countFrame;
+                view.ended = syncMsg.ended;
+                client.phase = syncMsg.phase;
+                client.winnerId = syncMsg.winnerId;
+                // 今回の tick で sync を適用した
+                gotSyncThisFrame = true;
+                extrapolatedSinceSync = 0;
+                client.stalled = false;
+                client.syncApplied++;
+                // applyPlayers の結果で needResync を更新。
+                // full===true かつ applyPlayers が true を返したら needResync=false にする。
+                // full===false の場合は needResync を変更しない（false に戻さない）。
+                var applied = LTS.snapshot.applyPlayers(view, syncMsg.players);
+                if (syncMsg.full === true && applied) {
+                    client.needResync = false;
+                    lastResyncAt = -1;
+                }
+                else if (!applied) {
+                    client.needResync = true;
+                }
+                // 確認済み長を記録（applyPlayers の直後）
+                confirmedPath = [];
+                confirmedSpin = [];
+                for (var i = 0; i < view.players.length; i++) {
+                    var vp = view.players[i];
+                    confirmedPath.push(vp.path.length);
+                    confirmedSpin.push(vp.spinCells === null ? 0 : vp.spinCells.length);
+                }
+                // events を順に見て通知する（applyPlayers の後）。
+                // type が 'turn' のものは ev.id が yourIds に含まれる場合だけ、
+                // それ以外の type はすべて通知する。
+                if (onEvent) {
+                    for (var i = 0; i < syncMsg.events.length; i++) {
+                        var ev = syncMsg.events[i];
+                        if (ev.type === 'turn') {
+                            var isYours = false;
+                            for (var j = 0; j < client.yourIds.length; j++) {
+                                if (client.yourIds[j] === ev.id) {
+                                    isYours = true;
+                                    break;
+                                }
+                            }
+                            if (!isYours) {
+                                continue;
                             }
                         }
-                        if (!isYours) {
-                            continue;
-                        }
+                        onEvent(ev, syncMsg.frame);
                     }
-                    onEvent(ev, syncMsg.frame);
+                }
+                // キックでなければタイマーをリセットし、lost から ok に戻す。
+                if (client.linkState !== 'kicked') {
+                    silentTicks = 0;
+                    anySignalTicks = 0;
+                    if (client.linkState === 'lost') {
+                        setLink('ok');
+                    }
                 }
             }
-            // キックでなければタイマーをリセットし、lost から ok に戻す。
-            if (client.linkState !== 'kicked') {
-                silentTicks = 0;
-                anySignalTicks = 0;
-                if (client.linkState === 'lost') {
-                    setLink('ok');
-                }
+            catch (e) {
+                // 予期しない例外も破棄扱い（クライアントを落とさない）
+                client.rejectedMsgs++;
             }
         });
         // 切断（ホスト停止）検出：transport.onClose があれば hostDead へ遷移させる。

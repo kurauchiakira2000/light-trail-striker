@@ -481,6 +481,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     needResync: boolean;             // applyPlayers が false を返した(取りこぼし)ときに true(段階4で使用)
     stalled: boolean;                // 補間上限に達して view を止めている間 true。sync 適用で false。
     syncApplied: number;             // sync を view に適用した累計回数（init でリセットしない）
+    rejectedMsgs: number;            // チェックで拒否された受信メッセージ累計
     linkState: LinkState;            // 通信リンク状態（ok / lost / kicked / hostDead。状態は後戻りしない）
     setInput(rel: RelInput): void;   // 入力を保持。0 は無視、-1/1 は上書き(cycle 内で最後の入力が勝つ)
     tick(): void;                    // 1frameに1回、トランスポートの pump 後に呼ぶ
@@ -509,13 +510,14 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     version?: string;              // 既定 '0.0.0'
     syncMode?: 'strict' | 'grace'; // 既定 LTS.config.SYNC_MODE
     graceCycles?: number;          // 既定 LTS.config.SYNC_GRACE_CYCLES
+    now?: () => number;            // 既定 Date.now。レートリミッタ用の時計
     onKick?: (peerId: number, ids: number[]) => void;  // ピアキック時通知 (peerId, キック対象 yourIds のコピー)
   }
   interface GameHost {
     state: GameState;
     tick(): void;                  // 1frame進める(sync の送信を含む)
     remote: RemoteInput;           // 受信入力の取り出し口(driver に渡す)
-    stats: { syncSent: number; syncOkAccepted: number; syncOkRejected: number; takeCalls: number; takeOnNonRide: number; waitFrames: number; kicks: number; holdSent: number; resendSent: number; keepAliveSent: number };
+    stats: { syncSent: number; syncOkAccepted: number; syncOkRejected: number; rejectedMsgs: number; rateLimited: number; takeCalls: number; takeOnNonRide: number; waitFrames: number; kicks: number; holdSent: number; resendSent: number; keepAliveSent: number };
     waiting(): boolean;            // 直近の tick が待機だったか
     peerAckCycle(peerId: number): number;  // そのピアの lastAckCycle を返す(テスト用)
   }

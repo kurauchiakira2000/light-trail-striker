@@ -4,7 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const OUT_DIR = path.join(__dirname, '..', 'js');
-const FILES = ['config.js', 'rules.js', 'rng.js', 'ai.js', 'game.js', 'driver.js', 'protocol.js', 'snapshot.js', 'transport.js', 'extrapolate.js', 'client.js', 'host.js'];
+const FILES = ['config.js', 'rules.js', 'rng.js', 'ai.js', 'game.js', 'driver.js', 'protocol.js', 'snapshot.js', 'transport.js', 'extrapolate.js', 'validate.js', 'client.js', 'host.js'];
 // ブラウザ環境の最小限の代用(ソースは `window.LTS = window.LTS || {}` で始まるため)
 globalThis.window = globalThis;
 globalThis.LTS = {};
@@ -156,13 +156,15 @@ function runValidation(seed) {
   const cycle = host.state.cycle;
   const acceptedBefore = host.stats.syncOkAccepted;
   const rejectedBefore = host.stats.syncOkRejected;
+  const rejectedMsgsBefore = host.stats.rejectedMsgs;
   // 不正な syncOk をホスト宛てトランスポートから直接送信
   conn.transport.send({ type: 'syncOk', input: 5, cycle: cycle });
   conn.transport.send({ type: 'syncOk', input: 'left', cycle: cycle });
   conn.transport.send({ type: 'syncOk', input: 1, cycle: cycle + 1000 });
   conn.transport.send({ type: 'syncOk', input: 1, cycle: 'notanumber' });
   hub.pump();
-  check(host.stats.syncOkRejected === rejectedBefore + 4, '(C) 不正 syncOk がすべて破棄されること rejected=' + host.stats.syncOkRejected + ' before=' + rejectedBefore);
+  check(host.stats.rejectedMsgs - rejectedMsgsBefore === 3, '(C) rejectedMsgs 増分===3 (rejectedMsgs=' + host.stats.rejectedMsgs + ' before=' + rejectedMsgsBefore + ')');
+  check(host.stats.syncOkRejected - rejectedBefore === 1, '(C) syncOkRejected 増分===1 (syncOkRejected=' + host.stats.syncOkRejected + ' before=' + rejectedBefore + ')');
   check(host.stats.syncOkAccepted === acceptedBefore, '(C) 不正 syncOk で accepted が増えないこと accepted=' + host.stats.syncOkAccepted + ' before=' + acceptedBefore);
   // なりすまし: playerId のような余分な項目は無視され peerId の担当(0)としてだけ扱われる
   conn.transport.send({ type: 'syncOk', input: 1, cycle: cycle, playerId: 999 });
@@ -351,11 +353,16 @@ function runNormalOperation(count, seed) {
     players.push({ name: 'CPU-' + (i + 1), colorIdx: i, control: 'arrows', isHuman: false });
   }
   const settings = { count, showPersonality: false, players };
+  // レートリミッタ用の時計。ヘッドレスは壁時計(Date.now)より高速に進行するため、
+  // 同一ミリ秒に syncOk が集中しレート制限で待機 (waitFrames) するのを避けるため、
+  // 1tick 毎に時計を進める偽時計を注入する。（実ブラウザでは Date.now で約30fpsのため制限に達しない）
+  let hClock = 0;
   const host = LTS.host.create({
     transport: hub.host,
     settings,
     syncMode: 'strict',
-    peers: [{ peerId: conn.peerId, yourIds: [], syncEveryFrame: false, ackRequired: true }]
+    peers: [{ peerId: conn.peerId, yourIds: [], syncEveryFrame: false, ackRequired: true }],
+    now: function () { return hClock; }
   });
   hub.host.send(conn.peerId, { type: 'init', version: '0.0.0', players: staticPlayersOf(host.state), yourIds: [], showPersonality: false });
   hub.pump();
@@ -366,6 +373,7 @@ function runNormalOperation(count, seed) {
     hub.pump();
     client.tick();
     hub.pump();
+    hClock += 33;  // 約30fps で時計を進める（1秒あたり30件未満の syncOk なのでレート制限に到達しない）
   }
   return host;
 }
@@ -549,6 +557,10 @@ function main() {
   console.log('=== (L) confirmedLens 経路 ===');
   runConfirmedLensPath();
 
+  // ---------- (M) host validate + レート制限 ----------
+  console.log('=== (M) host validate + レート制限 ===');
+  runRateLimitAndValidate();
+
   // 最終判定
   if (checks === 0) {
     check(false, '検証が1件も行われなかった');
@@ -573,6 +585,7 @@ function runLensValidation() {
 
   const ackCycleBefore = host.peerAckCycle(1);
   const rejectedBefore = host.stats.syncOkRejected;
+  const rejectedMsgsBefore = host.stats.rejectedMsgs;
   const acceptedBefore = host.stats.syncOkAccepted;
 
   // 不正な lens を送る（各ケースで rejected +1、ackCycle 変化なし）
@@ -586,8 +599,8 @@ function runLensValidation() {
     [],            // 長さ不一致
     [{ pathLen: -1, spinLen: 0 }], // pathLen 負
     [{ pathLen: 1.5, spinLen: 0 }], // pathLen 小数
-    [{ pathLen: p0len + 1, spinLen: 0 }], // pathLen がホスト現在長+1
-    [{ pathLen: 9999, spinLen: 0 }], // pathLen が大きすぎる
+    [{ pathLen: p0len + 1, spinLen: 0 }], // pathLen がホスト現在長+1（要素数1）
+    [{ pathLen: 9999, spinLen: 0 }], // pathLen が大きすぎる（要素数1）
     [{ pathLen: 0, spinLen: 'x' }], // spinLen 文字列
     [null]        // 要素が null
   ];
@@ -595,10 +608,24 @@ function runLensValidation() {
     conn.transport.send({ type: 'syncOk', cycle: host.state.cycle, input: 0, lens: badLenses[bi] });
     hub.pump();
   }
-  check(host.stats.syncOkRejected === rejectedBefore + badLenses.length,
-    '(J) 不正 lens で syncOkRejected が ' + badLenses.length + ' 増えること (rejected=' + host.stats.syncOkRejected + ')');
+  check((host.stats.syncOkRejected - rejectedBefore) + (host.stats.rejectedMsgs - rejectedMsgsBefore) === badLenses.length,
+    '(J) 不正 lens で (syncOkRejected+rejectedMsgs) が ' + badLenses.length + ' 増えること (rejected=' + host.stats.syncOkRejected + ' rejectedMsgs=' + host.stats.rejectedMsgs + ')');
   check(host.peerAckCycle(1) === ackCycleBefore,
     '(J) 不正 lens 後も lastAckCycle 変化なし (cycle=' + host.peerAckCycle(1) + ')');
+
+  // 境界ケース: 要素数=プレイヤー数(2)。validate は通過しホストの validateLens で拒否 → syncOkRejected のみ +1
+  const boundaryLenses = [
+    [{ pathLen: p0len + 1, spinLen: p0spin }, { pathLen: p1len, spinLen: p1spin }], // pathLen 境界超過
+    [{ pathLen: p0len, spinLen: p0spin + 1 }, { pathLen: p1len, spinLen: p1spin }] // spinLen 境界超過
+  ];
+  for (let bi = 0; bi < boundaryLenses.length; bi++) {
+    const rejBefore = host.stats.syncOkRejected;
+    const msgsBefore = host.stats.rejectedMsgs;
+    conn.transport.send({ type: 'syncOk', cycle: host.state.cycle, input: 0, lens: boundaryLenses[bi] });
+    hub.pump();
+    check(host.stats.syncOkRejected === rejBefore + 1, '(J) 境界ケース ' + (bi + 1) + ' syncOkRejected +1 (syncOkRejected=' + host.stats.syncOkRejected + ' before=' + rejBefore + ')');
+    check(host.stats.rejectedMsgs === msgsBefore, '(J) 境界ケース ' + (bi + 1) + ' rejectedMsgs 変化なし (rejectedMsgs=' + host.stats.rejectedMsgs + ' before=' + msgsBefore + ')');
+  }
 
   // 正しい lens 付き syncOk は accepted +1
   const correctLens = [
@@ -817,6 +844,90 @@ function advanceHost(host, hub, nFrames) {
     host.tick();
     hub.pump();
   }
+}
+// ---------- (M) host validate + レート制限 ----------
+function runRateLimitAndValidate() {
+  const hub = LTS.transport.createLoopbackHub();
+  const conn = hub.connect(); // peerId 1
+  const players = [
+    { name: 'P0', colorIdx: 0, control: 'arrows', isHuman: true },
+    { name: 'CPU-1', colorIdx: 1, control: 'arrows', isHuman: false }
+  ];
+  const settings = { count: 2, showPersonality: false, players };
+  let clock = 0;
+  const host = LTS.host.create({
+    transport: hub.host,
+    settings,
+    peers: [{ peerId: conn.peerId, yourIds: [0], syncEveryFrame: false, ackRequired: true }],
+    now: function () { return clock; }
+  });
+  hub.host.send(conn.peerId, { type: 'init', version: '0.0.0', players: staticPlayersOf(host.state), yourIds: [0], showPersonality: false });
+  hub.pump();
+  const frameBefore = host.state.frame;
+  const rejectedMsgsBefore = host.stats.rejectedMsgs;
+
+  // 不正メッセージ: null / 数値 / 未知type / サイズ超過の syncOk / lens 長超過の syncOk
+  const invalid = [
+    null,
+    42,
+    { type: 'bogus' },
+    { type: 'syncOk', cycle: 0, input: 0, pad: 'x'.repeat(5000) }, // JSON 文字列長 4096 超 → checkUp too_large
+    { type: 'syncOk', cycle: 0, input: 0, lens: Array.from({ length: 100 }, function () { return { pathLen: 0, spinLen: 0 }; }) } // lens 長超過
+  ];
+  for (let i = 0; i < invalid.length; i++) {
+    conn.transport.send(invalid[i]);
+    hub.pump();
+  }
+  check(host.stats.rejectedMsgs === rejectedMsgsBefore + invalid.length, '(M) 不正メッセージ ' + invalid.length + ' 件で rejectedMsgs 増 (rejectedMsgs=' + host.stats.rejectedMsgs + ')');
+  // host.tick() を 3 回回し、host が壊れておらず frame が通常どおり進むことを確認
+  hub.pump(); host.tick(); hub.pump();
+  hub.pump(); host.tick(); hub.pump();
+  hub.pump(); host.tick(); hub.pump();
+  check(host.state.frame > frameBefore, '(M) 不正メッセージ後も host.frame が通常どおり進む (before=' + frameBefore + ' after=' + host.state.frame + ')');
+
+  // レート制限: 同一 clock に syncOk を 41 件 -> 受理 40 まで、rateLimited 増
+  const acceptedBefore = host.stats.syncOkAccepted;
+  const rateLimitedBefore = host.stats.rateLimited;
+  let acceptedCount = 0;
+  for (let i = 0; i < 41; i++) {
+    conn.transport.send({ type: 'syncOk', cycle: host.state.cycle, input: 0 });
+    hub.pump();
+    if (host.stats.syncOkAccepted > acceptedBefore + acceptedCount) acceptedCount++;
+  }
+  check(acceptedCount === 40, '(M) 同一 clock 40件まで受理 (acceptedCount=' + acceptedCount + ')');
+  check(host.stats.rateLimited > rateLimitedBefore, '(M) 41件目で rateLimited 増 (rateLimited=' + host.stats.rateLimited + ')');
+
+  // 時計を 1001ms 進めると再び受理
+  clock += 1001;
+  conn.transport.send({ type: 'syncOk', cycle: host.state.cycle, input: 0 });
+  hub.pump();
+  check(host.stats.syncOkAccepted === acceptedBefore + 41, '(M) 1001ms後 再受理 (accepted=' + host.stats.syncOkAccepted + ')');
+
+  // 正常運用: 短い試合で rejectedMsgs === 0, rateLimited === 0
+  clock = 0;
+  const hub2 = LTS.transport.createLoopbackHub();
+  const conn2 = hub2.connect();
+  const host2 = LTS.host.create({
+    transport: hub2.host,
+    settings,
+    peers: [{ peerId: conn2.peerId, yourIds: [0], syncEveryFrame: false, ackRequired: true }],
+    now: function () { return clock; }
+  });
+  hub2.host.send(conn2.peerId, { type: 'init', version: '0.0.0', players: staticPlayersOf(host2.state), yourIds: [0], showPersonality: false });
+  hub2.pump();
+  const client2 = LTS.client.create({ transport: conn2.transport, sendAck: true, extrapolate: false });
+  client2.yourIds = [0];
+  let frames = 0;
+  while (!host2.state.ended && frames < 500) {
+    host2.tick();
+    hub2.pump();
+    client2.tick();
+    hub2.pump();
+    clock += 1000;
+    frames++;
+  }
+  check(host2.stats.rejectedMsgs === 0, '(M) 正常運用 rejectedMsgs===0 (rejectedMsgs=' + host2.stats.rejectedMsgs + ')');
+  check(host2.stats.rateLimited === 0, '(M) 正常運用 rateLimited===0 (rateLimited=' + host2.stats.rateLimited + ')');
 }
 
 main();

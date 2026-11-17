@@ -107,7 +107,9 @@ LTS.host = (function () {
       resendSent: 0,                  // 待機中に遅れピアへ再送した sync 累計
       keepAliveSent: 0,               // キック後ピアへ送った keepAlive 累計
       resyncReceived: 0,
-      fullSent: 0
+      fullSent: 0,
+      rejectedMsgs: 0,                  // validate で拒否した受信メッセージ累計
+      rateLimited: 0                    // レート制限で拒否した syncOk 累計
     };
 
     // lens 検証: Array で長さ===players.length、各要素が object で pathLen/spinLen が整数かつ 0 以上、
@@ -156,50 +158,79 @@ LTS.host = (function () {
       }
     };
 
+    // 時計（未指定は Date.now）とピアごとレートリミッタ
+    var now: () => number = opts.now || Date.now;
+    var rate = LTS.validate.createRateLimiter(now);
+
     // 受信メッセージ処理（syncOk のみ処理）
     opts.transport.onMessage(function (peerId: number, msg: LTS.Msg): void {
-      var peer: PeerState | null = null;
-      for (var i = 0; i < peers.length; i++) {
-        if (peers[i].peerId === peerId) { peer = peers[i]; break; }
-      }
-      if (!peer) return;  // 該当ピアが無ければ無視（なりすまし等）
-
-      if (msg.type === 'resync') {
-        if (peer.ackRequired !== false) {
-          peer.needFull = true;
-          stats.resyncReceived++;
+      try {
+        // メッセージサイズ（stringify 例外/undefined は Infinity で拒否）
+        var bytes: number = Infinity;
+        try {
+          bytes = JSON.stringify(msg).length;
+        } catch (e) {
+          bytes = Infinity;
         }
-        return;
-      }
-      if (msg.type !== 'syncOk') return;
-
-      var input = msg.input;
-      var ok = false;
-      if (input === -1 || input === 0 || input === 1) {
-        if (typeof msg.cycle === 'number') {
-          if (Math.abs(LTS.protocol.cycleDiff(msg.cycle, state.cycle)) <= C.SYNC_CYCLE_TOLERANCE) {
-            ok = true;
+        var r = LTS.validate.checkUp(msg, bytes);
+        if (!r.ok) {
+          stats.rejectedMsgs++;
+          return;
+        }
+        // syncOk のみピアごとレート制限。拒否時は syncOkRejected を増やさない。
+        if (msg.type === 'syncOk') {
+          if (!rate.allow(peerId)) {
+            stats.rateLimited++;
+            return;
           }
         }
-      }
-      // lens 検証（msg.lens が存在する場合のみ）
-      if (ok && msg.lens) {
-        ok = validateLens(peer, msg.lens);
-      }
-      if (ok) {
-        stats.syncOkAccepted++;
-        if (input === -1 || input === 1) {
-          peer.held = input;
+
+        var peer: PeerState | null = null;
+        for (var i = 0; i < peers.length; i++) {
+          if (peers[i].peerId === peerId) { peer = peers[i]; break; }
         }
-        // input === 0 は held を変更しない
-        peer.lastAckCycle = msg.cycle;
-        peer.lastAckTick = tickCount; // 最後に ack を受理した tick
-        // lens が正しければ confirmedLens にコピー（参照共有しない）
-        if (msg.lens) {
-          peer.confirmedLens = msg.lens.map(function (l) { return { pathLen: l.pathLen, spinLen: l.spinLen }; });
+        if (!peer) return;  // 該当ピアが無ければ無視（なりすまし等）
+
+        if (msg.type === 'resync') {
+          if (peer.ackRequired !== false) {
+            peer.needFull = true;
+            stats.resyncReceived++;
+          }
+          return;
         }
-      } else {
-        stats.syncOkRejected++;
+        if (msg.type !== 'syncOk') return;
+
+        var input = msg.input;
+        var ok = false;
+        if (input === -1 || input === 0 || input === 1) {
+          if (typeof msg.cycle === 'number') {
+            if (Math.abs(LTS.protocol.cycleDiff(msg.cycle, state.cycle)) <= C.SYNC_CYCLE_TOLERANCE) {
+              ok = true;
+            }
+          }
+        }
+        // lens 検証（msg.lens が存在する場合のみ）
+        if (ok && msg.lens) {
+          ok = validateLens(peer, msg.lens);
+        }
+        if (ok) {
+          stats.syncOkAccepted++;
+          if (input === -1 || input === 1) {
+            peer.held = input;
+          }
+          // input === 0 は held を変更しない
+          peer.lastAckCycle = msg.cycle;
+          peer.lastAckTick = tickCount; // 最後に ack を受理した tick
+          // lens が正しければ confirmedLens にコピー（参照共有しない）
+          if (msg.lens) {
+            peer.confirmedLens = msg.lens.map(function (l) { return { pathLen: l.pathLen, spinLen: l.spinLen }; });
+          }
+        } else {
+          stats.syncOkRejected++;
+        }
+      } catch (e) {
+        // 予期しない例外も破棄扱い（ホストを落とさない）
+        stats.rejectedMsgs++;
       }
     });
 

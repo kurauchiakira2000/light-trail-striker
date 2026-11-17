@@ -5,6 +5,7 @@ const path = require('path');
 const netsim = require('./netsim');
 
 netsim.loadLTS();
+// netsim.js の FILES に validate.js を追加済みのため、host.create 内の LTS.validate.createRateLimiter が解決する。
 
 let violations = 0, checks = 0;
 function check(cond, msg) {

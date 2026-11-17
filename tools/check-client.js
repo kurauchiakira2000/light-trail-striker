@@ -3,7 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const OUT_DIR = path.join(__dirname, '..', 'js');
-const FILES = ['config.js', 'rules.js', 'rng.js', 'ai.js', 'game.js', 'driver.js', 'protocol.js', 'snapshot.js', 'transport.js', 'extrapolate.js', 'client.js'];
+const FILES = ['config.js', 'rules.js', 'rng.js', 'ai.js', 'game.js', 'driver.js', 'protocol.js', 'snapshot.js', 'transport.js', 'extrapolate.js', 'validate.js', 'client.js', 'host.js'];
 globalThis.window = globalThis;
 globalThis.LTS = {};
 for (const f of FILES) require(path.join(OUT_DIR, f));
@@ -1791,6 +1791,75 @@ function runResyncCountdown() {
   check(resyncs.length >= 1, '(runResyncCountdown) カウントダウン中取りこぼし後 resync 件数>=1 (件数=' + resyncs.length + ')');
 }
 
+// ===== (d) 受信メッセージの検証 (validate) =====
+function runValidation() {
+  const hub = LTS.transport.createLoopbackHub();
+  const conn = hub.connect();
+  const client = LTS.client.create({
+    transport: conn.transport,
+    sendAck: true,
+    extrapolate: false,
+    onEvent: function () { /* skip */ }
+  });
+  client.yourIds = [0];
+  const players = [
+    { name: 'P0', colorIdx: 0, control: 'arrows', isHuman: true },
+    { name: 'CPU-1', colorIdx: 1, control: 'arrows', isHuman: false }
+  ];
+  const settings = { count: 2, showPersonality: false, players };
+  const state = LTS.game.createGame(settings);
+  const staticPlayers = state.players.map(function (p) {
+    return { id: p.id, name: p.name, colorIdx: p.colorIdx, color: p.color, isHuman: p.isHuman };
+  });
+  hub.host.send(conn.peerId, { type: 'init', version: '0.0.0', players: staticPlayers, yourIds: [0], showPersonality: false });
+  hub.pump();
+  check(client.inited === true, '(d) inited===true');
+
+  const frameBefore = client.view.frame;
+  const cycleBefore = client.cycle;
+  const rejectedMsgsBefore = client.rejectedMsgs;
+
+  // 不正メッセージを直接クライアント宛てに送信
+  const invalid = [
+    null,
+    { type: 'bogus' },
+    { type: 'sync', cycle: 1, frame: 0, playFrame: 0, countFrame: 0, phase: 'countdown', ended: false, winnerId: null, full: true,
+      players: Array.from({ length: 7 }, function (_, i) { return { id: i, path: [], spinCells: [], color: '#000', colorIdx: i }; }), events: [] },
+    { type: 'sync', cycle: 1.5, frame: 0, playFrame: 0, countFrame: 0, phase: 'countdown', ended: false, winnerId: null, full: true, players: [], events: [] }
+  ];
+  for (let i = 0; i < invalid.length; i++) {
+    hub.host.send(conn.peerId, invalid[i]);
+    hub.pump();
+  }
+  check(client.rejectedMsgs === rejectedMsgsBefore + invalid.length, '(d) 不正メッセージ ' + invalid.length + ' 件で rejectedMsgs 増 (rejectedMsgs=' + client.rejectedMsgs + ')');
+  check(client.view.frame === frameBefore, '(d) 不正メッセージ後も view.frame 不変 (frame=' + client.view.frame + ')');
+  check(client.cycle === cycleBefore, '(d) 不正メッセージ後も cycle 不変 (cycle=' + client.cycle + ')');
+
+  // 正常運用: 短い試合で rejectedMsgs === 0
+  const hub2 = LTS.transport.createLoopbackHub();
+  const conn2 = hub2.connect();
+  const client2 = LTS.client.create({ transport: conn2.transport, sendAck: true, extrapolate: false });
+  client2.yourIds = [0];
+  let hClock = 0;
+  const host2 = LTS.host.create({
+    transport: hub2.host,
+    settings,
+    peers: [{ peerId: conn2.peerId, yourIds: [0], syncEveryFrame: false, ackRequired: true }],
+    now: function () { return hClock; }
+  });
+  hub2.host.send(conn2.peerId, { type: 'init', version: '0.0.0', players: host2.state.players.map(function (p) { return { id: p.id, name: p.name, colorIdx: p.colorIdx, color: p.color, isHuman: p.isHuman }; }), yourIds: [0], showPersonality: false });
+  hub2.pump();
+  let frames = 0;
+  while (!host2.state.ended && frames < 500) {
+    host2.tick();
+    hub2.pump();
+    client2.tick();
+    hub2.pump();
+    hClock += 33;
+    frames++;
+  }
+  check(client2.rejectedMsgs === 0, '(d) 正常運用 rejectedMsgs===0 (rejectedMsgs=' + client2.rejectedMsgs + ')');
+}
 // 全テストを実行
 runLens();
 runResyncRecovery();
@@ -1798,6 +1867,7 @@ runResyncCountdown();
 runSyncApplied();
 runStall();
 runStallEnded(1);
+runValidation();
 
 console.log('検証項目数=' + checks + ' 違反=' + violations);
 console.log(violations === 0 ? '✔ クライアントOK' : '✘ 違反あり');
