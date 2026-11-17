@@ -21,6 +21,7 @@ interface Window {
     session?: SessionModule;
     extrapolate?: Extrapolate;
     roomlink?: RoomLinkModule;
+    validate?: ValidateModule;
   };
   webkitAudioContext?: typeof AudioContext;
 }
@@ -546,6 +547,11 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
   interface RoomHostOptions { transport: HostTransport; now: () => number; onKick?: (peerId: number) => void; }
   interface RoomGuestOptions { transport: ClientTransport; now: () => number; onHostLost?: () => void; }
   interface RoomLinkModule { createHost(opts: RoomHostOptions): RoomHost; createGuest(opts: RoomGuestOptions): RoomGuest; }
+
+  // 通信メッセージ検証（段階4-7a）
+  interface ValidateResult { ok: boolean; reason: string; }
+  interface RateLimiter { allow(peerId: number): boolean; }
+  interface ValidateModule { checkUp(msg: unknown, bytes: number): ValidateResult; checkDown(msg: unknown, bytes: number): ValidateResult; createRateLimiter(now: () => number): RateLimiter; }
 }
 
 // LTS 全体の値としての型（window.LTS への代入およびプロパティアクセス用）
@@ -570,4 +576,5 @@ declare var LTS: {
   session?: SessionModule;
   extrapolate?: Extrapolate;
   roomlink?: RoomLinkModule;
+  validate?: ValidateModule;
 };
