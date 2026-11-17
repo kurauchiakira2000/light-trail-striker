@@ -494,7 +494,7 @@ const hub = LTS.transport.createLoopbackHub();
   check(recv[0] === 1 && recv[1] === 2, '(20a) 到達順序が seq1→seq2 であること');
 }
 
-// ---- (20c) stall後にsendするケース: 積んだ要素を配信可能にした後にstallをかけ、その後sendは遡及的にブロックされる ---
+// ---- (20c) stall後にsendするケース: 積んだ要素を配信した後にstallをかけ、その後sendはstall中は即時配信されず保留され、stall解除後に順序どおり届く ---
 {
   const h = LTS.transport.createLoopbackHub({ seed: 1 });
   const c = h.connect();
@@ -560,7 +560,7 @@ const hub = LTS.transport.createLoopbackHub();
 // (18) ピア間独立(down): ピア単位のFIFOを無視した実装（キュー先頭の1ピアが他ピアの配信をブロックする）では、stall中のpeer1がpeer2の配信も止めてしまう。
 // (19) ピア間独立(up): ピア単位のFIFOを無視した実装では、delay中のpeer1が他ピアのupメッセージもブロックしてしまう。
 // (20a) stall後の即時配信防止: 積んだ「後」にstallをかけても、stall判定を無視する実装ではpumpで即時配信されてしまう。
-// (20c) stall中の遡及ブロック: 既に積んだ要素がある状態でstallをかけた後、新規sendしたメッセージが即時配信されてしまう実装では検出できない。
+// (20c) stall中にsendしたメッセージは即時配信されず保留: 既に積んだ要素がある状態でstallをかけた後、新規sendしたメッセージが即時配信されてしまう実装では検出できない。
 // これらは本実装の deliverAt によるFIFO維持とstallUntilによる保留で防がれる。
 
 console.log('検証項目数=' + checks + ' 違反=' + violations);

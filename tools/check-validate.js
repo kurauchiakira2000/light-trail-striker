@@ -10,6 +10,7 @@ for (const f of FILES) {
 
 let violations = 0;
 let comparisons = 0;
+var lastOk = null;
 function fail(msg) {
   if (violations < 20) {
     console.log('✘ ' + msg);
@@ -26,21 +27,25 @@ function checkUpValid(msg, bytes, label) {
   var r = LTS.validate.checkUp(msg, bytes);
   ok(r.ok === true, label + ' ok=true');
   ok(r.reason === '', label + ' reason empty');
+  lastOk = r.ok;
 }
 function checkUpInvalid(msg, bytes, label) {
   var r = LTS.validate.checkUp(msg, bytes);
   ok(r.ok === false, label + ' ok=false');
   ok(typeof r.reason === 'string' && r.reason.length > 0, label + ' reason non-empty');
+  lastOk = r.ok;
 }
 function checkDownValid(msg, bytes, label) {
   var r = LTS.validate.checkDown(msg, bytes);
   ok(r.ok === true, label + ' ok=true');
   ok(r.reason === '', label + ' reason empty');
+  lastOk = r.ok;
 }
 function checkDownInvalid(msg, bytes, label) {
   var r = LTS.validate.checkDown(msg, bytes);
   ok(r.ok === false, label + ' ok=false');
   ok(typeof r.reason === 'string' && r.reason.length > 0, label + ' reason non-empty');
+  lastOk = r.ok;
 }
 
 // ---- テストケース表: [label, fn, 期待ok] ----
@@ -105,6 +110,7 @@ var cases = [
 ];
 for (var i = 0; i < cases.length; i++) {
   cases[i][1]();
+  ok(lastOk === cases[i][2], cases[i][0] + ":" + cases[i][2] + ":" + lastOk);
 }
 
 // ---- rate limiter ----

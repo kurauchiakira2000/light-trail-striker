@@ -91,10 +91,12 @@ function runRemote(seed) {
     { name: 'CPU-1', colorIdx: 1, control: 'arrows', isHuman: false }
   ];
   const settings = { count: 2, showPersonality: false, players };
+  let clock = 0;
   const host = LTS.host.create({
     transport: hub.host,
     settings,
-    peers: [{ peerId: 1, yourIds: [0], syncEveryFrame: false, ackRequired: true, remoteControl: true }]
+    peers: [{ peerId: 1, yourIds: [0], syncEveryFrame: false, ackRequired: true, remoteControl: true }],
+    now: function () { return clock; },
   });
   hub.host.send(conn.peerId, { type: 'init', version: '0.0.0', players: staticPlayersOf(host.state), yourIds: [0], showPersonality: false });
   hub.pump();
@@ -107,6 +109,7 @@ function runRemote(seed) {
     const sentBefore = host.stats.syncSent;
     hub.pump();
     host.tick();
+    clock += 33;
     hub.pump();
     const sent = host.stats.syncSent - sentBefore;
     const r = inputRng();
@@ -136,10 +139,12 @@ function runValidation(seed) {
     { name: 'CPU-1', colorIdx: 1, control: 'arrows', isHuman: false }
   ];
   const settings = { count: 2, showPersonality: false, players };
+  let clock = 0;
   const host = LTS.host.create({
     transport: hub.host,
     settings,
-    peers: [{ peerId: conn.peerId, yourIds: [0], syncEveryFrame: false }]
+    peers: [{ peerId: conn.peerId, yourIds: [0], syncEveryFrame: false }],
+    now: function () { return clock; },
   });
   hub.host.send(conn.peerId, { type: 'init', version: '0.0.0', players: staticPlayersOf(host.state), yourIds: [0], showPersonality: false });
   hub.pump();
@@ -147,6 +152,7 @@ function runValidation(seed) {
   while (!host.state.ended && host.state.playFrame <= 30 && host.state.frame < MAX_FRAMES) {
     hub.pump();
     host.tick();
+    clock += 33;
     hub.pump();
     const r = inputRng();
     client.setInput(r < 1 / 3 ? -1 : (r < 2 / 3 ? 0 : 1));
@@ -185,10 +191,12 @@ function runEndedSync(seed) {
     { name: 'CPU-1', colorIdx: 1, control: 'arrows', isHuman: false }
   ];
   const settings = { count: 2, showPersonality: false, players };
+  let clock = 0;
   const host = LTS.host.create({
     transport: hub.host,
     settings,
-    peers: [{ peerId: conn.peerId, yourIds: [0], syncEveryFrame: false }]
+    peers: [{ peerId: conn.peerId, yourIds: [0], syncEveryFrame: false }],
+    now: function () { return clock; },
   });
   hub.host.send(conn.peerId, { type: 'init', version: '0.0.0', players: staticPlayersOf(host.state), yourIds: [0], showPersonality: false });
   hub.pump();
@@ -196,6 +204,7 @@ function runEndedSync(seed) {
   while (!host.state.ended && host.state.frame < MAX_FRAMES) {
     hub.pump();
     host.tick();
+    clock += 33;
     hub.pump();
     const r = inputRng();
     client.setInput(r < 1 / 3 ? -1 : (r < 2 / 3 ? 0 : 1));
@@ -204,7 +213,7 @@ function runEndedSync(seed) {
   }
   check(host.state.ended === true, '(D) 試合が終了すること');
   const syncSentAtEnd = host.stats.syncSent;
-  for (let i = 0; i < 5; i++) host.tick();
+for (let i = 0; i < 5; i++) { host.tick(); clock += 33; }
   check(host.stats.syncSent === syncSentAtEnd, '(D) ended 後 5tick でも syncSent が増えない sent=' + host.stats.syncSent + ' atEnd=' + syncSentAtEnd);
   return host;
 }
@@ -572,11 +581,12 @@ function main() {
 
 // ---------- (J) lens 検証 ----------
 function runLensValidation() {
-  const { hub, conn, host, syncRecords } = makeHostWithGuest();
+  const { hub, conn, host, syncRecords, advanceClock } = makeHostWithGuest();
   const client = makeGuestClient(hub, conn);
   // 1 frame ずつ進めて ackLens が非0になるまで（空振り防止）
   for (let ti = 0; ti < 100 && client.ackLens().every(l => l.pathLen === 0) && !host.state.ended; ti++) {
     host.tick();
+    advanceClock();
     hub.pump();
     client.tick();
     hub.pump();
@@ -649,6 +659,7 @@ function runLensValidation() {
   let foundSyncAfterLens = false;
   for (let ti = 0; ti < 50 && !host.state.ended && !foundSyncAfterLens; ti++) {
     host.tick();
+    advanceClock();
     hub.pump();
     // syncRecords の件数が増えた最初の sync(full:false) を取る（件数増加を条件にする）
     if (syncRecords.length > syncCountBeforeLens) {
@@ -668,12 +679,13 @@ function runLensValidation() {
 
 // ---------- (K) resync→full ----------
 function runResyncToFull() {
-  const { hub, conn, host, syncRecords } = makeHostWithGuest();
+  const { hub, conn, host, syncRecords, advanceClock } = makeHostWithGuest();
   const client = makeGuestClient(hub, conn);
 
   // 通常運用で十分 tick 回して pathFrom>0 の sync(full:false) が記録されるまで待つ
   for (let ti = 0; ti < 500 && !host.state.ended; ti++) {
     host.tick();
+    advanceClock();
     hub.pump();
     client.tick();
     hub.pump();
@@ -703,6 +715,7 @@ function runResyncToFull() {
   const syncCountAfterResync = syncRecords.length;
   for (let ti = 0; ti < 50 && !host.state.ended; ti++) {
     host.tick();
+    advanceClock();
     hub.pump();
     client.tick();
     hub.pump();
@@ -725,6 +738,7 @@ function runResyncToFull() {
     const syncCountAfterFull = syncRecords.length;
     for (let ti = 0; ti < 30 && !host.state.ended; ti++) {
       host.tick();
+      advanceClock();
       hub.pump();
       client.tick();
       hub.pump();
@@ -751,15 +765,18 @@ function runResyncToFull() {
     { name: 'CPU-1', colorIdx: 1, control: 'arrows', isHuman: false }
   ];
   const settings2 = { count: 2, showPersonality: false, players: players2 };
+  let clock2 = 0;
   const host2 = LTS.host.create({
     transport: hub2.host,
     settings: settings2,
-    peers: [{ peerId: 1, yourIds: [0], syncEveryFrame: true, ackRequired: false, remoteControl: true }]
+    peers: [{ peerId: 1, yourIds: [0], syncEveryFrame: true, ackRequired: false, remoteControl: true }],
+    now: function () { return clock2; },
   });
   // 5 frame 進める
   for (let i = 0; i < 5 && !host2.state.ended; i++) {
     hub2.pump();
     host2.tick();
+    clock2 += 33;
     hub2.pump();
   }
   // ackRequired:false のピアが resync を送る
@@ -769,6 +786,7 @@ function runResyncToFull() {
   for (let ti = 0; ti < 30 && !host2.state.ended; ti++) {
     hub2.pump();
     host2.tick();
+    clock2 += 33;
     hub2.pump();
   }
   check(host2.stats.fullSent === 0, '(K) ackRequired:false ピアでは full sync が送信されないこと (fullSent=' + host2.stats.fullSent + ')');
@@ -776,7 +794,7 @@ function runResyncToFull() {
 
 // ---------- (L) confirmedLens 経路 ----------
 function runConfirmedLensPath() {
-  const { hub, conn, host, syncRecords } = makeHostWithGuest();
+  const { hub, conn, host, syncRecords, advanceClock } = makeHostWithGuest();
   const client = makeGuestClient(hub, conn);
   let compared = 0;
   let mismatched = 0;
@@ -784,6 +802,7 @@ function runConfirmedLensPath() {
   for (let ti = 0; ti < 300 && !host.state.ended; ti++) {
     const before = client.syncApplied;
     host.tick();
+    advanceClock();
     hub.pump();
     client.tick();
     hub.pump();
@@ -820,12 +839,14 @@ function makeHostWithGuest() {
     { name: 'CPU-1', colorIdx: 1, control: 'arrows', isHuman: false }
   ];
   const settings = { count: 2, showPersonality: false, players };
+  let clock = 0;
   const host = LTS.host.create({
     transport: hub.host,
     settings,
-    peers: [{ peerId: 1, yourIds: [0], syncEveryFrame: false, ackRequired: true, remoteControl: true }]
+    peers: [{ peerId: 1, yourIds: [0], syncEveryFrame: false, ackRequired: true, remoteControl: true }],
+    now: function () { return clock; },
   });
-  return { hub, conn, host, syncRecords };
+  return { hub, conn, host, syncRecords, advanceClock: function () { clock += 33; } };
 }
 
 function makeGuestClient(hub, conn) {

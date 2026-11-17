@@ -365,22 +365,41 @@ function caseGGuestInvalid() {
   var invalidConn = invalidHub.connect();
   var invalidGuest = LTS.roomlink.createGuest({ transport: invalidConn.transport, now: now, onHostLost: function() { } });
   var ackToHost = 0;
-  invalidHub.host.onMessage = function(peerId, msg) {
+  var handlerCalls = 0;
+  invalidHub.host.onMessage(function(peerId, msg) {
+    handlerCalls++;
     if (msg.type === 'keepAliveAck') {
       ackToHost++;
     }
-  };
+  });
+  // 正常な keepAlive にゲストが keepAliveAck で応答し、ホスト側の受信ハンドラが呼ばれることを確認（ハンドラ登録の生存証拠）。
+  // pump() はホスト宛(up)→クライアント宛(down) の順で処理するため、ゲストの応答をホストへ届けるには2回 pump() が必要。
+  try {
+    invalidHub.host.send(invalidConn.peerId, { type: 'keepAlive', seq: 1 });
+  } catch(e) {
+    ok(false, '(g) guest valid send threw');
+  }
+  try {
+    invalidHub.pump();  // ゲストが keepAlive を受信 → keepAliveAck をupへ積む
+    invalidHub.pump();  // ホストが keepAliveAck を受信 → ハンドラが呼ばれる
+  } catch(e) {
+    ok(false, '(g) guest valid pump threw');
+  }
+  ok(ackToHost === 1, '(g) guest 正常seq に応答 (ackToHost=' + ackToHost + ')');
+  ok(handlerCalls > 0, '(g) 受信ハンドラが実際に呼ばれた回数 > 0');  // ガード: 代入(空走)ではなく登録呼び出しになっていること
+  // 不正な seq (文字列) ではゲストが応答しない
   try {
     invalidHub.host.send(invalidConn.peerId, { type: 'keepAlive', seq: 'abc' });
   } catch(e) {
     ok(false, '(g) guest invalid send threw');
   }
   try {
-    invalidHub.pump();
+    invalidHub.pump();  // ゲストが keepAlive を受信 → seqが文字列なので応答なし
+    invalidHub.pump();  // ホストには何も届かない
   } catch(e) {
     ok(false, '(g) guest invalid pump threw');
   }
-  ok(ackToHost === 0, '(g) guest invalid no reply');
+  ok(ackToHost === 1, '(g) guest 不正seq では応答しない (ackToHost=' + ackToHost + ')');
   invalidGuest.destroy();
   invalidHub = undefined;
 }
