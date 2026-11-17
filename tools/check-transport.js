@@ -505,7 +505,7 @@ const hub = LTS.transport.createLoopbackHub();
   // 配信可能(deliverAt<=now)な状態で即時配信
   h.pump();
   check(recv.length === 2, '(20c) stall前の即時配信で2件届くこと: ' + recv.length);
-  // そのあと stall をかける（遡及的にブロック）
+  // そのあと stall をかける
   h.stall(1, 'down', 5);
   h.host.send(1, { type: 'keepAlive', seq: 3 });
   h.pump();
@@ -560,7 +560,7 @@ const hub = LTS.transport.createLoopbackHub();
 // (18) ピア間独立(down): ピア単位のFIFOを無視した実装（キュー先頭の1ピアが他ピアの配信をブロックする）では、stall中のpeer1がpeer2の配信も止めてしまう。
 // (19) ピア間独立(up): ピア単位のFIFOを無視した実装では、delay中のpeer1が他ピアのupメッセージもブロックしてしまう。
 // (20a) stall後の即時配信防止: 積んだ「後」にstallをかけても、stall判定を無視する実装ではpumpで即時配信されてしまう。
-// (20c) stall中にsendしたメッセージは即時配信されず保留: 既に積んだ要素がある状態でstallをかけた後、新規sendしたメッセージが即時配信されてしまう実装では検出できない。
+// (20c) stall中にsendしたメッセージは即時配信されず保留: 既に積んだ要素がある状態でstallをかけた後、新規sendしたメッセージが即時配信されてしまう実装では検出できない。stall の前に既に配信済みの状態から、stall をかけた後に send したものは保留され、解除後に届く。stall 中の即時配信を許す実装では (20c) が失敗する。
 // これらは本実装の deliverAt によるFIFO維持とstallUntilによる保留で防がれる。
 
 console.log('検証項目数=' + checks + ' 違反=' + violations);

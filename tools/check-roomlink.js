@@ -433,6 +433,27 @@ function caseH() {
   }
   var lastAckAfterAck = host.peerLastAckAt(conn.peerId);
   ok(lastAckAfterAck > lastAckBefore, '(h) ack updates lastAck before destroy');
+  // 肯定側対照: destroy 前に guest の send をラップしてカウントし、host の keepAlive に対する guest の応答が1件数えられることを確認
+  var guestReplyBeforeDestroy = 0;
+  var origGuestSend1 = conn.transport.send;
+  conn.transport.send = function(msg) {
+    if (msg.type === 'keepAliveAck') {
+      guestReplyBeforeDestroy++;
+    }
+    return origGuestSend1.call(conn.transport, msg);
+  };
+  try {
+    hub.host.send(conn.peerId, { type: 'keepAlive', seq: 2 });
+  } catch(e) {
+    ok(false, '(h) host send ka before destroy threw');
+  }
+  try {
+    hub.pump();
+  } catch(e) {
+    ok(false, '(h) pump ka before destroy threw');
+  }
+  ok(guestReplyBeforeDestroy === 1, '(h) guest keepAliveAck 応答が1件数えられる (count=' + guestReplyBeforeDestroy + ')');
+  conn.transport.send = origGuestSend1;  // 元に戻す
   host.destroy();
   guest.destroy();
   try {

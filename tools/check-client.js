@@ -1860,6 +1860,95 @@ function runValidation() {
   }
   check(client2.rejectedMsgs === 0, '(d) 正常運用 rejectedMsgs===0 (rejectedMsgs=' + client2.rejectedMsgs + ')');
 }
+// ===== (e) 不正な players 要素を持つ sync のクライアント拒絶 =====
+function runInvalidPlayersTest() {
+  const hub = LTS.transport.createLoopbackHub();
+  const conn = hub.connect();
+  const client = LTS.client.create({
+    transport: conn.transport,
+    sendAck: true,
+    extrapolate: false,
+    onEvent: function () { /* skip */ }
+  });
+  client.yourIds = [0];
+  const players = [
+    { name: 'P0', colorIdx: 0, control: 'arrows', isHuman: true },
+    { name: 'CPU-1', colorIdx: 1, control: 'arrows', isHuman: false }
+  ];
+  const settings = { count: 2, showPersonality: false, players };
+  const state = LTS.game.createGame(settings);
+  const staticPlayers = state.players.map(function (p) {
+    return { id: p.id, name: p.name, colorIdx: p.colorIdx, color: p.color, isHuman: p.isHuman };
+  });
+  hub.host.send(conn.peerId, { type: 'init', version: '0.0.0', players: staticPlayers, yourIds: [0], showPersonality: false });
+  hub.pump();
+  check(client.inited === true, '(e) inited===true');
+
+  // 通常 sync を数回適用して view を初期状態でなくする（path などが非空になることをガード）
+  let appliedCount = 0;
+  for (let ti = 0; ti < 30 && !state.ended && appliedCount < 3; ti++) {
+    const beginOk = LTS.game.beginFrame(state);
+    if (beginOk) {
+      LTS.game.advance(state, LTS.driver.collectCommands(state));
+      state.events.length = 0;
+    }
+    const acks = client.ackLens();
+    const syncMsg = {
+      type: 'sync', cycle: state.cycle, frame: state.frame, playFrame: state.playFrame,
+      countFrame: state.countFrame, phase: state.phase, ended: state.ended,
+      winnerId: null, full: false,
+      players: LTS.snapshot.makePlayers(state, acks), events: []
+    };
+    hub.host.send(conn.peerId, syncMsg);
+    hub.pump();
+    client.tick();
+    hub.pump();
+    if (client.syncApplied > appliedCount) {
+      appliedCount = client.syncApplied;
+    }
+  }
+  check(appliedCount > 0, '(e) 通常 sync が適用済み (appliedCount=' + appliedCount + ')');
+  const viewJsonBefore = JSON.stringify(client.view);
+  const hasPath = client.view.players.some(function (vp) { return vp.path.length > 0; });
+  check(hasPath, '(e) view.path が非空（初期状態ではない）');
+
+  const rejectedBefore = client.rejectedMsgs;
+
+  // 不正な players 要素（players[0] が null）を持つ sync を送信
+  const badSync = {
+    type: 'sync', cycle: state.cycle, frame: state.frame, playFrame: state.playFrame,
+    countFrame: state.countFrame, phase: state.phase, ended: state.ended,
+    winnerId: null, full: false,
+    players: [null, { id: 1, x: 0, y: 0, dir: 0, state: 'ride', spinCX: null, spinCY: null, spinMoved: 0, spinDist: 0, spinStartFrame: null, expl: null, fadeT: -1, personality: null, kimagureSub: null, pathFrom: 0, pathAdd: [], spinCellsFrom: 0, spinCellsAdd: [] }],
+    events: []
+  };
+  hub.host.send(conn.peerId, badSync);
+  hub.pump();
+  client.tick();
+  hub.pump();
+
+  // (a) rejectedMsgs が +1
+  check(client.rejectedMsgs === rejectedBefore + 1, '(e) 不正 players で rejectedMsgs +1 (rejectedMsgs=' + client.rejectedMsgs + ')');
+  // (b) view JSON が変更されていない
+  check(JSON.stringify(client.view) === viewJsonBefore, '(e) 不正 players 後も view JSON 不変');
+  // syncApplied は不正 sync でも +1 される（applyPlayers 前にインクリメントされるため）
+  const syncAppliedAfterBad = client.syncApplied;
+
+  // (c) 直後の正常な sync は通常どおり適用される（syncApplied が +1 される）
+  const acks2 = client.ackLens();
+  const goodSync = {
+    type: 'sync', cycle: state.cycle, frame: state.frame, playFrame: state.playFrame,
+    countFrame: state.countFrame, phase: state.phase, ended: state.ended,
+    winnerId: null, full: false,
+    players: LTS.snapshot.makePlayers(state, acks2), events: []
+  };
+  hub.host.send(conn.peerId, goodSync);
+  hub.pump();
+  client.tick();
+  hub.pump();
+  check(client.syncApplied === syncAppliedAfterBad + 1, '(e) 正常 sync 後 syncApplied 増 (syncApplied=' + client.syncApplied + ' afterBad=' + syncAppliedAfterBad + ')');
+}
+
 // 全テストを実行
 runLens();
 runResyncRecovery();
@@ -1868,6 +1957,7 @@ runSyncApplied();
 runStall();
 runStallEnded(1);
 runValidation();
+runInvalidPlayersTest();
 
 console.log('検証項目数=' + checks + ' 違反=' + violations);
 console.log(violations === 0 ? '✔ クライアントOK' : '✘ 違反あり');

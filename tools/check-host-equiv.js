@@ -570,6 +570,10 @@ function main() {
   console.log('=== (M) host validate + レート制限 ===');
   runRateLimitAndValidate();
 
+  // ---------- (N) checkDown でホスト実際出力の sync 全件検証 ----------
+  console.log('=== (N) checkDown でホスト実際出力の sync 全件検証 ===');
+  runCheckDownValidation();
+
   // 最終判定
   if (checks === 0) {
     check(false, '検証が1件も行われなかった');
@@ -866,6 +870,170 @@ function advanceHost(host, hub, nFrames) {
     hub.pump();
   }
 }
+// ---------- (N) checkDown でクライアント実際受信の sync 全件検証 ----------
+// 旧実装(hub.host.send の記録)では、クライアントが onMessage で受信する直前の msg を検証できなかった。
+// hub.pump 後の配送済みメッセージ(conn.transport.onMessage 経由で client が受け取る msg)を検証対象とする。
+function runCheckDownValidation() {
+  const COUNTS_N = [2, 4, 6];
+  const SEEDS_N = 2;
+  let totalRecords = 0;
+  let hasFull = false;
+  let hasEvents = false;
+  let hasEnded = false;
+  let hasStateSpin = false;
+  let hasStateExplode = false;
+  let hasStateFade = false;
+  let hasPathAddNonEmpty = false;
+  let hasSpinCellsAddNonEmpty = false;
+  const syncCountByConfig = {}; // (count, ackRequired, syncEveryFrame) ごとの有効 sync 件数
+
+  function validateRecords(syncRecords, label, isNormalMatch, configKey) {
+    for (let r = 0; r < syncRecords.length; r++) {
+      const bytes = JSON.stringify(syncRecords[r]).length;
+      const res = LTS.validate.checkDown(syncRecords[r], bytes);
+      check(res.ok === true, '(N) ' + label + ' checkDown ok=true rec=' + r + ' reason=' + res.reason);
+      if (res.ok) {
+        totalRecords++;
+        if (isNormalMatch && configKey) {
+          syncCountByConfig[configKey] = (syncCountByConfig[configKey] || 0) + 1;
+        }
+        if (syncRecords[r].full === true) hasFull = true;
+        if (syncRecords[r].events && syncRecords[r].events.length > 0) hasEvents = true;
+        if (syncRecords[r].ended === true) hasEnded = true;
+        if (isNormalMatch) {
+          for (let i = 0; i < syncRecords[r].players.length; i++) {
+            const p = syncRecords[r].players[i];
+            if (p.state === 'spin') hasStateSpin = true;
+            if (p.state === 'explode' && p.expl !== null) hasStateExplode = true;
+            if (p.state === 'fade') hasStateFade = true;
+            if (Array.isArray(p.pathAdd) && p.pathAdd.length > 0) hasPathAddNonEmpty = true;
+            if (Array.isArray(p.spinCellsAdd) && p.spinCellsAdd.length > 0) hasSpinCellsAddNonEmpty = true;
+          }
+        }
+      }
+    }
+  }
+
+  function runMatchWithRecord(count, seed, kickPlayerId, kickFrame, ackRequired, syncEveryFrame) {
+    LTS.rng.setSource(mulberry32(seed * 100 + count));
+    const players = newPlayers(count);
+    const settings = { count, showPersonality: false, players };
+    const hub = LTS.transport.createLoopbackHub();
+    const conn = hub.connect();
+    const receivedSyncs = [];
+    // client.create の前に onMessage をラップし、hub 配送後に client が受け取る msg を記録
+    const origOnMessage = conn.transport.onMessage;
+    conn.transport.onMessage = function (handler) {
+      const wrapped = function (msg) {
+        if (msg.type === 'sync') receivedSyncs.push(JSON.parse(JSON.stringify(msg)));
+        return handler.call(this, msg);
+      };
+      return origOnMessage.call(conn.transport, wrapped);
+    };
+    const client = LTS.client.create({
+      transport: conn.transport,
+      sendAck: true,
+      extrapolate: false,
+      onEvent: function () { /* skip */ }
+    });
+    client.yourIds = [0];
+    let nClock = 0;
+    const host = LTS.host.create({
+      transport: hub.host,
+      settings,
+      peers: [{ peerId: conn.peerId, yourIds: [0], syncEveryFrame: syncEveryFrame, ackRequired: ackRequired }],
+      now: function () { return nClock; },
+    });
+    hub.host.send(conn.peerId, { type: 'init', version: '0.0.0', players: staticPlayersOf(host.state), yourIds: [0], showPersonality: false });
+    hub.pump();
+
+    let frames = 0;
+    let kicked = false;
+    let resynced = false;
+    while (!host.state.ended && frames < MAX_FRAMES) {
+      if (!resynced && frames > 10 && ackRequired) {
+        conn.transport.send({ type: 'resync' });
+        hub.pump();
+        resynced = true;
+      }
+      if (!kicked && kickPlayerId !== undefined && host.state.frame > kickFrame) {
+        LTS.game.kickPlayer(host.state, kickPlayerId);
+        kicked = true;
+      }
+      host.tick();
+      nClock += 33;
+      hub.pump();
+      client.tick();
+      hub.pump();
+      frames++;
+    }
+    const isNormalMatch = (kickPlayerId === undefined);
+    const matchEnded = host.state.ended;
+    check(!isNormalMatch || matchEnded, '(N) ' + labelMatch(count, seed, ackRequired, syncEveryFrame) + ' 通常試合が自然終了したか (ended=' + matchEnded + ' frames=' + frames + ')');
+    const configKey = 'count=' + count + ' ackRequired=' + ackRequired + ' syncEveryFrame=' + syncEveryFrame;
+    validateRecords(receivedSyncs, 'count=' + count + ' seed=' + seed + ' ackRequired=' + ackRequired + ' syncEveryFrame=' + syncEveryFrame, isNormalMatch, configKey);
+
+    if (kickPlayerId !== undefined) {
+      let fadeSeen = false;
+      for (let i = 0; i < receivedSyncs.length; i++) {
+        const ps = receivedSyncs[i].players;
+        for (let j = 0; j < ps.length; j++) {
+          if (ps[j].id === kickPlayerId && ps[j].state === 'fade') { fadeSeen = true; break; }
+        }
+        if (fadeSeen) break;
+      }
+      check(fadeSeen, '(N) ' + labelMatch(count, seed, ackRequired, syncEveryFrame) + ' kick 後に state=fade の sync が1件以上');
+    }
+  }
+
+  function labelMatch(count, seed, ackRequired, syncEveryFrame) {
+    return 'count=' + count + ' seed=' + seed + ' ackRequired=' + ackRequired + ' syncEveryFrame=' + syncEveryFrame;
+  }
+
+  // 通常試合 count=2/4/6（ackRequired/syncEveryFrame の両組み合わせ）
+  for (const count of COUNTS_N) {
+    for (let seed = 1; seed <= SEEDS_N; seed++) {
+      runMatchWithRecord(count, seed, undefined, 0, true, false);
+      runMatchWithRecord(count, seed, undefined, 0, true, true);
+      runMatchWithRecord(count, seed, undefined, 0, false, false);
+      runMatchWithRecord(count, seed, undefined, 0, false, true);
+    }
+  }
+
+  // count=3: kickPlayer(state, 1) mid-match（試合継続）
+  runMatchWithRecord(3, 99, 1, 20, true, false);
+  runMatchWithRecord(3, 100, 1, 20, false, true);
+
+  // count=2: kickPlayer で aborted ended sync
+  runMatchWithRecord(2, 100, 1, 20, true, false);
+
+  // 通常試合各構成の sync 件数ガード (count=2/4/6 × ackRequired=true/false × syncEveryFrame=true/false)
+  for (const count of COUNTS_N) {
+    for (const ackRequired of [true, false]) {
+      for (const syncEveryFrame of [true, false]) {
+        const configKey = 'count=' + count + ' ackRequired=' + ackRequired + ' syncEveryFrame=' + syncEveryFrame;
+        const cnt = syncCountByConfig[configKey] || 0;
+        const threshold = syncEveryFrame ? 300 : 100;
+        check(cnt >= threshold, '(N) ' + configKey + ' sync 件数>=' + threshold + ' (records=' + cnt + ')');
+      }
+    }
+  }
+
+  // 構成別 sync 件数（参照用）
+  console.log('(N) sync 件数(構成別) = ' + JSON.stringify(syncCountByConfig));
+
+  // 空振り防止ガード
+  check(totalRecords > 0, '(N) 記録件数>0 (records=' + totalRecords + ')');
+  check(hasFull, '(N) full:true の sync が少なくとも1件');
+  check(hasEvents, '(N) events 付き sync が少なくとも1件');
+  check(hasEnded, '(N) ended 付き sync が少なくとも1件');
+  check(hasStateSpin, '(N) state=spin の players 要素を含む sync が少なくとも1件');
+  check(hasStateExplode, '(N) state=explode かつ expl 非 null の要素を含む sync が少なくとも1件');
+  check(hasStateFade, '(N) state=fade の要素を含む sync が少なくとも1件');
+  check(hasPathAddNonEmpty, '(N) pathAdd が非空の要素を含む sync が少なくとも1件');
+  check(hasSpinCellsAddNonEmpty, '(N) spinCellsAdd が非空の要素を含む sync が少なくとも1件');
+}
+
 // ---------- (M) host validate + レート制限 ----------
 function runRateLimitAndValidate() {
   const hub = LTS.transport.createLoopbackHub();

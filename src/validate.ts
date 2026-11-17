@@ -14,6 +14,13 @@ LTS.validate = (function () {
   var MAX_LEN = 6;
   var RATE_WINDOW_MS = 1000;
   var MAX_MATCH_ID_LEN = 64;
+  // players 要素検証の上限（makePlayers の正常出力を超えない範囲で余裕を持たせる）
+  // pathAdd: アリーナ最大セル数 70×70=4900 を超えない。上限 10000（約2倍の余裕）
+  // spinCellsAdd: スピン最大フレーム数を大幅に超える。上限 1000
+  var MAX_PATH_ADD = 10000;
+  var MAX_SPIN_ADD = 1000;
+  // pathAdd / spinCellsAdd の型チェックは先頭・末尾のみ（O(要素数) 以内、深い走査はしない）
+  var MAX_ARRAY_ELEMENT_CHECK = 4;
 
   function isInteger(n: number): boolean {
     return typeof n === 'number' && Number.isInteger(n);
@@ -21,6 +28,79 @@ LTS.validate = (function () {
 
   function isRelInput(n: number): boolean {
     return n === -1 || n === 0 || n === 1;
+  }
+
+  // 有限数値チェック（NaN / Infinity を除く）
+  function isFiniteNum(n: unknown): n is number {
+    return typeof n === 'number' && isFinite(n);
+  }
+  // 有限整数チェック（NaN / Infinity / 小数 を除く）
+  function isFiniteInt(n: unknown): n is number {
+    return typeof n === 'number' && Number.isInteger(n);
+  }
+
+  // SnapPlayer 1要素の検証（client を参照するフィールドのみ最小限に）
+  function checkSnapPlayer(p: unknown): boolean {
+    if (p === null || typeof p !== 'object' || Array.isArray(p)) return false;
+    var pp: Record<string, unknown> = p as Record<string, unknown>;
+
+    // 整数フィールド（0以上、有限）
+    if (!isFiniteInt(pp.id) || (pp.id as number) < 0) return false;
+    if (!isFiniteInt(pp.pathFrom) || (pp.pathFrom as number) < 0) return false;
+    if (!isFiniteInt(pp.spinCellsFrom) || (pp.spinCellsFrom as number) < -1) return false;
+
+    // 有限数値フィールド（整数でなくてもよい）
+    if (!isFiniteNum(pp.x)) return false;
+    if (!isFiniteNum(pp.y)) return false;
+    if (!isFiniteNum(pp.dir)) return false;
+    if (!isFiniteNum(pp.spinMoved)) return false;
+    if (!isFiniteNum(pp.spinDist)) return false;
+    if (!isFiniteNum(pp.fadeT)) return false;
+
+    // null 許容の数値
+    if (pp.spinCX !== null && !isFiniteNum(pp.spinCX)) return false;
+    if (pp.spinCY !== null && !isFiniteNum(pp.spinCY)) return false;
+    if (pp.spinStartFrame !== null && !isFiniteInt(pp.spinStartFrame)) return false;
+
+    // 文字列フィールド（state は列挙値のみ、personality/kimagureSub は null 許容文字列）
+    if (typeof pp.state !== 'string') return false;
+    if (pp.state !== 'ride' && pp.state !== 'spin' && pp.state !== 'explode' && pp.state !== 'fade' && pp.state !== 'gone') return false;
+    if (pp.personality !== null && typeof pp.personality !== 'string') return false;
+    if (pp.kimagureSub !== null && typeof pp.kimagureSub !== 'string') return false;
+
+    // オブジェクト or null（expl）
+    if (pp.expl !== null && typeof pp.expl !== 'object') return false;
+
+    // 配列フィールド（Array かつ長さ上限）
+    if (!Array.isArray(pp.pathAdd) || pp.pathAdd.length > MAX_PATH_ADD) return false;
+    if (!Array.isArray(pp.spinCellsAdd) || pp.spinCellsAdd.length > MAX_SPIN_ADD) return false;
+
+    // 配列の中身の最小チェック（先頭・末尾のみ、O(要素数) 以内、深い走査はしない）
+    // pathAdd: client が copyPoint で .x/.y 参照 → 要素が object であること
+    var pathAdd: unknown[] = pp.pathAdd as unknown[];
+    var pathLen = pathAdd.length;
+    var pathHead = Math.min(pathLen, MAX_ARRAY_ELEMENT_CHECK);
+    for (var j = 0; j < pathHead; j++) {
+      if (pathAdd[j] === null || typeof pathAdd[j] !== 'object' || Array.isArray(pathAdd[j])) return false;
+    }
+    var pathStart = Math.max(pathLen - MAX_ARRAY_ELEMENT_CHECK, pathHead);
+    for (var j = pathStart; j < pathLen; j++) {
+      if (pathAdd[j] === null || typeof pathAdd[j] !== 'object' || Array.isArray(pathAdd[j])) return false;
+    }
+
+    // spinCellsAdd: client が number として push → 要素が number であること
+    var spinAdd: unknown[] = pp.spinCellsAdd as unknown[];
+    var spinLen = spinAdd.length;
+    var spinHead = Math.min(spinLen, MAX_ARRAY_ELEMENT_CHECK);
+    for (var j = 0; j < spinHead; j++) {
+      if (typeof spinAdd[j] !== 'number' || !isFinite(spinAdd[j] as number)) return false;
+    }
+    var spinStart = Math.max(spinLen - MAX_ARRAY_ELEMENT_CHECK, spinHead);
+    for (var j = spinStart; j < spinLen; j++) {
+      if (typeof spinAdd[j] !== 'number' || !isFinite(spinAdd[j] as number)) return false;
+    }
+
+    return true;
   }
 
   function checkLens(lens: { pathLen: number; spinLen: number }[]): boolean {
@@ -98,6 +178,11 @@ LTS.validate = (function () {
       if (!isInteger(m.countFrame as number)) return { ok: false, reason: 'bad_countFrame' };
       if (typeof m.ended !== 'boolean') return { ok: false, reason: 'bad_ended' };
       if (!Array.isArray(m.players) || m.players.length > MAX_PLAYERS) return { ok: false, reason: 'bad_players' };
+      // players の各要素を検証（client を参照するフィールドのみ）
+      var players: unknown[] = m.players as unknown[];
+      for (var i = 0; i < players.length; i++) {
+        if (!checkSnapPlayer(players[i])) return { ok: false, reason: 'bad_player' };
+      }
       if (!Array.isArray(m.events) || m.events.length > MAX_EVENTS) return { ok: false, reason: 'bad_events' };
       if (m.phase !== 'countdown' && m.phase !== 'playing' && m.phase !== 'ended') return { ok: false, reason: 'bad_phase' };
       return { ok: true, reason: '' };
