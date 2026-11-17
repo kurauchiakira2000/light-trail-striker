@@ -12,6 +12,12 @@ LTS.ui = (function () {
     var els;
     var rowData = []; // スロット毎の設定（人数変更時も保持）
     var onStartCb = null;
+    /* ---------------- 通知表示（消失通知 / リンク通知：遅延DOM生成）--------------- */
+    var noticeBox = null; // 「{name}消失」行の積み重ねコンテナ
+    var linkBox = null; // リンク状態通知（常時表示用）
+    var vanishTimers = []; // 消失通知の setTimeout ID 配列
+    var linkState = null; // 現在表示中のリンク状態
+    var styleInserted = false; // <style id="ltsNoticeStyle"> 挿入済みフラグ
     /* ---------------- 戦績（localStorage） ---------------- */
     function getWins() {
         try {
@@ -230,6 +236,99 @@ LTS.ui = (function () {
         buildRows(parseInt(els.count.value, 10));
         refreshWins();
     }
+    /* ---------------- 通知表示（消失通知 / リンク通知） ---------------- */
+    function ensureDom() {
+        // 二重生成しない
+        if (noticeBox)
+            return;
+        // <style> を head へ1つだけ挿入
+        if (!styleInserted) {
+            var style = document.createElement('style');
+            style.id = 'ltsNoticeStyle';
+            style.textContent =
+                '#ltsNoticeBox{position:fixed;pointer-events:none;z-index:40;user-select:none;top:8px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:4px;}' +
+                    '#ltsLinkBox{position:fixed;pointer-events:none;z-index:40;user-select:none;top:8px;left:50%;transform:translateX(-50%);}' +
+                    '#ltsLinkBox.hidden{display:none!important;}' +
+                    '.ltsNoticeRow{background:rgba(0,0,0,0.75);color:#fff;padding:6px 12px;border-radius:4px;font-size:14px;line-height:1.4;text-shadow:0 0 6px rgba(0,0,0,0.9);}' +
+                    '.ltsLinkMsg{background:rgba(0,0,0,0.85);color:#fff;padding:8px 16px;border-radius:4px;font-size:15px;font-weight:bold;text-shadow:0 0 8px rgba(0,0,0,0.9);}';
+            document.head.appendChild(style);
+            styleInserted = true;
+        }
+        noticeBox = document.createElement('div');
+        noticeBox.id = 'ltsNoticeBox';
+        document.body.appendChild(noticeBox);
+        linkBox = document.createElement('div');
+        linkBox.id = 'ltsLinkBox';
+        linkBox.className = 'hidden';
+        document.body.appendChild(linkBox);
+    }
+    function showVanishNotice(name) {
+        ensureDom();
+        if (!noticeBox)
+            return;
+        var box = noticeBox; // 以降 box は null でない（ensureDom で生成済み）
+        // 同時表示は最大3件。4件目追加時に最古の行とそのタイマーを先に削除
+        if (box.children.length >= 3) {
+            var oldest = box.children[0];
+            var oldTimer = parseInt(oldest.getAttribute('data-timer') || '0', 10);
+            if (oldTimer)
+                clearTimeout(oldTimer);
+            var oldIdx = vanishTimers.indexOf(oldTimer);
+            if (oldIdx >= 0)
+                vanishTimers.splice(oldIdx, 1);
+            box.removeChild(oldest);
+        }
+        var row = document.createElement('div');
+        row.className = 'ltsNoticeRow';
+        row.textContent = name + '消失'; // textContent で設定（innerHTML は使わない）
+        box.appendChild(row);
+        var timer = setTimeout(function () {
+            if (row.parentNode === box) {
+                box.removeChild(row);
+            }
+            var idx = vanishTimers.indexOf(timer);
+            if (idx >= 0)
+                vanishTimers.splice(idx, 1);
+        }, C.VANISH_NOTICE_SEC * 1000);
+        row.setAttribute('data-timer', String(timer));
+        vanishTimers.push(timer);
+    }
+    function showLinkNotice(state) {
+        ensureDom();
+        if (!linkBox)
+            return;
+        // 同じ state の再呼び出しは何もしない。別の state なら文言を差し替える
+        if (linkState === state)
+            return;
+        var text;
+        if (state === 'lost') {
+            text = '通信が途切れました';
+        }
+        else if (state === 'kicked') {
+            text = '通信が切断されました';
+        }
+        else {
+            text = 'ホストとの接続が失われました';
+        }
+        linkBox.textContent = text;
+        linkBox.classList.remove('hidden');
+        linkState = state;
+    }
+    function hideLinkNotice() {
+        if (!linkBox)
+            return;
+        linkBox.classList.add('hidden');
+        linkState = null;
+    }
+    function clearNotices() {
+        // DOM 未生成でも例外を出さない（何もしない）
+        if (!noticeBox || !linkBox)
+            return;
+        vanishTimers.forEach(function (t) { clearTimeout(t); });
+        vanishTimers = [];
+        noticeBox.innerHTML = '';
+        hideLinkNotice();
+    }
     return {
         init: init,
         getSettings: getSettings,
@@ -238,7 +337,11 @@ LTS.ui = (function () {
         setResult: setResult,
         showResult: showResult,
         hideResult: hideResult,
-        recordWin: recordWin
+        recordWin: recordWin,
+        showVanishNotice: showVanishNotice,
+        showLinkNotice: showLinkNotice,
+        hideLinkNotice: hideLinkNotice,
+        clearNotices: clearNotices
     };
 })();
 //# sourceMappingURL=ui.js.map

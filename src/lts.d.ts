@@ -259,6 +259,10 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     showResult(): void;
     hideResult(): void;
     recordWin(name: string): void;
+    showVanishNotice(name: string): void;
+    showLinkNotice(state: 'lost' | 'kicked' | 'hostDead'): void;
+    hideLinkNotice(): void;
+    clearNotices(): void;
   }
 
   // main.js: 起動 / ゲームループ / 画面遷移
