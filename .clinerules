@@ -3,7 +3,7 @@
 ## プロジェクト構成
 - ソースは src/*.ts（編集対象）。js/*.js は tsc の生成物なので直接編集しない
 - 型定義は src/lts.d.ts に集約する（LTS.Player / LTS.GameState / LTS.Config など）
-- index.html は <script src="js/xxx.js"> の読み込み順に依存する（config → rules → rng → audio → input → ai → game → driver → protocol → snapshot → transport → extrapolate → client → host → session → render → ui → main）。順序を変える変更・スクリプト追加は事前に相談する。index.html は Cline に編集させず、人が手で編集する（?v= の更新も同様）
+- index.html は <script src="js/xxx.js"> の読み込み順に依存する（config → rules → rng → audio → input → ai → game → driver → protocol → validate → snapshot → transport → extrapolate → client → host → roomlink → session → render → ui → main）。順序を変える変更・スクリプト追加は事前に相談する。index.html は Cline に編集させず、人が手で編集する（?v= の更新も同様）
 
 ## 言語・方式
 - グローバル名前空間 window.LTS に登録する IIFE 方式を維持する。import / export は使わない（トップレベルに書かない）
@@ -40,3 +40,38 @@
 ## 報告
 - 作業後は、変更ファイル・変更内容・tsc の結果（エラー件数）を簡潔に報告する
 - 挙動が変わる可能性のある変更は、その旨を明記する
+
+## 段階4(通信異常ルール)で決めたこと
+- 通信障害の注入は LoopbackHub の setFault/stall/disconnect だけで行う。乱数は専用 mulberry32（LTS.rng は使わない）。
+- 時間しきい値は tick 基準（KICK_SEC など）。壁時計は段階5以降。
+- host: kick(KICK_SEC)、待機中 hold/resend、keepAlive、sync.aborted。client: linkState(ok/lost/kicked/hostDead)、resync 再送。
+- 受信は validate(checkUp/checkDown/レート制限)を通す。
+- validate を厳しくする変更は、ホストの実出力が1件も拒否されないことを、client が実際に受け取る sync 全件で検証する（check-host-equiv の (N)）。例: spinCellsFrom=-1 は spinCells が null を表す正当な値。
+- kick: 2秒（KICK_SEC）ack が無いピアを kick。kickPlayer は ride/spin/explode を fade に、参加者が1人以下になれば aborted で終了。中断（aborted）は戦績に反映しない。
+- UI: ui.ts に showVanishNotice/showLinkNotice/hideLinkNotice/clearNotices。main.ts は kick イベントの「消失」通知、aborted の結果表示、client.linkState の表示、getSession（デバッグ用）。
+- テスト方針: 障害系テストは「旧実装/障害なしで失敗すること」と空振り防止ガードを持つ。
+  - check-*.js のテストは乱数を固定する(LTS.rng.setSource(mulberry32(固定seed)))。setSource はグローバルに残るため、テスト間で状態を引き継ぐ場合は呼び出し順を変えない。時計はテスト側の偽時計を注入し、Date.now に依存しない。
+- tools/check-*.js の一覧と各 check の目的（1行ずつ）:
+  - check-client.js: クライアントの sync 適用・lens/resync/再送・linkState・stall・validate による拒否（view が壊れないこと）
+  - check-faults.js: 遅延・欠落・stall・切断を注入した試合で、host/client が収束し、kick・待機解除・aborted が正しく動くこと
+  - check-host-equiv.js: 素の試合と host 経由の試合の一致、入力経路、lens/resync、レート制限、(N) client が実際に受け取る sync 全件の checkDown
+  - check-kick.js: game.kickPlayer（fade 化・abort・イベント）と host の kick 判定
+  - check-roomlink.js: 部屋リンクの keepAlive・kick・hostLost（時間は注入した偽時計）
+  - check-session.js: ローカル単独プレイ用 Session の同期と、通常経路が従来と同一であること
+  - check-snapshot.js: snapshot の project/makePlayers と view の一致
+  - check-transport.js: LoopbackHub の FIFO・遅延・stall・欠落・切断・ピア間独立
+  - check-turn-invariants.js: 旋回・入力の不変条件（セル境界など）
+  - check-validate.js: checkUp/checkDown/レート制限（sync.players の要素検証と回帰ケースを含む）
+  - 併用: node tools\headless.js --check / --quick --check（従来挙動との完全一致）、--stats（統計）
+- index.html の ?v= 更新ルール: js を変えたら、その js の ?v= を +1。
+- 段階5への申し送り:
+  - client が sync の aborted を公開していない
+  - onKickedMatchEnd・onHostLost の接続
+  - 壁時計のしきい値
+  - イベント欠落対策は未実装
+  - ゲスト入力の変換
+  - ネットワーク用 Session
+  - ping・readyCheck・カウントダウン
+  - ホストの裏回り対策
+  - 補間の指標
+  - 勝利記録の除外集計

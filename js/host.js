@@ -1,6 +1,6 @@
 "use strict";
 /* ============================================================
- * host.js - ゲームホスト（段階4-4b で lens/resync/full 対応）
+ * host.js - ゲームホスト（lens/resync/full、kick・keepAlive・hold・resend、validate・レート制限、中断 aborted の sync 送信）
  *
  * 責務:
  *  - GameState の唯一の所有者。host.create 内で LTS.game.createGame を呼び、
@@ -146,7 +146,7 @@ LTS.host = (function () {
         // 時計（未指定は Date.now）とピアごとレートリミッタ
         var now = opts.now || Date.now;
         var rate = LTS.validate.createRateLimiter(now);
-        // 受信メッセージ処理（syncOk のみ処理）
+        // syncOk と resync を処理。入力は validate.checkUp とレート制限(syncOk のみ)を通す
         opts.transport.onMessage(function (peerId, msg) {
             try {
                 // メッセージサイズ（stringify 例外/undefined は Infinity で拒否）
@@ -261,7 +261,7 @@ LTS.host = (function () {
                 }
             }
             // 待機判定: 次の beginFrame で新しい cycle が始まる直前（state.playFrame % CYCLE_FRAMES === 0）に、
-            // 全ピアの ack が揃っているかを確認する。desync 未防止のため、待機中は state を一切進めない。
+            // 全ピアの ack が揃っているかを確認する。待機中は state を一切進めない（＝ホストとクライアントのずれを防ぐ）。
             // cycle 1 の開始（state.cycle が 0→1 になる直前）は待たない（state.cycle >= 1 の条件でスキップ）。
             if (state.phase === 'playing' && !state.ended && state.cycle >= 1 && (state.playFrame % C.CYCLE_FRAMES) === 0) {
                 var shouldWait = false;
