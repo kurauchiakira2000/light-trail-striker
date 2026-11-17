@@ -36,6 +36,7 @@ function check(cond, msg) {
 
 // ===== 試合シミュレーション =====
 function runMatch(count, seed, mode, yourIdsList, inputSeed) {
+  LTS.rng.setSource(mulberry32(seed * 100 + count));
   const hub = LTS.transport.createLoopbackHub();
   const clients = [];
   const hostSyncOks = [];
