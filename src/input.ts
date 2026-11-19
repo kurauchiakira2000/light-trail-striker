@@ -139,19 +139,17 @@ LTS.input = (function () {
       var dx: number = t.clientX - swipeStart.x;
       var dy: number = t.clientY - swipeStart.y;
       swipeStart = null;
-      if (Math.abs(dx) < 24 && Math.abs(dy) < 24) return;   // 24px未満は無視
-      var dir: number;
-      if (Math.abs(dx) >= Math.abs(dy)) dir = dx > 0 ? 1 : 3;   // 右 / 左
-      else dir = dy > 0 ? 2 : 0;                                 // 下 / 上
-      setPending(playerId, { dir: dir });
+      if (Math.abs(dx) < 24 || Math.abs(dx) < Math.abs(dy)) return;   // 短い・縦・斜めは無視
+      setPending(playerId, { turn: dx > 0 ? 1 : -1 });   // 右スワイプ=右折(+1)、左=左折(-1)
     }, { passive: true });
   }
 
   function attachDpad(playerId: number, container: HTMLElement): HTMLDivElement {
     var wrap: HTMLDivElement = document.createElement('div');
     wrap.className = 'touch-dpad';
+    // 第3要素は turn（-1=左折 / +1=右折）。d-up/d-down は作らない（タイプBは左右のみ）。
     var defs: [string, string, number][] = [
-      ['d-up', '▲', 0], ['d-down', '▼', 2], ['d-left', '◀', 3], ['d-right', '▶', 1]
+      ['d-left', '◀', -1], ['d-right', '▶', 1]
     ];
     defs.forEach(function (d) {
       var b: HTMLButtonElement = document.createElement('button');
@@ -160,7 +158,7 @@ LTS.input = (function () {
       b.textContent = d[1];
       b.addEventListener('pointerdown', function (e) {
         e.preventDefault();
-        setPending(playerId, { dir: d[2] });
+        setPending(playerId, { turn: d[2] });
       });
       wrap.appendChild(b);
     });
