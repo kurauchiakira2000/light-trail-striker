@@ -503,6 +503,9 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     syncApplied: number;             // sync を view に適用した累計回数（init でリセットしない）
     rejectedMsgs: number;            // チェックで拒否された受信メッセージ累計
     linkState: LinkState;            // 通信リンク状態（ok / lost / kicked / hostDead。状態は後戻りしない）
+    aborted: boolean;                // 試合中断(sync.aborted を受信したら true。init で false に戻る)
+    pings: number[];                 // 最後に受信した sync.pings のコピー(playerId 添字。-1=対象外 / -2=応答なし / 0以上=ms)。init で [] に戻る
+
     setInput(rel: RelInput): void;   // 入力を保持。0 は無視、-1/1 は上書き(cycle 内で最後の入力が勝つ)
     tick(): void;                    // 1frameに1回、トランスポートの pump 後に呼ぶ
     // 確認済みの path/spin の長さをクライアントごとに返す（ack 作成用）

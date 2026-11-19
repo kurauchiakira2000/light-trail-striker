@@ -181,12 +181,12 @@ LTS.validate = (function () {
       if (typeof m.version !== 'string' || !VERSION_RE.test(m.version)) {
         return { ok: false, reason: 'bad_version' };
       }
-      if (LTS.netutil && LTS.netutil.checkName) {
-        var nc = LTS.netutil.checkName(m.name);
-        if (!nc.ok) return { ok: false, reason: 'bad_name' };
-      } else {
-        if (!isSafeDisplayName(m.name)) return { ok: false, reason: 'bad_name' };
+      // netutil / checkName が無い場合はフォールバックせず拒否する（段階5-3）。
+      if (!LTS.netutil || !LTS.netutil.checkName) {
+        return { ok: false, reason: 'bad_name' };
       }
+      var nc = LTS.netutil.checkName(m.name);
+      if (!nc.ok) return { ok: false, reason: 'bad_name' };
       return { ok: true, reason: '' };
     }
     if (t === 'resync') {
@@ -229,7 +229,7 @@ LTS.validate = (function () {
           return { ok: false, reason: 'bad_yourIds' };
         }
       }
-      if (!Array.isArray(m.players) || m.players.length < 0 || m.players.length > MAX_PLAYERS) {
+      if (!Array.isArray(m.players) || m.players.length > MAX_PLAYERS) {
         return { ok: false, reason: 'bad_players' };
       }
       var players: unknown[] = m.players as unknown[];
@@ -247,10 +247,11 @@ LTS.validate = (function () {
         var nm = pp.name;
         var nameOk: boolean;
         if (strict) {
-          if (LTS.netutil && LTS.netutil.checkName) {
-            nameOk = LTS.netutil.checkName(nm).ok;
+          // netutil / checkName が無い場合はフォールバックせず nameOk=false にする（段階5-3）。
+          if (!LTS.netutil || !LTS.netutil.checkName) {
+            nameOk = false;
           } else {
-            nameOk = isSafeDisplayName(nm);
+            nameOk = LTS.netutil.checkName(nm).ok;
           }
         } else {
           nameOk = isSafeDisplayName(nm);

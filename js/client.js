@@ -60,6 +60,8 @@ LTS.client = (function () {
             stalled: false,
             syncApplied: 0,
             rejectedMsgs: 0,
+            aborted: false,
+            pings: [],
             heldInput: 0,
             frameInCycle: 0,
             ackedCycle: 0,
@@ -191,6 +193,8 @@ LTS.client = (function () {
                         confirmedSpin.push(0);
                     }
                     client.inited = true;
+                    client.aborted = false;
+                    client.pings = [];
                     extrapolatedSinceSync = 0;
                     client.stalled = false;
                     // リンク状態とタイマーを初期化
@@ -253,6 +257,13 @@ LTS.client = (function () {
                 view.ended = syncMsg.ended;
                 client.phase = syncMsg.phase;
                 client.winnerId = syncMsg.winnerId;
+                // 中断は終端状態。一度 true になったら戻さない（init を除く）。
+                if (syncMsg.aborted === true)
+                    client.aborted = true;
+                // pings は undefined なら直前の値を保持し、ある場合はコピーを保存（参照共有しない）。
+                if (syncMsg.pings !== undefined) {
+                    client.pings = copyNumberArray(syncMsg.pings);
+                }
                 // 今回の tick で sync を適用した
                 gotSyncThisFrame = true;
                 extrapolatedSinceSync = 0;

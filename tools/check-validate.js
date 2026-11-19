@@ -208,6 +208,36 @@ for (var i = 0; i < cases.length; i++) {
   ok(lastOk === expectOk, c[0] + ":" + expectOk + ":" + lastOk);
 }
 
+// ---- netutil 不在フォールバック廃止（段階5-3）----
+{
+  var saved = LTS.netutil;
+  LTS.netutil = undefined;
+  try {
+    // (a) netutil 不在で hello 正常（version '1.0.0'、name 'abc'）が拒否される（ok===false）
+    var rA = LTS.validate.checkUp({ type: 'hello', version: '1.0.0', name: 'abc' }, 100);
+    ok(rA.ok === false, '(netutil無し) hello 拒否 ok=false');
+    ok(rA.reason === 'bad_name', '(netutil無し) hello reason=bad_name');
+    // (b) netutil 不在で init 正常（name 'CPU-1'）が strictNames:true では拒否される
+    var rB = LTS.validate.checkDown({
+      type: 'init', version: '1.0.0',
+      players: [{ id: 0, name: 'CPU-1', colorIdx: 0, color: '#FF0000', isHuman: false }],
+      yourIds: [0], showPersonality: false
+    }, 100, { strictNames: true });
+    ok(rB.ok === false, '(netutil無し) init strictNames 拒否 ok=false');
+    ok(rB.reason === 'bad_player', '(netutil無し) init strictNames reason=bad_player');
+    // (c) netutil 不在でも init 正常が strictNames なし（緩い）では ok
+    var rC = LTS.validate.checkDown({
+      type: 'init', version: '1.0.0',
+      players: [{ id: 0, name: 'CPU-1', colorIdx: 0, color: '#FF0000', isHuman: false }],
+      yourIds: [0], showPersonality: false
+    }, 100);
+    ok(rC.ok === true, '(netutil無し) init 緩い ok=true');
+  } finally {
+    LTS.netutil = saved;
+  }
+  ok(LTS.netutil === saved, 'netutil 復元確認（saved と同一参照）');
+}
+
 // ---- rate limiter ----
 {
   var clock = 0;
