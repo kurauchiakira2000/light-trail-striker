@@ -35,8 +35,33 @@ LTS.input = (function () {
         schemeActive = Object.create(null);
         pendingTurn = Object.create(null);
     }
+    // 文字入力対象の要素か（フォーム入力欄など）。true のときゲーム用キー処理をスキップする。
+    function isTypingTarget(e) {
+        var target = e.target;
+        if (!(target instanceof HTMLElement))
+            return false;
+        var tag = target.tagName;
+        if (tag === 'INPUT') {
+            var input = target;
+            var type = input.type;
+            if (type === 'checkbox' || type === 'radio' || type === 'button' || type === 'submit' || type === 'range') {
+                return false;
+            }
+            if (type === 'text' || type === 'search' || type === 'url' || type === 'tel' || type === 'email' || type === 'password' || type === 'number' || type === '') {
+                return true;
+            }
+            return false;
+        }
+        if (tag === 'TEXTAREA' || tag === 'SELECT')
+            return true;
+        if (target.isContentEditable)
+            return true;
+        return false;
+    }
     /* ---------------- キーボード ---------------- */
     function onKeyDown(e) {
+        if (isTypingTarget(e))
+            return;
         var code = e.code;
         if (code === 'Escape') {
             pauseRequested = true; // 一時停止/再開トグル要求（ワンショット）
@@ -61,6 +86,8 @@ LTS.input = (function () {
     function onKeyUp(e) {
         var code = e.code;
         delete pressed[code];
+        if (isTypingTarget(e))
+            return;
         for (var scheme in KEYMAP) {
             if (schemeActive[scheme] === code) {
                 schemeActive[scheme] = null;
