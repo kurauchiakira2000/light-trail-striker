@@ -25,7 +25,7 @@ LTS.netutil = (function () {
     var len = chars.length;
     var code = '';
     var i = 0;
-    while (i < 4) {
+    while (i < C.ROOM_CODE_LEN) {
       var idx = Math.floor(r() * len);
       if (isNaN(idx) || idx < 0) {
         idx = 0;
@@ -41,11 +41,11 @@ LTS.netutil = (function () {
   // (2) 部屋コード検証（長さ8・先頭LTS-・残り4文字が許容文字のみ）
   function isValidRoomCode(code: unknown): boolean {
     if (typeof code !== 'string') return false;
-    if (code.length !== 8) return false;
+    if (code.length !== C.ROOM_CODE_PREFIX.length + C.ROOM_CODE_LEN) return false;
     if (code.slice(0, C.ROOM_CODE_PREFIX.length) !== C.ROOM_CODE_PREFIX) return false;
     var chars = C.ROOM_CODE_CHARS;
-    var i = 4;
-    while (i < 8) {
+    var i = C.ROOM_CODE_PREFIX.length;
+    while (i < C.ROOM_CODE_PREFIX.length + C.ROOM_CODE_LEN) {
       if (chars.indexOf(code.charAt(i)) < 0) return false;
       i = i + 1;
     }
@@ -59,7 +59,7 @@ LTS.netutil = (function () {
     var s = input.trim();
     s = s.normalize('NFKC');
     s = s.toUpperCase();
-    if (s.length === 4) {
+    if (s.length === C.ROOM_CODE_LEN) {
       s = C.ROOM_CODE_PREFIX + s;
     }
     if (isValidRoomCode(s)) {
@@ -171,6 +171,12 @@ LTS.netutil = (function () {
 
   function isInvisible(cp: number): boolean {
     return cp === 0x00AD ||
+      cp === 0x034F ||
+      cp === 0x115F ||
+      cp === 0x1160 ||
+      cp === 0x3164 ||
+      cp === 0xFFA0 ||
+      (cp >= 0xE0000 && cp <= 0xE007F) ||
       cp === 0x180E ||
       (cp >= 0x200B && cp <= 0x200F) ||
       (cp >= 0x202A && cp <= 0x202E) ||
