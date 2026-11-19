@@ -122,6 +122,17 @@ LTS.config = (function () {
     var MAX_MSG_BYTES_UP = 4096; // ゲスト→ホストのメッセージ最大サイズ(JSON文字列長)
     var MAX_MSG_BYTES_DOWN = 262144; // ホスト→ゲストのメッセージ最大サイズ
     var INPUT_RATE_MAX_PER_SEC = 40; // ゲストからの syncOk の最大受理頻度(回/秒)
+    // ルームコード・バージョン照合・ping・名前検証（段階5-1。未使用・挙動不変）
+    var GAME_VERSION = '1.0.0'; // ゲームバージョン A.B.C
+    var PING_WINDOW = 10; // RTT 移動平均の個数
+    var PING_BAR_THRESHOLDS_MS = [50, 100, 200]; // 4本=50以下 / 3本=51〜100 / 2本=101〜200 / 1本=201以上
+    var PING_NO_RESPONSE_MS = 1000; // 応答なしとみなす無信号時間(ms)。0本
+    var PING_UPDATE_SEC = 1; // 表示更新周期(秒)
+    var ROOM_CODE_PREFIX = 'LTS-';
+    var ROOM_CODE_LEN = 4;
+    var ROOM_CODE_CHARS = 'ACDEFGHJKLMNPQRTUVWXY34679'; // 1/I, O/0, 5/S, 2/Z, 8/B を除いた英数大文字（26文字）
+    var NAME_MAX_WEIGHT = 12; // 名前の最大重み（半角1・全角2）
+    var NAME_MAX_RAW_LEN = 64; // 名前の生の最大長(UTF-16単位)。検証前の DoS 対策
     // CPU判定をセル境界frameのみで行うか（true: セル境界のみ / false: 毎frame）
     var AI_BOUNDARY_ONLY = true;
     // TPSビュー（プレイヤー後方上空から見下ろす）用定数
@@ -191,6 +202,16 @@ LTS.config = (function () {
         MAX_MSG_BYTES_UP: MAX_MSG_BYTES_UP,
         MAX_MSG_BYTES_DOWN: MAX_MSG_BYTES_DOWN,
         INPUT_RATE_MAX_PER_SEC: INPUT_RATE_MAX_PER_SEC,
+        GAME_VERSION: GAME_VERSION,
+        PING_WINDOW: PING_WINDOW,
+        PING_BAR_THRESHOLDS_MS: PING_BAR_THRESHOLDS_MS,
+        PING_NO_RESPONSE_MS: PING_NO_RESPONSE_MS,
+        PING_UPDATE_SEC: PING_UPDATE_SEC,
+        ROOM_CODE_PREFIX: ROOM_CODE_PREFIX,
+        ROOM_CODE_LEN: ROOM_CODE_LEN,
+        ROOM_CODE_CHARS: ROOM_CODE_CHARS,
+        NAME_MAX_WEIGHT: NAME_MAX_WEIGHT,
+        NAME_MAX_RAW_LEN: NAME_MAX_RAW_LEN,
         AI_BOUNDARY_ONLY: AI_BOUNDARY_ONLY
     };
 })();

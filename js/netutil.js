@@ -1,0 +1,272 @@
+"use strict";
+/* ============================================================
+ * netutil.js - ネットワーク用の純関数群（段階5-1。未使用・挙動不変）
+ * ============================================================ */
+window.LTS = window.LTS || {};
+LTS.netutil = (function () {
+    'use strict';
+    var C = LTS.config;
+    var VERSION_RE = /^(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})$/;
+    // (1) 部屋コード生成（rand 省略時は crypto.getRandomValues か Math.random()）
+    function generateRoomCode(rand) {
+        var defaultRand = function () {
+            if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+                var buf = new Uint32Array(1);
+                crypto.getRandomValues(buf);
+                return buf[0] / 4294967296;
+            }
+            return Math.random();
+        };
+        var r = rand !== undefined ? rand : defaultRand;
+        var chars = C.ROOM_CODE_CHARS;
+        var len = chars.length;
+        var code = '';
+        var i = 0;
+        while (i < 4) {
+            var idx = Math.floor(r() * len);
+            if (isNaN(idx) || idx < 0) {
+                idx = 0;
+            }
+            else if (idx >= len) {
+                idx = len - 1;
+            }
+            code = code + chars.charAt(idx);
+            i = i + 1;
+        }
+        return C.ROOM_CODE_PREFIX + code;
+    }
+    // (2) 部屋コード検証（長さ8・先頭LTS-・残り4文字が許容文字のみ）
+    function isValidRoomCode(code) {
+        if (typeof code !== 'string')
+            return false;
+        if (code.length !== 8)
+            return false;
+        if (code.slice(0, C.ROOM_CODE_PREFIX.length) !== C.ROOM_CODE_PREFIX)
+            return false;
+        var chars = C.ROOM_CODE_CHARS;
+        var i = 4;
+        while (i < 8) {
+            if (chars.indexOf(code.charAt(i)) < 0)
+                return false;
+            i = i + 1;
+        }
+        return true;
+    }
+    // (3) 部屋コード正規化（trim → NFKC → toUpperCase、4桁ならプレフィックス付与）
+    function normalizeRoomCode(input) {
+        if (typeof input !== 'string')
+            return null;
+        if (input.length > 32)
+            return null;
+        var s = input.trim();
+        s = s.normalize('NFKC');
+        s = s.toUpperCase();
+        if (s.length === 4) {
+            s = C.ROOM_CODE_PREFIX + s;
+        }
+        if (isValidRoomCode(s)) {
+            return s;
+        }
+        return null;
+    }
+    // (4) バージョン照合（メジャー.マイナーで比較。パッチは無視。不正形式は false）
+    function parseMajorMinor(v) {
+        var m = v.match(VERSION_RE);
+        if (m === null)
+            return null;
+        return { major: parseInt(m[1], 10), minor: parseInt(m[2], 10) };
+    }
+    function isCompatibleVersion(a, b) {
+        if (typeof a !== 'string' || typeof b !== 'string')
+            return false;
+        var pa = parseMajorMinor(a);
+        var pb = parseMajorMinor(b);
+        if (pa === null || pb === null)
+            return false;
+        return pa.major === pb.major && pa.minor === pb.minor;
+    }
+    // (5) 絶対入力→相対入力変換（dir を turn より優先。direction: 0=上,1=右,2=下,3=左）
+    function toRelInput(cmd, curDir) {
+        if (typeof curDir !== 'number' || !Number.isInteger(curDir) || curDir < 0 || curDir > 3) {
+            curDir = 0;
+        }
+        if (typeof cmd.dir === 'number' && !isNaN(cmd.dir) && cmd.dir >= 0) {
+            // driver.collectCommands と同様に dir を turn より優先
+            if (Number.isInteger(cmd.dir) && cmd.dir <= 3) {
+                var d = (cmd.dir - curDir + 4) % 4;
+                if (d === 1)
+                    return 1;
+                if (d === 3)
+                    return -1;
+                return 0;
+            }
+            return 0;
+        }
+        var turn = cmd.turn;
+        if (typeof turn !== 'number' || isNaN(turn))
+            return 0;
+        if (turn < 0)
+            return -1;
+        if (turn > 0)
+            return 1;
+        return 0;
+    }
+    // (6) RTT 移動平均（直近 windowSize 個の単純移動平均）
+    function createRttAverager(windowSize) {
+        var w = (typeof windowSize === 'number' && Number.isInteger(windowSize) && windowSize >= 1) ? windowSize : C.PING_WINDOW;
+        var buf = [];
+        return {
+            add: function (ms) {
+                if (typeof ms !== 'number' || !isFinite(ms) || ms < 0)
+                    return false;
+                buf.push(ms);
+                if (buf.length > w)
+                    buf.shift();
+                return true;
+            },
+            average: function () {
+                if (buf.length === 0)
+                    return null;
+                var sum = 0;
+                var i = 0;
+                while (i < buf.length) {
+                    sum = sum + buf[i];
+                    i = i + 1;
+                }
+                return sum / buf.length;
+            },
+            count: function () {
+                return buf.length;
+            },
+            reset: function () {
+                buf.length = 0;
+            }
+        };
+    }
+    // (7) ping バー数（0=応答なし/エラー、4=50ms以下、3=51〜100、2=101〜200、1=201以上）
+    function pingBars(avgMs, silentMs, thresholds) {
+        var t = thresholds || C.PING_BAR_THRESHOLDS_MS;
+        if (typeof silentMs === 'number' && isFinite(silentMs) && silentMs >= C.PING_NO_RESPONSE_MS) {
+            return 0;
+        }
+        if (typeof avgMs !== 'number' || !isFinite(avgMs) || avgMs < 0) {
+            return 0;
+        }
+        var r = Math.round(avgMs);
+        if (r <= t[0])
+            return 4;
+        if (r <= t[1])
+            return 3;
+        if (r <= t[2])
+            return 2;
+        return 1;
+    }
+    // (8) 名前検証（サーバ・受信側共通。HTML エスケープは行わない）
+    function isSpace(cp) {
+        return cp === 0x20 ||
+            (cp >= 0x09 && cp <= 0x0D) ||
+            cp === 0x85 ||
+            cp === 0xA0 ||
+            cp === 0x1680 ||
+            (cp >= 0x2000 && cp <= 0x200A) ||
+            cp === 0x2028 ||
+            cp === 0x2029 ||
+            cp === 0x202F ||
+            cp === 0x205F ||
+            cp === 0x3000;
+    }
+    function isControl(cp) {
+        return (cp >= 0x00 && cp <= 0x1F) || (cp >= 0x7F && cp <= 0x9F);
+    }
+    function isInvisible(cp) {
+        return cp === 0x00AD ||
+            cp === 0x180E ||
+            (cp >= 0x200B && cp <= 0x200F) ||
+            (cp >= 0x202A && cp <= 0x202E) ||
+            (cp >= 0x2060 && cp <= 0x2064) ||
+            (cp >= 0x2066 && cp <= 0x2069) ||
+            cp === 0xFEFF;
+    }
+    function isPrivateUse(cp) {
+        return (cp >= 0xE000 && cp <= 0xF8FF) || (cp >= 0xF0000 && cp <= 0x10FFFF);
+    }
+    function charWeight(cp) {
+        if (cp <= 0xFF)
+            return 1;
+        if (cp >= 0xFF61 && cp <= 0xFF9F)
+            return 1;
+        if (cp >= 0xFFE8 && cp <= 0xFFEE)
+            return 1;
+        return 2;
+    }
+    function checkName(name) {
+        if (typeof name !== 'string') {
+            return { ok: false, reason: 'not_string', weight: 0 };
+        }
+        if (name.length === 0) {
+            return { ok: false, reason: 'empty', weight: 0 };
+        }
+        if (name.length > C.NAME_MAX_RAW_LEN) {
+            return { ok: false, reason: 'too_long', weight: 0 };
+        }
+        var weight = 0;
+        var len = name.length;
+        var i = 0;
+        while (i < len) {
+            var c = name.charCodeAt(i);
+            var cp;
+            if (c >= 0xD800 && c <= 0xDBFF) {
+                // サロゲートペアを1コードポイントとして結合。片端だけは lone_surrogate
+                if (i + 1 < len) {
+                    var c2 = name.charCodeAt(i + 1);
+                    if (c2 >= 0xDC00 && c2 <= 0xDFFF) {
+                        cp = 0x10000 + (c - 0xD800) * 0x400 + (c2 - 0xDC00);
+                        i = i + 2;
+                    }
+                    else {
+                        return { ok: false, reason: 'lone_surrogate', weight: 0 };
+                    }
+                }
+                else {
+                    return { ok: false, reason: 'lone_surrogate', weight: 0 };
+                }
+            }
+            else if (c >= 0xDC00 && c <= 0xDFFF) {
+                return { ok: false, reason: 'lone_surrogate', weight: 0 };
+            }
+            else {
+                cp = c;
+                i = i + 1;
+            }
+            if (isSpace(cp))
+                return { ok: false, reason: 'space', weight: 0 };
+            if (isControl(cp))
+                return { ok: false, reason: 'control', weight: 0 };
+            if (isInvisible(cp))
+                return { ok: false, reason: 'invisible', weight: 0 };
+            if (isPrivateUse(cp))
+                return { ok: false, reason: 'private_use', weight: 0 };
+            weight = weight + charWeight(cp);
+        }
+        if (weight > C.NAME_MAX_WEIGHT) {
+            return { ok: false, reason: 'weight', weight: weight };
+        }
+        return { ok: true, reason: '', weight: weight };
+    }
+    // (9) 名前の同一性判定キー（NFKC 正規化 + 小文字。大文字小文字・全角半角を区別しない）
+    function nameKey(name) {
+        return String(name).normalize('NFKC').toLowerCase();
+    }
+    return {
+        generateRoomCode: generateRoomCode,
+        isValidRoomCode: isValidRoomCode,
+        normalizeRoomCode: normalizeRoomCode,
+        isCompatibleVersion: isCompatibleVersion,
+        toRelInput: toRelInput,
+        createRttAverager: createRttAverager,
+        pingBars: pingBars,
+        checkName: checkName,
+        nameKey: nameKey
+    };
+})();
+//# sourceMappingURL=netutil.js.map

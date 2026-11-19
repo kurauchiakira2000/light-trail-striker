@@ -22,6 +22,7 @@ interface Window {
     extrapolate?: Extrapolate;
     roomlink?: RoomLinkModule;
     validate?: ValidateModule;
+    netutil?: Netutil;
   };
   webkitAudioContext?: typeof AudioContext;
 }
@@ -123,6 +124,17 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     MAX_MSG_BYTES_UP: number;                // ゲスト→ホストのメッセージ最大サイズ(JSON文字列長)
     MAX_MSG_BYTES_DOWN: number;              // ホスト→ゲストのメッセージ最大サイズ
     INPUT_RATE_MAX_PER_SEC: number;          // ゲストからの syncOk の最大受理頻度(回/秒)
+    // ルームコード・バージョン照合・ping・名前検証（段階5-1。未使用・挙動不変）
+    GAME_VERSION: string;
+    PING_WINDOW: number;
+    PING_BAR_THRESHOLDS_MS: number[];
+    PING_NO_RESPONSE_MS: number;
+    PING_UPDATE_SEC: number;
+    ROOM_CODE_PREFIX: string;
+    ROOM_CODE_LEN: number;
+    ROOM_CODE_CHARS: string;
+    NAME_MAX_WEIGHT: number;
+    NAME_MAX_RAW_LEN: number;
     DEBUG: { enabled: boolean; AI: boolean; TURN: boolean; TRAIL: boolean; EVAL: boolean; RENDER: boolean };
     dlog(category: string, ...args: any[]): void; // TODO(type): config.dlog の引数型
   }
@@ -559,6 +571,21 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
   interface ValidateResult { ok: boolean; reason: string; }
   interface RateLimiter { allow(peerId: number): boolean; }
   interface ValidateModule { checkUp(msg: unknown, bytes: number): ValidateResult; checkDown(msg: unknown, bytes: number): ValidateResult; createRateLimiter(now: () => number): RateLimiter; }
+
+  // ネットワーク用純関数群（段階5-1。未使用・挙動不変）
+  interface NameCheck { ok: boolean; reason: string; weight: number; }
+  interface RttAverager { add(ms: number): boolean; average(): number | null; count(): number; reset(): void; }
+  interface Netutil {
+    generateRoomCode(rand?: () => number): string;
+    isValidRoomCode(code: unknown): boolean;
+    normalizeRoomCode(input: unknown): string | null;
+    isCompatibleVersion(a: unknown, b: unknown): boolean;
+    toRelInput(cmd: { dir: number; turn: number }, curDir: number): RelInput;
+    createRttAverager(windowSize?: number): RttAverager;
+    pingBars(avgMs: number | null | undefined, silentMs?: number, thresholds?: number[]): 0 | 1 | 2 | 3 | 4;
+    checkName(name: unknown): NameCheck;
+    nameKey(name: string): string;
+  }
 }
 
 // LTS 全体の値としての型（window.LTS への代入およびプロパティアクセス用）
@@ -584,4 +611,5 @@ declare var LTS: {
   extrapolate?: Extrapolate;
   roomlink?: RoomLinkModule;
   validate?: ValidateModule;
+  netutil?: Netutil;
 };
