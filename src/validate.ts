@@ -22,6 +22,39 @@ LTS.validate = (function () {
   // pathAdd / spinCellsAdd の型チェックは先頭・末尾のみ（O(要素数) 以内、深い走査はしない）
   var MAX_ARRAY_ELEMENT_CHECK = 4;
 
+  // hello の version 形式チェック（1〜4桁.1〜4桁.1〜4桁）
+  var VERSION_RE = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/;
+
+  // 孤立サロゲート判定（high のみ・low のみ）
+  function isLoneSurrogate(s: string): boolean {
+    var len = s.length;
+    for (var i = 0; i < len; i++) {
+      var c = s.charCodeAt(i);
+      if (c >= 0xD800 && c <= 0xDBFF) {
+        if (i + 1 >= len || s.charCodeAt(i + 1) < 0xDC00 || s.charCodeAt(i + 1) > 0xDFFF) {
+          return true;
+        }
+        i++;
+      } else if (c >= 0xDC00 && c <= 0xDFFF) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // 緩い表示名チェック（控室名用）。空白は許す。制御文字・孤立サロゲートは不可。
+  function isSafeDisplayName(name: unknown): boolean {
+    if (typeof name !== 'string') return false;
+    if (name.length === 0 || name.length > C.NAME_MAX_RAW_LEN) return false;
+    if (isLoneSurrogate(name)) return false;
+    var len = name.length;
+    for (var i = 0; i < len; i++) {
+      var cp = name.charCodeAt(i);
+      if ((cp >= 0x00 && cp <= 0x1F) || (cp >= 0x7F && cp <= 0x9F)) return false;
+    }
+    return true;
+  }
+
   function isInteger(n: number): boolean {
     return typeof n === 'number' && Number.isInteger(n);
   }
@@ -144,6 +177,18 @@ LTS.validate = (function () {
       if (m.matchId.length > MAX_MATCH_ID_LEN) return { ok: false, reason: 'matchId_long' };
       return { ok: true, reason: '' };
     }
+    if (t === 'hello') {
+      if (typeof m.version !== 'string' || !VERSION_RE.test(m.version)) {
+        return { ok: false, reason: 'bad_version' };
+      }
+      if (LTS.netutil && LTS.netutil.checkName) {
+        var nc = LTS.netutil.checkName(m.name);
+        if (!nc.ok) return { ok: false, reason: 'bad_name' };
+      } else {
+        if (!isSafeDisplayName(m.name)) return { ok: false, reason: 'bad_name' };
+      }
+      return { ok: true, reason: '' };
+    }
     if (t === 'resync') {
       return { ok: true, reason: '' };
     }
@@ -151,7 +196,7 @@ LTS.validate = (function () {
   }
 
   // ゲスト宛メッセージ（down）の検証
-  function checkDown(msg: unknown, bytes: number): LTS.ValidateResult {
+  function checkDown(msg: unknown, bytes: number, opts?: { strictNames?: boolean }): LTS.ValidateResult {
     if (msg === null || typeof msg !== 'object' || Array.isArray(msg)) {
       return { ok: false, reason: 'not_object' };
     }
@@ -164,10 +209,53 @@ LTS.validate = (function () {
     }
 
     var t = m.type;
+    if (t === 'welcome') {
+      return { ok: true, reason: '' };
+    }
+    if (t === 'reject') {
+      var r = m.reason;
+      if (r === 'version' || r === 'full' || r === 'started') {
+        return { ok: true, reason: '' };
+      }
+      return { ok: false, reason: 'bad_reject' };
+    }
     if (t === 'init') {
+      if (typeof m.version !== 'string' || !VERSION_RE.test(m.version)) return { ok: false, reason: 'bad_version' };
+      if (typeof m.showPersonality !== 'boolean') return { ok: false, reason: 'bad_showPersonality' };
       if (!Array.isArray(m.yourIds)) return { ok: false, reason: 'bad_yourIds' };
       for (var i = 0; i < m.yourIds.length; i++) {
-        if (!isInteger(m.yourIds[i] as number)) return { ok: false, reason: 'bad_yourIds' };
+        var yid = m.yourIds[i];
+        if (!isInteger(yid as number) || (yid as number) < 0 || (yid as number) > 5) {
+          return { ok: false, reason: 'bad_yourIds' };
+        }
+      }
+      if (!Array.isArray(m.players) || m.players.length < 0 || m.players.length > MAX_PLAYERS) {
+        return { ok: false, reason: 'bad_players' };
+      }
+      var players: unknown[] = m.players as unknown[];
+      var strict = !!(opts && opts.strictNames);
+      for (var i = 0; i < players.length; i++) {
+        var p = players[i];
+        if (p === null || typeof p !== 'object' || Array.isArray(p)) return { ok: false, reason: 'bad_player' };
+        var pp: Record<string, unknown> = p as Record<string, unknown>;
+        var id = pp.id;
+        if (!isInteger(id as number) || (id as number) < 0 || (id as number) > 5) return { ok: false, reason: 'bad_player' };
+        var ci = pp.colorIdx;
+        if (!isInteger(ci as number) || (ci as number) < 0 || (ci as number) > 5) return { ok: false, reason: 'bad_player' };
+        if (typeof pp.color !== 'string' || !/^#[0-9A-Fa-f]{6}$/.test(pp.color as string)) return { ok: false, reason: 'bad_player' };
+        if (typeof pp.isHuman !== 'boolean') return { ok: false, reason: 'bad_player' };
+        var nm = pp.name;
+        var nameOk: boolean;
+        if (strict) {
+          if (LTS.netutil && LTS.netutil.checkName) {
+            nameOk = LTS.netutil.checkName(nm).ok;
+          } else {
+            nameOk = isSafeDisplayName(nm);
+          }
+        } else {
+          nameOk = isSafeDisplayName(nm);
+        }
+        if (!nameOk) return { ok: false, reason: 'bad_player' };
       }
       return { ok: true, reason: '' };
     }
@@ -178,13 +266,20 @@ LTS.validate = (function () {
       if (!isInteger(m.countFrame as number)) return { ok: false, reason: 'bad_countFrame' };
       if (typeof m.ended !== 'boolean') return { ok: false, reason: 'bad_ended' };
       if (!Array.isArray(m.players) || m.players.length > MAX_PLAYERS) return { ok: false, reason: 'bad_players' };
-      // players の各要素を検証（client を参照するフィールドのみ）
       var players: unknown[] = m.players as unknown[];
       for (var i = 0; i < players.length; i++) {
         if (!checkSnapPlayer(players[i])) return { ok: false, reason: 'bad_player' };
       }
       if (!Array.isArray(m.events) || m.events.length > MAX_EVENTS) return { ok: false, reason: 'bad_events' };
       if (m.phase !== 'countdown' && m.phase !== 'playing' && m.phase !== 'ended') return { ok: false, reason: 'bad_phase' };
+      if (m.aborted !== undefined && typeof m.aborted !== 'boolean') return { ok: false, reason: 'bad_aborted' };
+      if (m.pings !== undefined) {
+        if (!Array.isArray(m.pings) || m.pings.length > 6) return { ok: false, reason: 'bad_pings' };
+        var pings: unknown[] = m.pings as unknown[];
+        for (var i = 0; i < pings.length; i++) {
+          if (!isInteger(pings[i] as number)) return { ok: false, reason: 'bad_pings' };
+        }
+      }
       return { ok: true, reason: '' };
     }
     if (t === 'hold') {

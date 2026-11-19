@@ -877,6 +877,7 @@ function runCheckDownValidation() {
   const COUNTS_N = [2, 4, 6];
   const SEEDS_N = 2;
   let totalRecords = 0;
+  let totalInits = 0;
   let hasFull = false;
   let hasEvents = false;
   let hasEnded = false;
@@ -921,11 +922,13 @@ function runCheckDownValidation() {
     const hub = LTS.transport.createLoopbackHub();
     const conn = hub.connect();
     const receivedSyncs = [];
+    const receivedInits = [];
     // client.create の前に onMessage をラップし、hub 配送後に client が受け取る msg を記録
     const origOnMessage = conn.transport.onMessage;
     conn.transport.onMessage = function (handler) {
       const wrapped = function (msg) {
         if (msg.type === 'sync') receivedSyncs.push(JSON.parse(JSON.stringify(msg)));
+        if (msg.type === 'init') receivedInits.push(JSON.parse(JSON.stringify(msg)));
         return handler.call(this, msg);
       };
       return origOnMessage.call(conn.transport, wrapped);
@@ -972,6 +975,22 @@ function runCheckDownValidation() {
     check(!isNormalMatch || matchEnded, '(N) ' + labelMatch(count, seed, ackRequired, syncEveryFrame) + ' 通常試合が自然終了したか (ended=' + matchEnded + ' frames=' + frames + ')');
     const configKey = 'count=' + count + ' ackRequired=' + ackRequired + ' syncEveryFrame=' + syncEveryFrame;
     validateRecords(receivedSyncs, 'count=' + count + ' seed=' + seed + ' ackRequired=' + ackRequired + ' syncEveryFrame=' + syncEveryFrame, isNormalMatch, configKey);
+
+    // (N) ホスト送信の init 全件を checkDown（緩い規則・strictNames の両方）で検証
+    let initOkAll = true;
+    for (let ii = 0; ii < receivedInits.length; ii++) {
+      const initMsg = receivedInits[ii];
+      const bytes = JSON.stringify(initMsg).length;
+      const resLoose = LTS.validate.checkDown(initMsg, bytes);
+      const resStrict = LTS.validate.checkDown(initMsg, bytes, { strictNames: true });
+      if (!resLoose.ok || !resStrict.ok) {
+        initOkAll = false;
+        check(false, '(N) ' + labelMatch(count, seed, ackRequired, syncEveryFrame) + ' init checkDown 失敗 rec=' + ii + ' loose=' + resLoose.ok + '/' + resLoose.reason + ' strict=' + resStrict.ok + '/' + resStrict.reason);
+      } else {
+        totalInits++;
+      }
+    }
+    check(initOkAll, '(N) ' + labelMatch(count, seed, ackRequired, syncEveryFrame) + ' init 全件 checkDown ok (loose + strictNames) (records=' + receivedInits.length + ')');
 
     if (kickPlayerId !== undefined) {
       let fadeSeen = false;
@@ -1032,6 +1051,7 @@ function runCheckDownValidation() {
   check(hasStateFade, '(N) state=fade の要素を含む sync が少なくとも1件');
   check(hasPathAddNonEmpty, '(N) pathAdd が非空の要素を含む sync が少なくとも1件');
   check(hasSpinCellsAddNonEmpty, '(N) spinCellsAdd が非空の要素を含む sync が少なくとも1件');
+  check(totalInits > 0, '(N) init 記録件数>0 (records=' + totalInits + ')');
 }
 
 // ---------- (M) host validate + レート制限 ----------

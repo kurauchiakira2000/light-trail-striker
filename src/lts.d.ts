@@ -193,6 +193,9 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
 
   // メッセージ(判別共用体)
   type Msg =
+    | { type: 'hello'; version: string; name: string }
+    | { type: 'welcome' }
+    | { type: 'reject'; reason: 'version' | 'full' | 'started' }
     | { type: 'init'; version: string; players: StaticPlayer[]; yourIds: number[]; showPersonality: boolean }
     | { type: 'sync'; cycle: number; frame: number; playFrame: number; countFrame: number;
         phase: 'countdown' | 'playing' | 'ended'; ended: boolean; winnerId: number | null;
@@ -570,7 +573,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
   // 通信メッセージ検証（段階4-7a）
   interface ValidateResult { ok: boolean; reason: string; }
   interface RateLimiter { allow(peerId: number): boolean; }
-  interface ValidateModule { checkUp(msg: unknown, bytes: number): ValidateResult; checkDown(msg: unknown, bytes: number): ValidateResult; createRateLimiter(now: () => number): RateLimiter; }
+  interface ValidateModule { checkUp(msg: unknown, bytes: number): ValidateResult; checkDown(msg: unknown, bytes: number, opts?: { strictNames?: boolean }): ValidateResult; createRateLimiter(now: () => number): RateLimiter; }
 
   // ネットワーク用純関数群（段階5-1。未使用・挙動不変）
   interface NameCheck { ok: boolean; reason: string; weight: number; }

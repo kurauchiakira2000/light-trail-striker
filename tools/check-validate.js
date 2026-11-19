@@ -35,14 +35,14 @@ function checkUpInvalid(msg, bytes, label) {
   ok(typeof r.reason === 'string' && r.reason.length > 0, label + ' reason non-empty');
   lastOk = r.ok;
 }
-function checkDownValid(msg, bytes, label) {
-  var r = LTS.validate.checkDown(msg, bytes);
+function checkDownValid(msg, bytes, label, opts) {
+  var r = LTS.validate.checkDown(msg, bytes, opts);
   ok(r.ok === true, label + ' ok=true');
   ok(r.reason === '', label + ' reason empty');
   lastOk = r.ok;
 }
-function checkDownInvalid(msg, bytes, label) {
-  var r = LTS.validate.checkDown(msg, bytes);
+function checkDownInvalid(msg, bytes, label, opts) {
+  var r = LTS.validate.checkDown(msg, bytes, opts);
   ok(r.ok === false, label + ' ok=false');
   ok(typeof r.reason === 'string' && r.reason.length > 0, label + ' reason non-empty');
   lastOk = r.ok;
@@ -126,12 +126,86 @@ var cases = [
   ['(down) sync players pathFrom -1 不正', function () { checkDownInvalid({ type: 'sync', cycle: 1, frame: 0, playFrame: 0, countFrame: 0, phase: 'countdown', ended: false, winnerId: null, full: true, players: [{ id: 0, x: 0, y: 0, dir: 0, state: 'ride', spinCX: null, spinCY: null, spinMoved: 0, spinDist: 0, spinStartFrame: null, expl: null, fadeT: -1, personality: null, kimagureSub: null, pathFrom: -1, pathAdd: [], spinCellsFrom: -1, spinCellsAdd: [] }], events: [] }, 100, '(down) sync players pathFrom -1 不正'); }, false],
   ['(down) sync players state spin 数値スピン', function () { checkDownValid({ type: 'sync', cycle: 1, frame: 0, playFrame: 0, countFrame: 0, phase: 'countdown', ended: false, winnerId: null, full: true, players: [{ id: 0, x: 114, y: 96, dir: 0, state: 'spin', spinCX: 100, spinCY: 90, spinMoved: 0, spinDist: 0, spinStartFrame: 5, expl: null, fadeT: -1, personality: null, kimagureSub: null, pathFrom: 0, pathAdd: [], spinCellsFrom: -1, spinCellsAdd: [1, 2, 3] }], events: [] }, 100, '(down) sync players state spin 数値スピン'); }, true],
   ['(down) sync players expl オブジェクト', function () { checkDownValid({ type: 'sync', cycle: 1, frame: 0, playFrame: 0, countFrame: 0, phase: 'countdown', ended: false, winnerId: null, full: true, players: [{ id: 0, x: 0, y: 0, dir: 0, state: 'explode', spinCX: null, spinCY: null, spinMoved: 0, spinDist: 0, spinStartFrame: null, expl: { x: 100, y: 90, r: 10, max: 30, growing: true }, fadeT: -1, personality: null, kimagureSub: null, pathFrom: 0, pathAdd: [], spinCellsFrom: -1, spinCellsAdd: [] }], events: [] }, 100, '(down) sync players expl オブジェクト'); }, true],
+
+  // ---- checkUp: hello 正常系 / 異常系 ----
+  ['(up) hello 正常', function () { checkUpValid({ type: 'hello', version: '1.0.0', name: 'abc' }, 100, '(up) hello 正常'); }, true],
+  ['(up) hello version数値', function () { checkUpInvalid({ type: 'hello', version: 123, name: 'abc' }, 100, '(up) hello version数値'); }, false],
+  ['(up) hello version 1.0', function () { checkUpInvalid({ type: 'hello', version: '1.0', name: 'abc' }, 100, '(up) hello version 1.0'); }, false],
+  ['(up) hello version a.b.c', function () { checkUpInvalid({ type: 'hello', version: 'a.b.c', name: 'abc' }, 100, '(up) hello version a.b.c'); }, false],
+  ['(up) hello version 1.0.0.0', function () { checkUpInvalid({ type: 'hello', version: '1.0.0.0', name: 'abc' }, 100, '(up) hello version 1.0.0.0'); }, false],
+  ['(up) hello version 5桁', function () { checkUpInvalid({ type: 'hello', version: '12345.0.0', name: 'abc' }, 100, '(up) hello version 5桁'); }, false],
+  ['(up) hello name数値', function () { checkUpInvalid({ type: 'hello', version: '1.0.0', name: 42 }, 100, '(up) hello name数値'); }, false],
+  ['(up) hello name空', function () { checkUpInvalid({ type: 'hello', version: '1.0.0', name: '' }, 100, '(up) hello name空'); }, false],
+  ['(up) hello name空白入り', function () { checkUpInvalid({ type: 'hello', version: '1.0.0', name: 'a b' }, 100, '(up) hello name空白入り'); }, false],
+  ['(up) hello name制御文字', function () { checkUpInvalid({ type: 'hello', version: '1.0.0', name: 'a\u0001b' }, 100, '(up) hello name制御文字'); }, false],
+  ['(up) hello name重み13', function () { checkUpInvalid({ type: 'hello', version: '1.0.0', name: 'あいうえおかa' }, 100, '(up) hello name重み13'); }, false],
+  ['(up) hello name孤立サロゲート', function () { checkUpInvalid({ type: 'hello', version: '1.0.0', name: 'a\uD800b' }, 100, '(up) hello name孤立サロゲート'); }, false],
+  ['(up) hello name65文字', function () { checkUpInvalid({ type: 'hello', version: '1.0.0', name: 'a'.repeat(65) }, 100, '(up) hello name65文字'); }, false],
+  ['(up) hello version欠落', function () { checkUpInvalid({ type: 'hello', name: 'abc' }, 100, '(up) hello version欠落'); }, false],
+  ['(up) hello name欠落', function () { checkUpInvalid({ type: 'hello', version: '1.0.0' }, 100, '(up) hello name欠落'); }, false],
+
+  // ---- checkDown: welcome / reject ----
+  ['(down) welcome ok', function () { checkDownValid({ type: 'welcome' }, 100, '(down) welcome ok'); }, true],
+  ['(down) reject version ok', function () { checkDownValid({ type: 'reject', reason: 'version' }, 100, '(down) reject version ok'); }, true],
+  ['(down) reject full ok', function () { checkDownValid({ type: 'reject', reason: 'full' }, 100, '(down) reject full ok'); }, true],
+  ['(down) reject started ok', function () { checkDownValid({ type: 'reject', reason: 'started' }, 100, '(down) reject started ok'); }, true],
+  ['(down) reject reason不正', function () { checkDownInvalid({ type: 'reject', reason: 'bogus' }, 100, '(down) reject reason不正'); }, false],
+  ['(down) reject reason欠落', function () { checkDownInvalid({ type: 'reject' }, 100, '(down) reject reason欠落'); }, false],
+  ['(down) reject reason数値', function () { checkDownInvalid({ type: 'reject', reason: 42 }, 100, '(down) reject reason数値'); }, false],
+
+  // ---- checkDown: init 拡張検証 ----
+  ['(down) init 正常2人', function () { checkDownValid({ type: 'init', version: '1.0.0', players: [{ id: 0, name: 'プレイヤー1', colorIdx: 0, color: '#FF0055', isHuman: true }, { id: 1, name: 'CPU-1', colorIdx: 1, color: '#0099FF', isHuman: false }], yourIds: [0, 1], showPersonality: false }, 100, '(down) init 正常2人'); }, true],
+  ['(down) init version数値', function () { checkDownInvalid({ type: 'init', version: 123, players: [], yourIds: [0], showPersonality: false }, 100, '(down) init version数値'); }, false],
+  ['(down) init version 1.0', function () { checkDownInvalid({ type: 'init', version: '1.0', players: [], yourIds: [0], showPersonality: false }, 100, '(down) init version 1.0'); }, false],
+  ['(down) init showPersonality文字列', function () { checkDownInvalid({ type: 'init', version: '1.0.0', players: [], yourIds: [0], showPersonality: 'yes' }, 100, '(down) init showPersonality文字列'); }, false],
+  ['(down) init players 7人', function () { checkDownInvalid({ type: 'init', version: '1.0.0', players: Array.from({length: 7}, function(_,i){return {id:i,name:'P'+i,colorIdx:0,color:'#FF0055',isHuman:false};}), yourIds: [0], showPersonality: false }, 100, '(down) init players 7人'); }, false],
+  ['(down) init player null', function () { checkDownInvalid({ type: 'init', version: '1.0.0', players: [null], yourIds: [0], showPersonality: false }, 100, '(down) init player null'); }, false],
+  ['(down) init player id 6', function () { checkDownInvalid({ type: 'init', version: '1.0.0', players: [{ id: 6, name: 'P', colorIdx: 0, color: '#FF0055', isHuman: false }], yourIds: [0], showPersonality: false }, 100, '(down) init player id 6'); }, false],
+  ['(down) init player id -1', function () { checkDownInvalid({ type: 'init', version: '1.0.0', players: [{ id: -1, name: 'P', colorIdx: 0, color: '#FF0055', isHuman: false }], yourIds: [0], showPersonality: false }, 100, '(down) init player id -1'); }, false],
+  ['(down) init player id 1.5', function () { checkDownInvalid({ type: 'init', version: '1.0.0', players: [{ id: 1.5, name: 'P', colorIdx: 0, color: '#FF0055', isHuman: false }], yourIds: [0], showPersonality: false }, 100, '(down) init player id 1.5'); }, false],
+  ['(down) init player colorIdx 6', function () { checkDownInvalid({ type: 'init', version: '1.0.0', players: [{ id: 0, name: 'P', colorIdx: 6, color: '#FF0055', isHuman: false }], yourIds: [0], showPersonality: false }, 100, '(down) init player colorIdx 6'); }, false],
+  ['(down) init player color red', function () { checkDownInvalid({ type: 'init', version: '1.0.0', players: [{ id: 0, name: 'P', colorIdx: 0, color: 'red', isHuman: false }], yourIds: [0], showPersonality: false }, 100, '(down) init player color red'); }, false],
+  ['(down) init player color #GGGGGG', function () { checkDownInvalid({ type: 'init', version: '1.0.0', players: [{ id: 0, name: 'P', colorIdx: 0, color: '#GGGGGG', isHuman: false }], yourIds: [0], showPersonality: false }, 100, '(down) init player color #GGGGGG'); }, false],
+  ['(down) init player color #FFF', function () { checkDownInvalid({ type: 'init', version: '1.0.0', players: [{ id: 0, name: 'P', colorIdx: 0, color: '#FFF', isHuman: false }], yourIds: [0], showPersonality: false }, 100, '(down) init player color #FFF'); }, false],
+  ['(down) init player isHuman 数値', function () { checkDownInvalid({ type: 'init', version: '1.0.0', players: [{ id: 0, name: 'P', colorIdx: 0, color: '#FF0055', isHuman: 1 }], yourIds: [0], showPersonality: false }, 100, '(down) init player isHuman 数値'); }, false],
+  ['(down) init player name 数値', function () { checkDownInvalid({ type: 'init', version: '1.0.0', players: [{ id: 0, name: 42, colorIdx: 0, color: '#FF0055', isHuman: false }], yourIds: [0], showPersonality: false }, 100, '(down) init player name 数値'); }, false],
+  ['(down) init player name 空', function () { checkDownInvalid({ type: 'init', version: '1.0.0', players: [{ id: 0, name: '', colorIdx: 0, color: '#FF0055', isHuman: false }], yourIds: [0], showPersonality: false }, 100, '(down) init player name 空'); }, false],
+  ['(down) init player name 65文字', function () { checkDownInvalid({ type: 'init', version: '1.0.0', players: [{ id: 0, name: 'a'.repeat(65), colorIdx: 0, color: '#FF0055', isHuman: false }], yourIds: [0], showPersonality: false }, 100, '(down) init player name 65文字'); }, false],
+  ['(down) init player name 制御文字', function () { checkDownInvalid({ type: 'init', version: '1.0.0', players: [{ id: 0, name: 'a\u0001b', colorIdx: 0, color: '#FF0055', isHuman: false }], yourIds: [0], showPersonality: false }, 100, '(down) init player name 制御文字'); }, false],
+  ['(down) init player name 孤立サロゲート', function () { checkDownInvalid({ type: 'init', version: '1.0.0', players: [{ id: 0, name: 'a\uD800b', colorIdx: 0, color: '#FF0055', isHuman: false }], yourIds: [0], showPersonality: false }, 100, '(down) init player name 孤立サロゲート'); }, false],
+  ['(down) init yourIds に 6', function () { checkDownInvalid({ type: 'init', version: '1.0.0', players: [], yourIds: [6], showPersonality: false }, 100, '(down) init yourIds に 6'); }, false],
+  ['(down) init name 空白入り 緩い規則 ok', function () { checkDownValid({ type: 'init', version: '1.0.0', players: [{ id: 0, name: 'a b', colorIdx: 0, color: '#FF0055', isHuman: false }], yourIds: [0], showPersonality: false }, 100, '(down) init name 空白入り 緩い規則 ok'); }, true],
+  ['(down) init name 空白入り strictNames 拒否', function () { checkDownInvalid({ type: 'init', version: '1.0.0', players: [{ id: 0, name: 'a b', colorIdx: 0, color: '#FF0055', isHuman: false }], yourIds: [0], showPersonality: false }, 100, '(down) init name 空白入り strictNames 拒否'); }, false, { strictNames: true }],
+  ['(down) init name あいうえおかa 緩い規則 ok', function () { checkDownValid({ type: 'init', version: '1.0.0', players: [{ id: 0, name: 'あいうえおかa', colorIdx: 0, color: '#FF0055', isHuman: false }], yourIds: [0], showPersonality: false }, 100, '(down) init name あいうえおかa 緩い規則 ok'); }, true],
+  ['(down) init name あいうえおかa strictNames 拒否', function () { checkDownInvalid({ type: 'init', version: '1.0.0', players: [{ id: 0, name: 'あいうえおかa', colorIdx: 0, color: '#FF0055', isHuman: false }], yourIds: [0], showPersonality: false }, 100, '(down) init name あいうえおかa strictNames 拒否'); }, false, { strictNames: true }],
+  ['(down) init players空 ok', function () { checkDownValid({ type: 'init', version: '1.0.0', players: [], yourIds: [], showPersonality: false }, 100, '(down) init players空 ok'); }, true],
+
+  // ---- checkDown: sync aborted / pings ----
+  ['(down) sync aborted true ok', function () { checkDownValid({ type: 'sync', cycle: 1, frame: 0, playFrame: 0, countFrame: 0, phase: 'countdown', ended: false, winnerId: null, full: true, players: [], events: [], aborted: true }, 100, '(down) sync aborted true ok'); }, true],
+  ['(down) sync aborted false ok', function () { checkDownValid({ type: 'sync', cycle: 1, frame: 0, playFrame: 0, countFrame: 0, phase: 'countdown', ended: false, winnerId: null, full: true, players: [], events: [], aborted: false }, 100, '(down) sync aborted false ok'); }, true],
+  ['(down) sync aborted 文字列 拒否', function () { checkDownInvalid({ type: 'sync', cycle: 1, frame: 0, playFrame: 0, countFrame: 0, phase: 'countdown', ended: false, winnerId: null, full: true, players: [], events: [], aborted: 'yes' }, 100, '(down) sync aborted 文字列 拒否'); }, false],
+  ['(down) sync pings 空 ok', function () { checkDownValid({ type: 'sync', cycle: 1, frame: 0, playFrame: 0, countFrame: 0, phase: 'countdown', ended: false, winnerId: null, full: true, players: [], events: [], pings: [] }, 100, '(down) sync pings 空 ok'); }, true],
+  ['(down) sync pings 負含む ok', function () { checkDownValid({ type: 'sync', cycle: 1, frame: 0, playFrame: 0, countFrame: 0, phase: 'countdown', ended: false, winnerId: null, full: true, players: [], events: [], pings: [10, -2, -1, 0] }, 100, '(down) sync pings 負含む ok'); }, true],
+  ['(down) sync pings 7個 拒否', function () { checkDownInvalid({ type: 'sync', cycle: 1, frame: 0, playFrame: 0, countFrame: 0, phase: 'countdown', ended: false, winnerId: null, full: true, players: [], events: [], pings: [1,2,3,4,5,6,7] }, 100, '(down) sync pings 7個 拒否'); }, false],
+  ['(down) sync pings 文字列配列 拒否', function () { checkDownInvalid({ type: 'sync', cycle: 1, frame: 0, playFrame: 0, countFrame: 0, phase: 'countdown', ended: false, winnerId: null, full: true, players: [], events: [], pings: ['a','b'] }, 100, '(down) sync pings 文字列配列 拒否'); }, false],
+  ['(down) sync pings 小数 拒否', function () { checkDownInvalid({ type: 'sync', cycle: 1, frame: 0, playFrame: 0, countFrame: 0, phase: 'countdown', ended: false, winnerId: null, full: true, players: [], events: [], pings: [1.5] }, 100, '(down) sync pings 小数 拒否'); }, false],
+  ['(down) sync pings 非配列 拒否', function () { checkDownInvalid({ type: 'sync', cycle: 1, frame: 0, playFrame: 0, countFrame: 0, phase: 'countdown', ended: false, winnerId: null, full: true, players: [], events: [], pings: 'notarray' }, 100, '(down) sync pings 非配列 拒否'); }, false],
 ];
 for (var i = 0; i < cases.length; i++) {
   lastOk = null;  // 各ケース関数が必ず判定ヘルパーを呼ぶことを保証
-  cases[i][1]();
-  ok(lastOk !== null, cases[i][0] + ": 判定ヘルパーが呼ばれたこと (lastOk=" + lastOk + ")");
-  ok(lastOk === cases[i][2], cases[i][0] + ":" + cases[i][2] + ":" + lastOk);
+  var c = cases[i];
+  var expectOk = c[2];
+  var opts = c.length >= 4 ? c[3] : null;
+  // opts をこのケースの checkDownValid/checkDownInvalid にバインド
+  var origCheckDownValid = checkDownValid;
+  var origCheckDownInvalid = checkDownInvalid;
+  checkDownValid = function (msg, bytes, label) { origCheckDownValid(msg, bytes, label, opts); };
+  checkDownInvalid = function (msg, bytes, label) { origCheckDownInvalid(msg, bytes, label, opts); };
+  c[1]();
+  checkDownValid = origCheckDownValid;
+  checkDownInvalid = origCheckDownInvalid;
+  ok(lastOk !== null, c[0] + ": 判定ヘルパーが呼ばれたこと (lastOk=" + lastOk + ")");
+  ok(lastOk === expectOk, c[0] + ":" + expectOk + ":" + lastOk);
 }
 
 // ---- rate limiter ----
