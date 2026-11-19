@@ -3,7 +3,7 @@ const path = require('path');
 const OUT_DIR = path.join(__dirname, '..', 'js');
 globalThis.window = globalThis;
 globalThis.LTS = {};
-const FILES = ['config.js', 'validate.js'];
+const FILES = ['config.js', 'netutil.js', 'validate.js'];
 for (const f of FILES) {
   require(path.join(OUT_DIR, f));
 }

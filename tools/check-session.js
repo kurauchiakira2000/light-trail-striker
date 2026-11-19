@@ -4,7 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const OUT_DIR = path.join(__dirname, '..', 'js');
-const FILES = ['config.js', 'rules.js', 'rng.js', 'ai.js', 'game.js', 'driver.js', 'protocol.js', 'snapshot.js', 'transport.js', 'extrapolate.js', 'validate.js', 'client.js', 'host.js', 'session.js'];
+const FILES = ['config.js', 'rules.js', 'rng.js', 'ai.js', 'game.js', 'driver.js', 'protocol.js', 'snapshot.js', 'transport.js', 'extrapolate.js', 'netutil.js', 'validate.js', 'client.js', 'host.js', 'session.js'];
 // ブラウザ環境の最小限の代用(ソースは `window.LTS = window.LTS || {}` で始まるため)
 globalThis.window = globalThis;
 globalThis.LTS = {};

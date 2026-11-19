@@ -10,7 +10,7 @@ function loadLTS() {
   loaded = true;
   globalThis.window = globalThis;
   globalThis.LTS = {};
-  const FILES = ['config.js', 'rules.js', 'rng.js', 'ai.js', 'game.js', 'driver.js', 'protocol.js', 'snapshot.js', 'transport.js', 'extrapolate.js', 'validate.js', 'client.js', 'host.js'];
+  const FILES = ['config.js', 'rules.js', 'rng.js', 'ai.js', 'game.js', 'driver.js', 'protocol.js', 'snapshot.js', 'transport.js', 'extrapolate.js', 'netutil.js', 'validate.js', 'client.js', 'host.js'];
   for (const f of FILES) require(path.join(OUT_DIR, f));
 }
 

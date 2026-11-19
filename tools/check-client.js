@@ -3,7 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const OUT_DIR = path.join(__dirname, '..', 'js');
-const FILES = ['config.js', 'rules.js', 'rng.js', 'ai.js', 'game.js', 'driver.js', 'protocol.js', 'snapshot.js', 'transport.js', 'extrapolate.js', 'validate.js', 'client.js', 'host.js'];
+const FILES = ['config.js', 'rules.js', 'rng.js', 'ai.js', 'game.js', 'driver.js', 'protocol.js', 'snapshot.js', 'transport.js', 'extrapolate.js', 'netutil.js', 'validate.js', 'client.js', 'host.js'];
 globalThis.window = globalThis;
 globalThis.LTS = {};
 for (const f of FILES) require(path.join(OUT_DIR, f));
