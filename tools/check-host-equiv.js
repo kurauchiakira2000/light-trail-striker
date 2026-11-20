@@ -264,11 +264,13 @@ function runStrictStop(seed) {
     { name: 'CPU-1', colorIdx: 1, control: 'arrows', isHuman: false }
   ];
   const settings = { count: 2, showPersonality: false, players };
+  let clk = 0;
   const host = LTS.host.create({
     transport: hub.host,
     settings,
     syncMode: 'strict',
-    peers: [{ peerId: conn.peerId, yourIds: [], syncEveryFrame: false, ackRequired: true }]
+    peers: [{ peerId: conn.peerId, yourIds: [], syncEveryFrame: false, ackRequired: true }],
+    now: function () { return clk; }
   });
   hub.host.send(conn.peerId, { type: 'init', version: '0.0.0', players: staticPlayersOf(host.state), yourIds: [], showPersonality: false });
   hub.pump();
@@ -278,6 +280,7 @@ function runStrictStop(seed) {
   for (let f = 0; f < 300 && !host.state.ended; f++) {
     hub.pump();
     host.tick();
+    clk += 33;
     hub.pump();
     client.tick();
     hub.pump();
@@ -292,7 +295,7 @@ function runStrictStop(seed) {
 
   const frameBeforeExtra = host.state.frame;
   const cycleBeforeExtra = host.state.cycle;
-  for (let i = 0; i < 30; i++) host.tick();
+  for (let i = 0; i < 30; i++) { host.tick(); clk += 33; }
   check(host.state.frame === frameBeforeExtra, '(F) strict 停止後 frame が変化しないこと');
   check(host.state.cycle === cycleBeforeExtra, '(F) strict 停止後 cycle が変化しないこと');
   check(host.stats.waitFrames > 0, '(F) waitFrames > 0 thing waitFrames=' + host.stats.waitFrames);
@@ -300,6 +303,7 @@ function runStrictStop(seed) {
   conn.transport.send({ type: 'syncOk', cycle: host.state.cycle, input: 0 });
   hub.pump();
   host.tick();
+  clk += 33;
   check(host.state.cycle === cycleBeforeRestart + 1, '(F) syncOk 送信後 cycle が +1 すること cycle=' + host.state.cycle + ' before=' + cycleBeforeRestart);
 
   const cycleAfterRestart = host.state.cycle;
@@ -307,6 +311,7 @@ function runStrictStop(seed) {
   for (let i = 0; i < 60 && !host.state.ended; i++) {
     hub.pump();
     host.tick();
+    clk += 33;
     hub.pump();
     client.tick();
     hub.pump();
@@ -326,12 +331,14 @@ function runGraceAhead(seed) {
     { name: 'CPU-1', colorIdx: 1, control: 'arrows', isHuman: false }
   ];
   const settings = { count: 2, showPersonality: false, players };
+  let clk = 0;
   const host = LTS.host.create({
     transport: hub.host,
     settings,
     syncMode: 'grace',
     graceCycles: 1,
-    peers: [{ peerId: conn.peerId, yourIds: [], syncEveryFrame: false, ackRequired: true }]
+    peers: [{ peerId: conn.peerId, yourIds: [], syncEveryFrame: false, ackRequired: true }],
+    now: function () { return clk; }
   });
   hub.host.send(conn.peerId, { type: 'init', version: '0.0.0', players: staticPlayersOf(host.state), yourIds: [], showPersonality: false });
   hub.pump();
@@ -340,6 +347,7 @@ function runGraceAhead(seed) {
   for (let f = 0; f < 300 && !host.state.ended; f++) {
     hub.pump();
     host.tick();
+    clk += 33;
     hub.pump();
     client.tick();
     hub.pump();

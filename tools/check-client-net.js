@@ -109,12 +109,8 @@ function makeHandSync(env) {
   for (var seed = 1; seed <= 3; seed++) {
     var env1 = createEnv(seed);
     var ended = false;
-    var abortedEverTrue = false;
     while (!env1.state.ended && env1.state.frame < MAX_FRAMES) {
       frameStep(env1);
-      if (env1.client.aborted === true) {
-        abortedEverTrue = true;
-      }
       aCheck(env1.client.aborted === false, '(A-1) 通常試合中 aborted===false seed=' + seed + ' frame=' + env1.state.frame);
     }
     ended = env1.state.ended;
