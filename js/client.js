@@ -22,10 +22,13 @@ LTS.client = (function () {
         var tickCount = 0;
         // 最後にresyncを送信したtickCount。-1で未送信。
         var lastResyncAt = -1;
-        // 連続無信号tick数（ホストからの sync/hold/keepAlive などの着信でリセット。lost/kicked 判定に使用）
-        var silentTicks = 0;
-        // 連続無任意信号tick数（hold/keepAlive/sync などあらゆる着信でリセット。hostDead 判定に使用）
-        var anySignalTicks = 0;
+        // 時計(ms)。opts.now があればそれを使い、無ければ tickCount*1000/FPS（tick 由来）
+        // tickCount を参照するクロージャなので、tickCount の宣言より後ろで定義する。
+        var nowFn = opts.now !== undefined ? opts.now : function () { return tickCount * 1000 / LTS.config.FPS; };
+        // 最後に sync/hold/init を受けた時刻(ms)。lost/kicked 判定用
+        var lastSignalAt = 0;
+        // 最後に何らかの信号(keepAlive を含む)を受けた時刻(ms)。hostDead 判定用
+        var lastAnyAt = 0;
         // kicked 中に ended の sync を受けて onKickedMatchEnd を通知済みか（1回だけ通知するため）
         var kickedMatchEndNotified = false;
         // linkState を遷移させる（後戻りしない。同じ状態なら何もしない）。
@@ -75,19 +78,19 @@ LTS.client = (function () {
                 if (!client.inited)
                     return;
                 tickCount++;
-                // ホストからの無信号が続くと linkState を遷移させる（ok→lost→kicked→hostDead、後戻りなし）。
+                var C = LTS.config;
+                var EPS = 1e-6;
                 if (!client.view.ended && client.linkState !== 'hostDead') {
-                    silentTicks++;
-                    anySignalTicks++;
-                }
-                if (anySignalTicks >= LTS.config.CLIENT_HOST_DEAD_SEC * LTS.config.FPS) {
-                    setLink('hostDead');
-                }
-                else if (client.linkState !== 'kicked' && silentTicks >= LTS.config.CLIENT_KICKED_SEC * LTS.config.FPS) {
-                    setLink('kicked');
-                }
-                else if (client.linkState === 'ok' && silentTicks >= LTS.config.CLIENT_LOST_MSG_SEC * LTS.config.FPS) {
-                    setLink('lost');
+                    var tNow = nowFn();
+                    if (tNow - lastAnyAt >= C.CLIENT_HOST_DEAD_SEC * 1000 - EPS) {
+                        setLink('hostDead');
+                    }
+                    else if (client.linkState !== 'kicked' && tNow - lastSignalAt >= C.CLIENT_KICKED_SEC * 1000 - EPS) {
+                        setLink('kicked');
+                    }
+                    else if (client.linkState === 'ok' && tNow - lastSignalAt >= C.CLIENT_LOST_MSG_SEC * 1000 - EPS) {
+                        setLink('lost');
+                    }
                 }
                 if (gotSyncThisFrame) {
                     gotSyncThisFrame = false;
@@ -197,9 +200,9 @@ LTS.client = (function () {
                     client.pings = [];
                     extrapolatedSinceSync = 0;
                     client.stalled = false;
-                    // リンク状態とタイマーを初期化
-                    silentTicks = 0;
-                    anySignalTicks = 0;
+                    // リンク状態と時刻を初期化
+                    lastSignalAt = nowFn();
+                    lastAnyAt = nowFn();
                     kickedMatchEndNotified = false;
                     setLink('ok');
                     return;
@@ -210,16 +213,16 @@ LTS.client = (function () {
                 }
                 if (msg.type === 'hold') {
                     // 着信あり：無音タイマーをリセットし、lost から ok に戻す（view/cycle は変更しない）。
-                    silentTicks = 0;
-                    anySignalTicks = 0;
+                    lastSignalAt = nowFn();
+                    lastAnyAt = nowFn();
                     if (client.linkState === 'lost') {
                         setLink('ok');
                     }
                     return;
                 }
                 if (msg.type === 'keepAlive') {
-                    // 着信あり：anySignal タイマーだけリセット（silentTicks は戻さない）。
-                    anySignalTicks = 0;
+                    // 着信あり：lastAnyAt だけリセット（lastSignalAt は戻さない）。
+                    lastAnyAt = nowFn();
                     return;
                 }
                 if (msg.type !== 'sync') {
@@ -311,8 +314,8 @@ LTS.client = (function () {
                 }
                 // キックでなければタイマーをリセットし、lost から ok に戻す。
                 if (client.linkState !== 'kicked') {
-                    silentTicks = 0;
-                    anySignalTicks = 0;
+                    lastSignalAt = nowFn();
+                    lastAnyAt = nowFn();
                     if (client.linkState === 'lost') {
                         setLink('ok');
                     }

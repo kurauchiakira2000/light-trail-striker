@@ -160,6 +160,7 @@ function makeHandSync(env) {
       { name: 'CPU-3', colorIdx: 2, control: 'arrows', isHuman: false }
     ];
     var settings3 = { count: 3, showPersonality: false, players: players3 };
+    LTS.rng.setSource(mulberry32(7));
     var hub3 = LTS.transport.createLoopbackHub();
     var conn3 = hub3.connect();
     var client3 = LTS.client.create({
@@ -178,8 +179,8 @@ function makeHandSync(env) {
     });
     hub3.pump();
     var state3 = host3.state;
-    LTS.rng.setSource(mulberry32(7));
     var kicked3 = false;
+    var afterKickChecks = 0;
     while (!state3.ended && state3.frame < MAX_FRAMES) {
       if (!kicked3 && state3.playFrame > 20) {
         LTS.game.kickPlayer(state3, 1);
@@ -191,10 +192,12 @@ function makeHandSync(env) {
       hub3.pump();
       client3.tick();
       hub3.pump();
+      if (kicked3) afterKickChecks++;
       aCheck(client3.aborted === false, '(A-3) 3人試合 キック後 ended前 aborted===false frame=' + state3.frame);
     }
     // kick が実際に行われたことのガード（ended は残りプレイヤーの自然脱落で起こりうるためended自体は判定しない）
     aCheck(kicked3 === true, '(A-3) kickPlayer が呼ばれたこと');
+    aCheck(afterKickChecks >= 1, '(A-3) キック後 frame 検査 >=1 (count=' + afterKickChecks + ')');
   }
 
   // (A-4) init リセット: aborted が true になった client に新しい init を送ると aborted===false
@@ -343,8 +346,354 @@ function makeHandSync(env) {
   ok(cChecks > 0, '(C) 旧実装互換グループで check が呼ばれた (count=' + cChecks + ')');
 }
 
-// 全グループガード：各グループで check が呼ばれていること
-ok(true, '全グループ実行完了');
+// ---- (D) 壁時計（偽時計 now を ClientOptions に注入）----
+{
+  function makeDStaticPlayers() {
+    LTS.rng.setSource(mulberry32(900));
+    var st = LTS.game.createGame({ count: 2, showPersonality: false, players: [
+      { name: 'CPU-1', colorIdx: 0, control: 'arrows', isHuman: false },
+      { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+    ]});
+    return staticPlayersOf(st);
+  }
+  function makeDClient(clk, onLinkChange, onHostLost, onKickedMatchEnd) {
+    var hub = LTS.transport.createLoopbackHub();
+    var conn = hub.connect();
+    var client = LTS.client.create({
+      transport: conn.transport,
+      sendAck: false,
+      extrapolate: false,
+      now: function () { return clk.v; },
+      onLinkChange: onLinkChange,
+      onHostLost: onHostLost,
+      onKickedMatchEnd: onKickedMatchEnd
+    });
+    client.yourIds = [0];
+    hub.host.send(conn.peerId, {
+      type: 'init',
+      version: '1.0.0',
+      players: makeDStaticPlayers(),
+      yourIds: [0],
+      showPersonality: false
+    });
+    hub.pump();
+    return { hub: hub, conn: conn, client: client };
+  }
+
+  // ==== (D-1) tick 数に依存しないこと ====
+  {
+    var d1Checks = 0;
+    function d1Check(cond, msg) { check(cond, msg); d1Checks++; }
+    var clk1 = { v: 0 };
+    var linkHistory1 = [];
+    var hostLostCount1 = 0;
+    var kickedMatchEndCount1 = 0;
+    var envD1 = makeDClient(clk1,
+      function (s) { linkHistory1.push(s); },
+      function () { hostLostCount1++; },
+      function () { kickedMatchEndCount1++; });
+    var c1 = envD1.client;
+
+    clk1.v = 999;
+    c1.tick();
+    envD1.hub.pump();
+    d1Check(c1.linkState === 'ok', '(D-1) clk=999 → ok');
+
+    clk1.v = 1000;
+    c1.tick();
+    envD1.hub.pump();
+    d1Check(c1.linkState === 'lost', '(D-1) clk=1000 → lost');
+
+    clk1.v = 1999;
+    c1.tick();
+    envD1.hub.pump();
+    d1Check(c1.linkState === 'lost', '(D-1) clk=1999 → lost');
+
+    clk1.v = 2000;
+    c1.tick();
+    envD1.hub.pump();
+    d1Check(c1.linkState === 'kicked', '(D-1) clk=2000 → kicked');
+
+    clk1.v = 4999;
+    c1.tick();
+    envD1.hub.pump();
+    d1Check(c1.linkState === 'kicked', '(D-1) clk=4999 → kicked');
+    d1Check(hostLostCount1 === 0, '(D-1) clk=4999 → onHostLost=0');
+
+    clk1.v = 5000;
+    c1.tick();
+    envD1.hub.pump();
+    d1Check(c1.linkState === 'hostDead', '(D-1) clk=5000 → hostDead');
+    d1Check(hostLostCount1 === 1, '(D-1) clk=5000 → onHostLost=1');
+
+    clk1.v = 6000;
+    c1.tick();
+    envD1.hub.pump();
+    d1Check(c1.linkState === 'hostDead', '(D-1) clk=6000 → hostDead');
+    d1Check(hostLostCount1 === 1, '(D-1) clk=6000 → onHostLost=1');
+
+    d1Check(deepEqual(linkHistory1, ['lost', 'kicked', 'hostDead']), '(D-1) linkHistory 一致 (' + JSON.stringify(linkHistory1) + ')');
+
+    ok(d1Checks > 0, '(D-1) チェック呼び出し数>0 (count=' + d1Checks + ')');
+  }
+
+  // ==== (D-2) 一度に飛ぶ場合 ====
+  {
+    var d2Checks = 0;
+    function d2Check(cond, msg) { check(cond, msg); d2Checks++; }
+    var clk2 = { v: 0 };
+    var linkHistory2 = [];
+    var hostLostCount2 = 0;
+    var envD2 = makeDClient(clk2,
+      function (s) { linkHistory2.push(s); },
+      function () { hostLostCount2++; },
+      function () {});
+    var c2 = envD2.client;
+
+    clk2.v = 6000;
+    c2.tick();
+    envD2.hub.pump();
+    d2Check(c2.linkState === 'hostDead', '(D-2) clk=6000 → hostDead');
+    d2Check(hostLostCount2 === 1, '(D-2) onHostLost=1');
+    d2Check(deepEqual(linkHistory2, ['hostDead']), '(D-2) linkHistory = [hostDead] (' + JSON.stringify(linkHistory2) + ')');
+
+    ok(d2Checks > 0, '(D-2) チェック呼び出し数>0 (count=' + d2Checks + ')');
+  }
+
+  // ==== (D-3) 復帰 ====
+  {
+    var d3Checks = 0;
+    function d3Check(cond, msg) { check(cond, msg); d3Checks++; }
+    var clk3 = { v: 0 };
+    var linkHistory3 = [];
+    var hostLostCount3 = 0;
+    var envD3 = makeDClient(clk3,
+      function (s) { linkHistory3.push(s); },
+      function () { hostLostCount3++; },
+      function () {});
+    var c3 = envD3.client;
+    var hub3 = envD3.hub;
+    var conn3 = envD3.conn;
+
+    clk3.v = 1000;
+    c3.tick();
+    hub3.pump();
+    d3Check(c3.linkState === 'lost', '(D-3) clk=1000 → lost');
+
+    hub3.host.send(conn3.peerId, { type: 'hold', cycle: 0 });
+    hub3.pump();
+    d3Check(c3.linkState === 'ok', '(D-3) hold 後 → ok');
+
+    clk3.v = 1999;
+    c3.tick();
+    hub3.pump();
+    d3Check(c3.linkState === 'ok', '(D-3) clk=1999 → ok');
+
+    clk3.v = 2000;
+    c3.tick();
+    hub3.pump();
+    d3Check(c3.linkState === 'lost', '(D-3) clk=2000 → lost');
+
+    ok(d3Checks > 0, '(D-3) チェック呼び出し数>0 (count=' + d3Checks + ')');
+  }
+
+  // ==== (D-4) keepAlive は hostDead タイマーだけをリセット ====
+  {
+    var d4Checks = 0;
+    function d4Check(cond, msg) { check(cond, msg); d4Checks++; }
+    var clk4 = { v: 0 };
+    var linkHistory4 = [];
+    var hostLostCount4 = 0;
+    var envD4 = makeDClient(clk4,
+      function (s) { linkHistory4.push(s); },
+      function () { hostLostCount4++; },
+      function () {});
+    var c4 = envD4.client;
+    var hub4 = envD4.hub;
+    var conn4 = envD4.conn;
+
+    clk4.v = 1000;
+    c4.tick();
+    hub4.pump();
+    d4Check(c4.linkState === 'lost', '(D-4) clk=1000 → lost');
+
+    hub4.host.send(conn4.peerId, { type: 'keepAlive', seq: 1 });
+    hub4.pump();
+
+    clk4.v = 2000;
+    c4.tick();
+    hub4.pump();
+    d4Check(c4.linkState === 'kicked', '(D-4) clk=2000 → kicked');
+
+    clk4.v = 5999;
+    c4.tick();
+    hub4.pump();
+    d4Check(c4.linkState === 'kicked', '(D-4) clk=5999 → kicked');
+
+    clk4.v = 6000;
+    c4.tick();
+    hub4.pump();
+    d4Check(c4.linkState === 'hostDead', '(D-4) clk=6000 → hostDead');
+    d4Check(hostLostCount4 === 1, '(D-4) onHostLost=1');
+
+    ok(d4Checks > 0, '(D-4) チェック呼び出し数>0 (count=' + d4Checks + ')');
+  }
+
+  // ==== (D-5) ended 後は判定しない ====
+  {
+    var d5Checks = 0;
+    function d5Check(cond, msg) { check(cond, msg); d5Checks++; }
+    var clk5 = { v: 0 };
+    var linkHistory5 = [];
+    var hostLostCount5 = 0;
+    var envD5 = makeDClient(clk5,
+      function (s) { linkHistory5.push(s); },
+      function () { hostLostCount5++; },
+      function () {});
+    var c5 = envD5.client;
+    var hub5 = envD5.hub;
+    var conn5 = envD5.conn;
+
+    LTS.rng.setSource(mulberry32(901));
+    var st5 = LTS.game.createGame({ count: 2, showPersonality: false, players: [
+      { name: 'CPU-1', colorIdx: 0, control: 'arrows', isHuman: false },
+      { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+    ]});
+    var endedSync = {
+      type: 'sync',
+      cycle: st5.cycle,
+      frame: st5.frame + 1000,
+      playFrame: st5.playFrame,
+      countFrame: st5.countFrame,
+      phase: 'ended',
+      ended: true,
+      winnerId: null,
+      full: true,
+      players: LTS.snapshot.makePlayers(st5, c5.ackLens()),
+      events: []
+    };
+    hub5.host.send(conn5.peerId, endedSync);
+    hub5.pump();
+    c5.tick();
+    hub5.pump();
+
+    clk5.v = 100000;
+    c5.tick();
+    hub5.pump();
+    d5Check(c5.linkState === 'ok', '(D-5) ended 後 clk=100000 → ok');
+    d5Check(c5.view.ended === true, '(D-5) view.ended===true');
+
+    ok(d5Checks > 0, '(D-5) チェック呼び出し数>0 (count=' + d5Checks + ')');
+  }
+// ==== (D-6) 既定（now 省略＝tick 由来）の等価性 ====
+  {
+    var d6Checks = 0;
+    function d6Check(cond, msg) { check(cond, msg); d6Checks++; }
+    var hub6 = LTS.transport.createLoopbackHub();
+    var conn6 = hub6.connect();
+    var linkHistory6 = [];
+    var hostLostCount6 = 0;
+    var c6 = LTS.client.create({
+      transport: conn6.transport,
+      sendAck: false,
+      extrapolate: false,
+      onLinkChange: function (s) { linkHistory6.push(s); },
+      onHostLost: function () { hostLostCount6++; },
+      onKickedMatchEnd: function () {}
+    });
+    c6.yourIds = [0];
+    LTS.rng.setSource(mulberry32(902));
+    var st6 = LTS.game.createGame({ count: 2, showPersonality: false, players: [
+      { name: 'CPU-1', colorIdx: 0, control: 'arrows', isHuman: false },
+      { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+    ]});
+    hub6.host.send(conn6.peerId, {
+      type: 'init',
+      version: '1.0.0',
+      players: staticPlayersOf(st6),
+      yourIds: [0],
+      showPersonality: false
+    });
+    hub6.pump();
+
+    for (var i = 0; i < 29; i++) { c6.tick(); hub6.pump(); }
+    d6Check(c6.linkState === 'ok', '(D-6) 29tick → ok');
+
+    c6.tick(); hub6.pump();
+    d6Check(c6.linkState === 'lost', '(D-6) 30tick → lost');
+
+    for (var i = 31; i <= 59; i++) { c6.tick(); hub6.pump(); }
+    d6Check(c6.linkState === 'lost', '(D-6) 59tick → lost');
+
+    c6.tick(); hub6.pump();
+    d6Check(c6.linkState === 'kicked', '(D-6) 60tick → kicked');
+
+    for (var i = 61; i <= 149; i++) { c6.tick(); hub6.pump(); }
+    d6Check(c6.linkState === 'kicked', '(D-6) 149tick → kicked');
+
+    c6.tick(); hub6.pump();
+    d6Check(c6.linkState === 'hostDead', '(D-6) 150tick → hostDead');
+    d6Check(hostLostCount6 === 1, '(D-6) onHostLost=1');
+
+    ok(d6Checks > 0, '(D-6) チェック呼び出し数>0 (count=' + d6Checks + ')');
+  }
+
+  // ==== (D-7) kicked ラッチ後の安定 ====
+  {
+    var d7Checks = 0;
+    function d7Check(cond, msg) { check(cond, msg); d7Checks++; }
+    var clk7 = { v: 0 };
+    var linkHistory7 = [];
+    var hostLostCount7 = 0;
+    var kickedMatchEndCount7 = 0;
+    var envD7 = makeDClient(clk7,
+      function (s) { linkHistory7.push(s); },
+      function () { hostLostCount7++; },
+      function () { kickedMatchEndCount7++; });
+    var c7 = envD7.client;
+    var hub7 = envD7.hub;
+    var conn7 = envD7.conn;
+
+    clk7.v = 2000;
+    c7.tick();
+    hub7.pump();
+    d7Check(c7.linkState === 'kicked', '(D-7) clk=2000 → kicked');
+
+    clk7.v = 4999;
+    c7.tick();
+    hub7.pump();
+    d7Check(c7.linkState === 'kicked', '(D-7) clk=4999 → kicked');
+
+    LTS.rng.setSource(mulberry32(903));
+    var st7 = LTS.game.createGame({ count: 2, showPersonality: false, players: [
+      { name: 'CPU-1', colorIdx: 0, control: 'arrows', isHuman: false },
+      { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+    ]});
+    var endedSync7 = {
+      type: 'sync',
+      cycle: st7.cycle,
+      frame: st7.frame + 1000,
+      playFrame: st7.playFrame,
+      countFrame: st7.countFrame,
+      phase: 'ended',
+      ended: true,
+      winnerId: null,
+      full: true,
+      players: LTS.snapshot.makePlayers(st7, c7.ackLens()),
+      events: []
+    };
+    hub7.host.send(conn7.peerId, endedSync7);
+    hub7.pump();
+    c7.tick();
+    hub7.pump();
+
+    d7Check(c7.linkState === 'kicked', '(D-7) ended sync 後 linkState=kicked');
+    d7Check(c7.view.ended === true, '(D-7) view.ended===true');
+    d7Check(kickedMatchEndCount7 === 1, '(D-7) onKickedMatchEnd=1');
+
+    ok(d7Checks > 0, '(D-7) チェック呼び出し数>0 (count=' + d7Checks + ')');
+  }
+}
 
 // ---- 結果 ----
 console.log('検証項目数=' + checks + ' 違反=' + violations);

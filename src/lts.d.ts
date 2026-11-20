@@ -519,6 +519,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     onLinkChange?: (state: LinkState) => void;           // linkState 遷移時通知
     onKickedMatchEnd?: () => void;                       // キック中に ended の sync を受信した際に1回通知
     onHostLost?: () => void;                             // hostDead 遷移時に1回通知
+    now?: () => number;                                  // 時計(ms)。省略時は tick 数由来(tickCount*1000/FPS)。ゲスト端末では performance.now を注入する
   }
   interface ClientModule {
     create(opts: ClientOptions): GameClient;
