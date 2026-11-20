@@ -23,6 +23,7 @@ interface Window {
     roomlink?: RoomLinkModule;
     validate?: ValidateModule;
     netutil?: Netutil;
+    peertransport?: PeerTransportModule;
   };
   webkitAudioContext?: typeof AudioContext;
 }
@@ -594,6 +595,38 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     checkName(name: unknown): NameCheck;
     nameKey(name: string): string;
   }
+
+  // PeerLink 上の Transport 実装（段階5-6a。未使用・挙動不変）
+  // PeerJS に依存しない接続の抽象。
+  interface PeerLinkConn {
+    send(data: string): void;                 // 失敗時は例外を投げてよい
+    close(): void;
+    onData(cb: (data: unknown) => void): void;     // 受信。string 以外が来ることもあるので unknown
+    onClose(cb: () => void): void;
+  }
+  interface PeerLinkHost {
+    onConnection(cb: (conn: PeerLinkConn) => void): void;   // 着信（1つだけ登録。後から呼ぶと置き換え）
+    close(): void;
+  }
+  interface PeerTransportStats {
+    sent: number; received: number; maxSentLen: number; maxRecvLen: number;
+    badJson: number; oversize: number; sendErrors: number; callbackErrors: number; rejectedConn: number;
+  }
+  interface PeerHostTransport extends HostTransport {
+    closePeer(peerId: number): void;
+    lock(): void;                                   // 以降の新規接続を即 close する
+    onPeerOpen(cb: (peerId: number) => void): void; // 新規接続の受理通知（1つだけ）
+    stats(): PeerTransportStats;
+  }
+  interface PeerClientTransport extends ClientTransport {
+    stats(): PeerTransportStats;
+  }
+  interface PeerHostOptions { host: PeerLinkHost; firstPeerId?: number; maxRecvLen?: number; }
+  interface PeerClientOptions { conn: PeerLinkConn; maxRecvLen?: number; }
+  interface PeerTransportModule {
+    createHostTransport(opts: PeerHostOptions): PeerHostTransport;
+    createClientTransport(opts: PeerClientOptions): PeerClientTransport;
+  }
 }
 
 // LTS 全体の値としての型（window.LTS への代入およびプロパティアクセス用）
@@ -620,4 +653,5 @@ declare var LTS: {
   roomlink?: RoomLinkModule;
   validate?: ValidateModule;
   netutil?: Netutil;
+  peertransport?: PeerTransportModule;
 };
