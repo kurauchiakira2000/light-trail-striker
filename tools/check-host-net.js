@@ -1,0 +1,361 @@
+// tools/check-host-net.js — 使い方: node tools/check-host-net.js
+// 段階5-5a: host の RTT 計測と sync.pings を検証（ローカル Session は挙動不変）
+// 変更対象は src/host.ts のみ。client.ts / session.ts / main.ts / index.html は触らない。
+'use strict';
+const netsim = require('./netsim');
+netsim.loadLTS();
+const { mulberry32 } = netsim;
+
+// 検証カウンタ。違反は先頭20件まで表示する。
+let violations = 0;
+let checks = 0;
+function check(cond, msg) {
+  checks++;
+  if (!cond) {
+    if (violations < 20) {
+      console.log('✘ ' + msg);
+    }
+    violations++;
+  }
+}
+
+// ---- 共通セットアップ ----
+// guest 側の client は作らず、conn.transport.send で手動の syncOk を送る（'syncOk' は {type:'syncOk', cycle, input:0}）。
+// host の now は clk={v:0} を参照するクロージャ（Date.now 不使用）。
+function createEnv(peerSpecs, opts) {
+  opts = opts || {};
+  // 乱数は netsim の mulberry32（固定seed）。LTS.rng はテストの setSource 経由のみ。
+  LTS.rng.setSource(mulberry32(opts.seed !== undefined ? opts.seed : 1));
+  var count = opts.count !== undefined ? opts.count : 2;
+  var players = [];
+  for (var i = 0; i < count; i++) {
+    players.push({ name: 'CPU-' + (i + 1), colorIdx: i, control: 'arrows', isHuman: false });
+  }
+  var settings = { count: count, showPersonality: false, players: players };
+  var hub = LTS.transport.createLoopbackHub();
+  var clk = { v: 0 };
+  var conns = [];
+  var peers = [];
+  for (var pi = 0; pi < peerSpecs.length; pi++) {
+    var spec = peerSpecs[pi];
+    var conn = hub.connect();
+    conns.push(conn);
+    peers.push({
+      peerId: conn.peerId,
+      yourIds: spec.yourIds ? spec.yourIds.slice() : [],
+      syncEveryFrame: spec.syncEveryFrame !== undefined ? spec.syncEveryFrame : false,
+      ackRequired: spec.ackRequired !== undefined ? spec.ackRequired : true,
+      remoteControl: spec.remoteControl !== undefined ? spec.remoteControl : false
+    });
+  }
+  var host = LTS.host.create({
+    transport: hub.host,
+    settings: settings,
+    peers: peers,
+    syncMode: opts.syncMode !== undefined ? opts.syncMode : 'grace',
+    graceCycles: opts.graceCycles !== undefined ? opts.graceCycles : 100,
+    now: function () { return clk.v; }
+  });
+  hub.pump();  // init を届ける
+  // カウントダウン（約90frame）を playing になるまで回す（clk は動かさない。playing 開始時に lastAckTick が初期化されるため ack 無しは kick 対象外）
+  var safety = 0;
+  while (host.state.phase !== 'playing' && safety < 500) {
+    host.tick();
+    hub.pump();
+    safety++;
+  }
+  return { hub: hub, clk: clk, conns: conns, host: host, state: host.state };
+}
+
+// host.tick() を host.stats.syncSent が増える（＝新しい cycle の sync が送られる）まで繰り返し（clk は動かさない。最大5回）。
+// その時点の cycle を cyc とし、clk.v += delta して手動の syncOk を送って pump する。
+function nextSample(env, delta, ci) {
+  if (ci === undefined) ci = 0;
+  var before = env.host.stats.syncSent;
+  var tried = 0;
+  while (env.host.stats.syncSent === before && tried < 5) {
+    env.host.tick();
+    env.hub.pump();
+    tried++;
+  }
+  var cyc = env.state.cycle;
+  env.clk.v += delta;
+  env.conns[ci].transport.send({ type: 'syncOk', cycle: cyc, input: 0 });
+  env.hub.pump();
+}
+
+// ============================================================
+// (A) 厳密な RTT 値
+// ============================================================
+{
+  var aChecks = 0;
+  function aCheck(cond, msg) { check(cond, msg); aChecks++; }
+  var env = createEnv([{ yourIds: [1] }], { count: 2, seed: 101 });
+  nextSample(env, 300);   // sample = 300 - 66.67 = 233.33
+  aCheck(env.host.pings()[1] === 233, '(A) pings[1] === 233（300 - 66.67 を丸め）');
+  aCheck(env.host.pings()[0] === -1, '(A) pings[0] === -1（ホスト自身・owner なし）');
+  aCheck(env.host.stats.pingSamples === 1, '(A) pingSamples === 1');
+  nextSample(env, 100);   // sample = 33.33、移動平均 133.33
+  aCheck(env.host.pings()[1] === 133, '(A) 2サンプル目 pings[1] === 133');
+  aCheck(env.host.stats.pingSamples === 2, '(A) pingSamples === 2');
+}
+
+// ============================================================
+// (B) 重複 ack（同じ cycle の二重計上防止）
+// ============================================================
+{
+  var bChecks = 0;
+  function bCheck(cond, msg) { check(cond, msg); bChecks++; }
+  var env = createEnv([{ yourIds: [1] }], { count: 2, seed: 102 });
+  nextSample(env, 300);
+  var pingSamplesBefore = env.host.stats.pingSamples;
+  var syncOkAcceptedBefore = env.host.stats.syncOkAccepted;
+  var cyc = env.state.cycle;
+  env.conns[0].transport.send({ type: 'syncOk', cycle: cyc, input: 0 });
+  env.hub.pump();
+  bCheck(env.host.stats.pingSamples === pingSamplesBefore, '(B) 重複 ack で pingSamples 不変');
+  bCheck(env.host.stats.syncOkAccepted > syncOkAcceptedBefore, '(B) 重複 ack で syncOkAccepted 増加');
+}
+
+// ============================================================
+// (C) 補正のクランプ
+// ============================================================
+{
+  var cChecks = 0;
+  function cCheck(cond, msg) { check(cond, msg); cChecks++; }
+  var env = createEnv([{ yourIds: [1] }], { count: 2, seed: 103 });
+  nextSample(env, 50);    // 50 - 66.67 < 0 → 0
+  cCheck(env.host.pings()[1] === 0, '(C) pings[1] === 0（補正クランプ）');
+  cCheck(env.host.stats.pingSamples === 1, '(C) pingSamples === 1');
+}
+
+// ============================================================
+// (D) 移動平均の窓(10)
+// ============================================================
+{
+  var dChecks = 0;
+  function dCheck(cond, msg) { check(cond, msg); dChecks++; }
+  var env = createEnv([{ yourIds: [1] }], { count: 2, seed: 104 });
+  nextSample(env, 10000);
+  nextSample(env, 10000);
+  var i;
+  for (i = 0; i < 9; i++) { nextSample(env, 167); }  // 合計11サンプル
+  dCheck(env.host.pings()[1] > 100, '(D) 11サンプル目 pings[1] > 100');
+  nextSample(env, 167);   // 合計12サンプル
+  dCheck(env.host.pings()[1] === 100, '(D) 12サンプル目 pings[1] === 100');
+  dCheck(env.host.stats.pingSamples === 12, '(D) pingSamples === 12');
+}
+
+// ============================================================
+// (E) -1/-2 と所有（playerId 添字）
+// ============================================================
+{
+  var eChecks = 0;
+  function eCheck(cond, msg) { check(cond, msg); eChecks++; }
+  var env = createEnv([{ yourIds: [1] }, { yourIds: [2] }], { count: 3, seed: 105 });
+  eCheck(JSON.stringify(env.host.pings()) === JSON.stringify([-1, -2, -2]), '(E) 測定前 pings === [-1,-2,-2]');
+  nextSample(env, 300, 0);  // ピア1 (yourIds [1]) だけ ack
+  var p1 = env.host.pings();
+  eCheck(p1[0] === -1, '(E) ピア1 ack 後 pings[0] === -1');
+  eCheck(p1[2] === -2, '(E) ピア1 ack 後 pings[2] === -2');
+  eCheck(p1[1] >= 0, '(E) ピア1 ack 後 pings[1] >= 0');
+  nextSample(env, 300, 1);  // ピア2 (yourIds [2]) も ack
+  var p2 = env.host.pings();
+  eCheck(p2[0] === -1, '(E) 両方 ack 後 pings[0] === -1');
+  eCheck(p2[1] >= 0 && p2[2] >= 0, '(E) 両方 ack 後 pings[1],pings[2] >= 0');
+}
+
+// ============================================================
+// (F) 無応答（PING_NO_RESPONSE_MS = 1000ms で -2）
+// ============================================================
+{
+  var fChecks = 0;
+  function fCheck(cond, msg) { check(cond, msg); fChecks++; }
+  var env = createEnv([{ yourIds: [1] }], { count: 2, seed: 106 });
+  nextSample(env, 300);   // 1サンプル、lastRttAt = 300
+  fCheck(env.host.pings()[1] >= 0, '(F) 1サンプル後 pings[1] >= 0');
+  env.clk.v += 999;       // 1299ms、diff=999 < 1000
+  fCheck(env.host.pings()[1] >= 0, '(F) +999ms 後 pings[1] >= 0');
+  env.clk.v += 1;         // 1300ms、diff=1000 >= 1000 → -2
+  fCheck(env.host.pings()[1] === -2, '(F) 1000ms 経過で pings[1] === -2');
+  // 次の通常 sync が送られたとき、その sync の pings[1] === -2
+  var captured = [];
+  var origSend = env.hub.host.send;
+  env.hub.host.send = function (peerId, msg) {
+    captured.push({ peerId: peerId, msg: msg });
+    return origSend.call(env.hub.host, peerId, msg);
+  };
+  var syncSentBefore = env.host.stats.syncSent;
+  var tried = 0;
+  while (env.host.stats.syncSent === syncSentBefore && tried < 5) {
+    env.host.tick();
+    env.hub.pump();
+    tried++;
+  }
+  env.hub.host.send = origSend;
+  var syncMsgs = captured.filter(function (c) { return c.msg.type === 'sync'; });
+  fCheck(syncMsgs.length > 0, '(F) 通常 sync が1件以上送信された');
+  var lastSync = syncMsgs[syncMsgs.length - 1].msg;
+  fCheck(Array.isArray(lastSync.pings) && lastSync.pings[1] === -2, '(F) 送信 sync の pings[1] === -2');
+}
+
+// ============================================================
+// (G) 拒否された ack は RTT に計上しない
+// ============================================================
+{
+  var gChecks = 0;
+  function gCheck(cond, msg) { check(cond, msg); gChecks++; }
+  var env = createEnv([{ yourIds: [1] }], { count: 2, seed: 107 });
+  nextSample(env, 300);
+  var before = env.host.stats.pingSamples;
+  var cyc = env.state.cycle;
+  env.conns[0].transport.send({ type: 'syncOk', cycle: cyc + 1000, input: 0 });
+  env.hub.pump();
+  gCheck(env.host.stats.pingSamples === before, '(G) 不正 cycle の syncOk で pingSamples 不変');
+  env.conns[0].transport.send({ type: 'syncOk', cycle: cyc, input: 5 });
+  env.hub.pump();
+  gCheck(env.host.stats.pingSamples === before, '(G) input:5 の syncOk で pingSamples 不変');
+}
+
+// ============================================================
+// (H) ackRequired:false のピアには pings を付けない
+// ============================================================
+{
+  var hChecks = 0;
+  function hCheck(cond, msg) { check(cond, msg); hChecks++; }
+  var env = createEnv([
+    { yourIds: [0], ackRequired: false, syncEveryFrame: true, remoteControl: false },
+    { yourIds: [1], ackRequired: true, syncEveryFrame: false, remoteControl: false }
+  ], { count: 2, seed: 108 });
+  var sent = [];
+  var origSend = env.hub.host.send;
+  env.hub.host.send = function (peerId, msg) {
+    sent.push({ peerId: peerId, msg: msg });
+    return origSend.call(env.hub.host, peerId, msg);
+  };
+  var ticks = 0;
+  while (ticks < 8) {
+    env.host.tick();
+    env.hub.pump();
+    ticks++;
+  }
+  env.hub.host.send = origSend;
+  var peer1Id = env.conns[0].peerId;
+  var peer2Id = env.conns[1].peerId;
+  var peer1Syncs = sent.filter(function (c) { return c.peerId === peer1Id && c.msg.type === 'sync'; });
+  var peer2Syncs = sent.filter(function (c) { return c.peerId === peer2Id && c.msg.type === 'sync'; });
+  hCheck(peer1Syncs.length > 0, '(H) peer1(ackRequired:false) 宛 sync が1件以上');
+  hCheck(peer1Syncs.every(function (c) { return !('pings' in c.msg); }), '(H) peer1 宛 sync に pings キーなし');
+  hCheck(peer2Syncs.length > 0, '(H) peer2(ackRequired:true) 宛 sync が1件以上');
+  hCheck(peer2Syncs.every(function (c) {
+    var p = c.msg.pings;
+    return Array.isArray(p) && p.length === 2 && p.every(function (v) { return typeof v === 'number' && isFinite(v) && Math.floor(v) === v; });
+  }), '(H) peer2 宛 sync の pings は整数配列 length=2');
+  hCheck(peer2Syncs.every(function (c) {
+    var bytes = JSON.stringify(c.msg).length;
+    return LTS.validate.checkDown(c.msg, bytes).ok;
+  }), '(H) peer2 宛 sync は checkDown（pings 検証）を通る');
+}
+
+// ============================================================
+// (I) 待機中の再送 sync には pings を付けない
+// ============================================================
+{
+  var iChecks = 0;
+  function iCheck(cond, msg) { check(cond, msg); iChecks++; }
+  var env = createEnv([{ yourIds: [1] }], { count: 2, seed: 109, syncMode: 'strict', graceCycles: 1 });
+  var sent = [];
+  var sendIndex = 0;
+  var origSend = env.hub.host.send;
+  env.hub.host.send = function (peerId, msg) {
+    if (msg.type === 'sync') {
+      sent.push({ msg: msg, index: sendIndex++ });
+    }
+    return origSend.call(env.hub.host, peerId, msg);
+  };
+  var resendBefore = env.host.stats.resendSent;
+  var ticks = 0;
+  var resendTriggerIndex = -1;
+  while (env.host.stats.resendSent === resendBefore && ticks < 60) {
+    var indexBefore = sendIndex;
+    env.host.tick();
+    env.hub.pump();
+    ticks++;
+    if (resendTriggerIndex < 0 && env.host.stats.resendSent > resendBefore) {
+      // この tick で resend が初めて増えた。この tick で送られた sync が再送 sync（send は resendSent++ の直前）
+      resendTriggerIndex = indexBefore;
+    }
+  }
+  env.hub.host.send = origSend;
+  iCheck(env.host.stats.resendSent >= 1, '(I) resendSent >= 1');
+  iCheck(resendTriggerIndex >= 0, '(I) 再送が発生した tick が検出された');
+  var resendSyncs = sent.filter(function (c) { return c.index >= resendTriggerIndex; });
+  iCheck(resendSyncs.length > 0, '(I) 待機中再送 sync が1件以上');
+  iCheck(resendSyncs.every(function (c) { return !('pings' in c.msg); }), '(I) 再送 sync に pings キーなし');
+}
+
+
+// ============================================================
+// (J) 実試合での整合（runRaw と runNetMatch の一致、pings 範囲）
+// ============================================================
+{
+  var jChecks = 0;
+  function jCheck(cond, msg) { check(cond, msg); jChecks++; }
+  function pickResult(r) {
+    return { frame: r.frame, ended: r.ended, winner: r.winner, personalities: r.personalities, crashes: r.crashes };
+  }
+  var raw = netsim.runRaw(3, 1);
+  var jPings = [];
+  var onHostSend = function (peerId, msg) {
+    if (msg.type === 'sync' && Array.isArray(msg.pings)) {
+      for (var pi = 0; pi < msg.pings.length; pi++) {
+        var v = msg.pings[pi];
+        if (typeof v === 'number' && v >= 0) {
+          jPings.push({ peerId: peerId, value: v });
+        }
+      }
+    }
+  };
+  // (1) 障害なし
+  var net1 = netsim.runNetMatch({ count: 3, seed: 1, guests: 2, peerYourIds: [[1], [2]], syncMode: 'strict', onHostSend: onHostSend });
+  jCheck(JSON.stringify(pickResult(net1)) === JSON.stringify(pickResult(raw)), '(J-1) 結果一致（障害なし）');
+  jCheck(net1.timedOut === false, '(J-1) timedOut === false（障害なし）');
+  jCheck(net1.host.stats.pingSamples > 0, '(J-1) pingSamples > 0（障害なし）');
+  var nonNeg1 = jPings.filter(function (p) { return p.value >= 0; });
+  jCheck(nonNeg1.length > 0, '(J-1) 非負 pings が1件以上');
+  jCheck(nonNeg1.every(function (p) { return p.value <= 100; }), '(J-1) 全非負 pings <= 100');
+  // (2) faultScript で netFrame===0 に delayFrames:2（up/down 両方）
+  jPings.length = 0;
+  var net2 = netsim.runNetMatch({ count: 3, seed: 1, guests: 2, peerYourIds: [[1], [2]], syncMode: 'strict', onHostSend: onHostSend,
+    faultScript: function (netFrame, hub) {
+      if (netFrame === 0) { hub.setFault('all', 'both', { delayFrames: 2 }); }
+    }
+  });
+  jCheck(JSON.stringify(pickResult(net2)) === JSON.stringify(pickResult(raw)), '(J-2) 結果一致（遅延）');
+  jCheck(net2.timedOut === false, '(J-2) timedOut === false（遅延）');
+  jCheck(net2.host.stats.pingSamples > 0, '(J-2) pingSamples > 0（遅延）');
+  var nonNeg2 = jPings.filter(function (p) { return p.value >= 0; });
+  jCheck(nonNeg2.length > 0, '(J-2) 非負 pings が1件以上');
+  var sum = 0;
+  for (var k = 0; k < nonNeg2.length; k++) { sum += nonNeg2[k].value; }
+  var avg2 = sum / nonNeg2.length;
+  var vals = nonNeg2.map(function (p) { return p.value; });
+  var min2 = Math.min.apply(null, vals);
+  var max2 = Math.max.apply(null, vals);
+  if (avg2 < 90 || avg2 > 200) {
+    console.log('(J-2) 範囲外(実測): avg=' + avg2 + ' min=' + min2 + ' max=' + max2 + ' n=' + nonNeg2.length);
+  }
+  jCheck(avg2 >= 90 && avg2 <= 200, '(J-2) 非負 pings 平均 90〜200');
+}
+
+// ============================================================
+// 結果出力（最後の2行）
+// ============================================================
+console.log('検証項目数=' + checks + ' 違反=' + violations);
+if (violations === 0) {
+  console.log('✔ ホスト通信OK');
+  process.exit(0);
+} else {
+  console.log('✘ 違反あり');
+  process.exit(1);
+}

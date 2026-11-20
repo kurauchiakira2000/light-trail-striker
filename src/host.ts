@@ -30,6 +30,9 @@ LTS.host = (function () {
     endedSynced: boolean;             // ended 後に sync を1回送ったか
     kicked: boolean;                  // キック済みか
     pending: LTS.GameEvent[];         // 未送信イベントキュー（次送信時まで保持）
+    rtt: LTS.RttAverager | null;      // ackRequired なピアのみ RTT 移動平均（それ以外は null）
+    sendLog: { cycle: number; t: number }[];  // 直近に送った sync の cycle と送信時刻(ms)。最大8件
+    lastRttAt: number;                // 最後に RTT サンプルを得た時刻(ms)。未測定は -1
   }
 
   // ゲームホストを作成する。
@@ -43,6 +46,8 @@ LTS.host = (function () {
     var syncMode: 'strict' | 'grace' = opts.syncMode || C.SYNC_MODE;
     var graceCycles: number = opts.graceCycles !== undefined ? opts.graceCycles : C.SYNC_GRACE_CYCLES;
     var maxLag: number = (syncMode === 'grace') ? graceCycles : 0;
+    // ゲストは sync 受信後 (CYCLE_FRAMES-1) frame 後に syncOk を返すぶん。RTT から引く
+    var GUEST_ACK_DELAY_MS: number = (C.CYCLE_FRAMES - 1) * 1000 / C.FPS;
 
     // 静的プレイヤー情報（init で1回だけ送る）
     var staticPlayers: LTS.StaticPlayer[] = [];
@@ -69,7 +74,11 @@ LTS.host = (function () {
         lastAckTick: -1,
         endedSynced: false,
         kicked: false,
-        pending: []
+        pending: [],
+        // ackRequired:false のピアは LTS.netutil を参照しない（ローカル Session で netutil 未読込でも動くため）
+        rtt: (src.ackRequired !== false) && LTS.netutil ? LTS.netutil.createRttAverager(C.PING_WINDOW) : null,
+        sendLog: [],
+        lastRttAt: -1
       });
     }
 
@@ -98,6 +107,7 @@ LTS.host = (function () {
     var stats = {
       syncSent: 0,
       syncOkAccepted: 0,
+      pingSamples: 0,                 // 受理された syncOk から得た RTT サンプル累計
       kicks: 0,                       // キック累計
       syncOkRejected: 0,
       takeCalls: 0,
@@ -114,7 +124,7 @@ LTS.host = (function () {
 
     // lens 検証: Array で長さ===players.length、各要素が object で pathLen/spinLen が整数かつ 0 以上、
     // pathLen <= 現在の state.players[i].path.length、spinLen <= spinCells 長
-    function validateLens(peer: PeerState, lens: { pathLen: number; spinLen: number }[]): boolean {
+    function validateLens(lens: { pathLen: number; spinLen: number }[]): boolean {
       if (!Array.isArray(lens)) return false;
       if (lens.length !== state.players.length) return false;
       for (var i = 0; i < lens.length; i++) {
@@ -127,6 +137,27 @@ LTS.host = (function () {
         if (l.spinLen > (sp.spinCells ? sp.spinCells.length : 0)) return false;
       }
       return true;
+    }
+
+    // 各プレイヤーについて、その yourIds を持つ ackRequired なピア（owner）の RTT を pings に格納する。
+    // owner なし（ホスト自身・CPU 等）＝ -1、キック・未測定・average 無し・1 秒以上無応答 ＝ -2、それ以外は移動平均の整数 ms。
+    function computePings(): number[] {
+      var out: number[] = [];
+      for (var i = 0; i < state.players.length; i++) {
+        var owner: PeerState | null = null;
+        for (var pi = 0; pi < peers.length; pi++) {
+          var cand = peers[pi];
+          if (cand.ackRequired !== false && cand.yourIds.indexOf(i) >= 0) { owner = cand; break; }
+        }
+        if (!owner) { out.push(-1); continue; }
+        if (owner.kicked) { out.push(-2); continue; }
+        if (owner.rtt === null) { out.push(-2); continue; }
+        var avg: number | null = owner.rtt.average();
+        if (avg === null) { out.push(-2); continue; }
+        if (now() - owner.lastRttAt >= C.PING_NO_RESPONSE_MS) { out.push(-2); continue; }
+        out.push(Math.round(avg));
+      }
+      return out;
     }
 
     // リモート入力の取り出し口（driver に渡す）
@@ -211,7 +242,7 @@ LTS.host = (function () {
         }
         // lens 検証（msg.lens が存在する場合のみ）
         if (ok && msg.lens) {
-          ok = validateLens(peer, msg.lens);
+          ok = validateLens(msg.lens);
         }
         if (ok) {
           stats.syncOkAccepted++;
@@ -221,6 +252,21 @@ LTS.host = (function () {
           // input === 0 は held を変更しない
           peer.lastAckCycle = msg.cycle;
           peer.lastAckTick = tickCount; // 最後に ack を受理した tick
+          // sync 送信時刻からの RTT サンプル（ゲスト補正を差し引く。同一 cycle の重複 ack は splice で二重計上防止）
+          var tNow = now();
+          if (peer.rtt) {
+            for (var li = 0; li < peer.sendLog.length; li++) {
+              if (peer.sendLog[li].cycle === msg.cycle) {
+                var sample = tNow - peer.sendLog[li].t - GUEST_ACK_DELAY_MS;
+                if (sample < 0) sample = 0;
+                peer.rtt.add(sample);
+                peer.lastRttAt = tNow;
+                peer.sendLog.splice(li, 1);
+                stats.pingSamples++;
+                break;
+              }
+            }
+          }
           // lens が正しければ confirmedLens にコピー（参照共有しない）
           if (msg.lens) {
             peer.confirmedLens = msg.lens.map(function (l) { return { pathLen: l.pathLen, spinLen: l.spinLen }; });
@@ -291,7 +337,7 @@ LTS.host = (function () {
           if (waitTicks % C.WAIT_HOLD_INTERVAL_FRAMES === 0) {
             for (var pi = 0; pi < peers.length; pi++) {
               var peer = peers[pi];
-              if (peer.kicked || !peer.ackRequired) continue;
+              if (peer.kicked || peer.ackRequired === false) continue;
               var lagging = LTS.protocol.cycleDiff(peer.lastAckCycle, state.cycle) < -maxLag;
               if (!lagging) {
                 // 健全なピアへ hold を送信
@@ -377,6 +423,15 @@ LTS.host = (function () {
         }
 
         if (sendSync) {
+          // 送信直前：ackRequired なピアかつ playing 中かつ未終了・未キックなら sendLog に今回の cycle を記録する（待機中の再送は対象外）
+          if (peer.ackRequired !== false && state.phase === 'playing' && !state.ended && !peer.kicked) {
+            if (peer.sendLog.length === 0 || peer.sendLog[peer.sendLog.length - 1].cycle !== state.cycle) {
+              peer.sendLog.push({ cycle: state.cycle, t: now() });
+            }
+            if (peer.sendLog.length > 8) {
+              peer.sendLog.shift();
+            }
+          }
           // turn は peer.yourIds に含まれる id のものだけ、他は全部
           var events: LTS.GameEvent[] = [];
           for (var ei = 0; ei < peer.pending.length; ei++) {
@@ -404,7 +459,7 @@ LTS.host = (function () {
             }
           }
           var players = LTS.snapshot.makePlayers(state, ackLens);
-          var syncMsg: LTS.Msg = {
+          var syncMsg: Extract<LTS.Msg, { type: 'sync' }> = {
             type: 'sync',
             cycle: state.cycle,
             frame: state.frame,
@@ -418,6 +473,9 @@ LTS.host = (function () {
             players: players,
             events: events
           };
+          if (peer.ackRequired !== false) {
+            syncMsg.pings = computePings();
+          }
           opts.transport.send(peer.peerId, syncMsg);
           stats.syncSent++;
           if (peer.needFull) stats.fullSent++;
@@ -444,6 +502,7 @@ LTS.host = (function () {
       tick: tick,
       remote: remote,
       stats: stats,
+      pings: function (): number[] { return computePings(); },
       waiting: function (): boolean { return waitingFlag; },
       peerAckCycle: function (peerId: number): number {
         for (var i = 0; i < peers.length; i++) {

@@ -541,9 +541,10 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     state: GameState;
     tick(): void;                  // 1frame進める(sync の送信を含む)
     remote: RemoteInput;           // 受信入力の取り出し口(driver に渡す)
-    stats: { syncSent: number; syncOkAccepted: number; syncOkRejected: number; rejectedMsgs: number; rateLimited: number; takeCalls: number; takeOnNonRide: number; waitFrames: number; kicks: number; holdSent: number; resendSent: number; keepAliveSent: number };
+    stats: { syncSent: number; syncOkAccepted: number; syncOkRejected: number; rejectedMsgs: number; rateLimited: number; takeCalls: number; takeOnNonRide: number; waitFrames: number; kicks: number; holdSent: number; resendSent: number; keepAliveSent: number; pingSamples: number };
     waiting(): boolean;            // 直近の tick が待機だったか
     peerAckCycle(peerId: number): number;  // そのピアの lastAckCycle を返す(テスト用)
+    pings(): number[];             // playerId 添字。-1=ack を待たない(ホスト自身・CPU) / -2=未測定・1秒以上応答なし・キック済み / 0以上=RTT(ms, 整数)
   }
   interface HostModule { create(opts: HostOptions): GameHost; }
 
