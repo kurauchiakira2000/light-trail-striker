@@ -1,5 +1,5 @@
-// tools/check-peertransport.js — MemLink と peertransport の契約テスト（段階5-6b-2)
-// (A) 契約テスト、(B) MemLink 自身の検証、(C) PeerTransport 固有テスト。(D) は次の依頼で追加。
+// tools/check-peertransport.js — MemLink と peertransport の契約テスト（段階5-6b-3)
+// (A) 契約テスト、(B) MemLink 自身の検証、(C) PeerTransport 固有テスト。(D) 実試合の通しと C-9c 補強を追加。
 // 使い方: node tools/check-peertransport.js
 // src / js / index.html / netsim.js は変更しない。tools/ のみ。
 'use strict';
@@ -992,6 +992,8 @@ function runPeerSpecific() {
       (function () {
         var p = newPeer();
         var c = connectClient(p);
+        var hostReceived = [];
+        p.hostT.onMessage(function (peerId, msg) { hostReceived.push(msg); });
         p.ml.setSendFail(0, 'client', true);
         var ex = null;
         try { c.clientT.send({ type: 'keepAlive', seq: 1 }); } catch (e) { ex = e; }
@@ -1000,6 +1002,12 @@ function runPeerSpecific() {
         p.ml.setSendFail(0, 'client', false);
         try { c.clientT.send({ type: 'keepAlive', seq: 2 }); } catch (e) { ex = e; }
         check(ex === null, prefix + 'C-9c 解除後の clientT.send は正常であること (例外=' + (ex ? ex.message : 'なし') + ')');
+        p.ml.pump();
+        check(hostReceived.length === 1 && hostReceived[0].seq === 2, prefix + 'C-9c 解除後に seq===2 が1件届くこと (実際=' + JSON.stringify(hostReceived) + ')');
+        check(hostReceived.length > 0, prefix + 'C-9c 空振り防止');
+        var hasSeq1 = false;
+        for (var k2 = 0; k2 < hostReceived.length; k2++) { if (hostReceived[k2].seq === 1) hasSeq1 = true; }
+        check(!hasSeq1, prefix + 'C-9c sendFail 中 seq===1 は届かないこと');
         var o = {}; o.self = o;
         try { c.clientT.send(o); } catch (e) { ex = e; }
         check(ex === null, prefix + 'C-9c 循環参照 client send は例外を出さないこと (例外=' + (ex ? ex.message : 'なし') + ')');
@@ -1007,6 +1015,7 @@ function runPeerSpecific() {
         check(ex === null, prefix + 'C-9c undefined client send は例外を出さないこと (例外=' + (ex ? ex.message : 'なし') + ')');
         check(c.clientT.stats().sendErrors === 3, prefix + 'C-9c 解除後も sendErrors===3 であること (実際=' + c.clientT.stats().sendErrors + ')');
       })();
+
     });
     // ==== C-10 stats ====
     countGroup(prefix + 'C-10 stats', function () {
@@ -1055,6 +1064,260 @@ function runPeerSpecific() {
 });
 runMemLink();
 runPeerSpecific();
+
+
+function runner(kind, opts) {
+  var count = opts.count;
+  var seed = opts.seed;
+  var guests = opts.guests;
+  var peerYourIds = opts.peerYourIds;
+  var syncMode = opts.syncMode !== undefined ? opts.syncMode : 'strict';
+  var graceCycles = opts.graceCycles;
+  var faultScript = opts.faultScript;
+  var maxNetFrames = opts.maxNetFrames !== undefined ? opts.maxNetFrames : 30 * 60 * 20;
+
+  LTS.rng.setSource(mulberry32(seed * 100 + count));
+  var clk = { v: 0 };
+  var env = makeEnv(kind);
+
+  var clientConns = [];
+  var clients = [];
+  var linkHistory = [];
+  var hostLostCalls = [];
+  for (var g = 0; g < guests; g++) {
+    var conn = env.connect();
+    var client = LTS.client.create({
+      transport: conn.transport,
+      sendAck: true,
+      extrapolate: true,
+      onLinkChange: (function (i) { return function (s) { linkHistory[i].push(s); }; })(g),
+      onHostLost: (function (i) { return function () { hostLostCalls[i]++; }; })(g)
+    });
+    clientConns.push(conn);
+    clients.push(client);
+    linkHistory.push([]);
+    hostLostCalls.push(0);
+  }
+
+  var players = [];
+  for (var i = 0; i < count; i++) {
+    players.push({ name: 'CPU-' + (i + 1), colorIdx: i, control: 'arrows', isHuman: false });
+  }
+  var settings = { count: count, showPersonality: false, players: players };
+  var peers = [];
+  for (var g = 0; g < guests; g++) {
+    peers.push({
+      peerId: clientConns[g].peerId,
+      yourIds: (peerYourIds && peerYourIds[g]) ? peerYourIds[g].slice() : [],
+      syncEveryFrame: false,
+      ackRequired: true,
+      remoteControl: false
+    });
+  }
+  var kicks = [];
+  var host = LTS.host.create({
+    transport: env.hostT,
+    settings: settings,
+    peers: peers,
+    syncMode: syncMode,
+    graceCycles: graceCycles,
+    now: function () { return clk.v; },
+    onKick: function (peerId, ids) { kicks.push({ peerId: peerId, ids: ids.slice() }); }
+  });
+
+  env.pump();
+
+  var netFrames = 0;
+  var timedOut = false;
+  var hostEnded = false;
+  var endedExtraLoops = 0;
+  for (var netFrame = 0; netFrame < maxNetFrames; netFrame++) {
+    netFrames = netFrame + 1;
+    env.frameTick();
+    env.pump();
+    host.tick();
+    clk.v += 33;
+    env.pump();
+    for (var g = 0; g < guests; g++) {
+      clients[g].tick();
+      env.pump();
+    }
+    if (faultScript) {
+      faultScript(netFrame, env, { host: host, clients: clients });
+    }
+    if (host.state.ended && !hostEnded) {
+      hostEnded = true;
+      endedExtraLoops = 0;
+    }
+    if (hostEnded) {
+      endedExtraLoops++;
+      if (endedExtraLoops >= 5) break;
+    }
+  }
+  if (netFrames >= maxNetFrames) timedOut = true;
+
+  return {
+    frame: host.state.frame,
+    ended: host.state.ended,
+    winner: host.state.winner ? host.state.winner.id : null,
+    personalities: host.state.players.map(function (p) { return p.personality; }),
+    crashes: (host.state.crashLog || []).map(function (c) { return [c.frame, c.id, c.cause]; }),
+    aborted: host.state.aborted === true,
+    host: host,
+    clients: clients,
+    linkHistory: linkHistory,
+    hostLostCalls: hostLostCalls,
+    kicks: kicks,
+    timedOut: timedOut,
+    env: env,
+    transports: clientConns.map(function(c) { return c.transport; })
+  };
+}
+
+function runMatches() {
+  var prefix = '(D) ';
+
+  function pickResult(r) {
+    return { frame: r.frame, ended: r.ended, winner: r.winner, personalities: r.personalities, crashes: r.crashes };
+  }
+
+  function allSyncAppliedOk(r) {
+    for (var g = 0; g < r.clients.length; g++) {
+      if (r.clients[g].syncApplied <= 0) return false;
+    }
+    return true;
+  }
+
+  var baseOpts = { count: 3, seed: 1, guests: 2, peerYourIds: [[1], [2]], syncMode: 'strict' };
+
+  // D-1 障害なし
+  ['loopback', 'peer'].forEach(function (kind) {
+    countGroup(prefix + 'D-1 障害なし (' + kind + ')', function () {
+      var raw = netsim.runRaw(3, 1);
+      var r = runner(kind, baseOpts);
+      check(JSON.stringify(pickResult(r)) === JSON.stringify(pickResult(raw)), prefix + 'D-1 結果が raw と一致 (' + kind + ')');
+      check(r.timedOut === false, prefix + 'D-1 timedOut===false (' + kind + ')');
+      check(r.frame > 0 && allSyncAppliedOk(r), prefix + 'D-1 frame>0 && 全クライアント syncApplied>0 (' + kind + ')');
+      var allRejected0 = true;
+      for (var g = 0; g < r.clients.length; g++) {
+        if (r.clients[g].rejectedMsgs !== 0) allRejected0 = false;
+      }
+      check(allRejected0, prefix + 'D-1 全クライアント rejectedMsgs===0 (' + kind + ')');
+      check(r.host.stats.syncOkRejected === 0 && r.host.stats.rejectedMsgs === 0 && r.host.stats.kicks === 0, prefix + 'D-1 host 統計 (' + kind + ')');
+      check(r.host.stats.syncOkAccepted > 0, prefix + 'D-1 syncOkAccepted>0 (' + kind + ')');
+      if (kind === 'peer') {
+        var hs = r.env.hostT.stats();
+        check(hs.badJson === 0 && hs.oversize === 0 && hs.sendErrors === 0 && hs.callbackErrors === 0, prefix + 'D-1 peer host stats エラー0 (' + kind + ')');
+        check(hs.sent > 0 && hs.received > 0 && hs.maxSentLen > 0 && hs.maxRecvLen > 0, prefix + 'D-1 peer host stats 正の値 (' + kind + ')');
+        for (var g = 0; g < r.clients.length; g++) {
+          var cs = r.transports[g].stats();
+          check(cs.badJson === 0 && cs.oversize === 0 && cs.sendErrors === 0 && cs.callbackErrors === 0, prefix + 'D-1 peer client' + g + ' stats エラー0 (' + kind + ')');
+          check(cs.sent > 0 && cs.received > 0 && cs.maxSentLen > 0 && cs.maxRecvLen > 0, prefix + 'D-1 peer client' + g + ' stats 正の値 (' + kind + ')');
+        }
+      }
+    });
+  });
+
+  (function () {
+    var rL = runner('loopback', baseOpts);
+    var rP = runner('peer', baseOpts);
+    check(rL.host.stats.syncSent === rP.host.stats.syncSent, prefix + 'D-1 loopback/peer host.stats.syncSent 一致 (loopback=' + rL.host.stats.syncSent + ' peer=' + rP.host.stats.syncSent + ')');
+    check(rL.frame === rP.frame, prefix + 'D-1 loopback/peer ended frame 一致 (loopback=' + rL.frame + ' peer=' + rP.frame + ')');
+  })();
+
+  // D-2 遅延
+  ['loopback', 'peer'].forEach(function (kind) {
+    countGroup(prefix + 'D-2 遅延 (' + kind + ')', function () {
+      var raw = netsim.runRaw(3, 1);
+      var r = runner(kind, {
+        count: 3, seed: 1, guests: 2, peerYourIds: [[1], [2]], syncMode: 'strict',
+        faultScript: function (netFrame, env, ctx) {
+          if (netFrame === 0) {
+            for (var i = 0; i < ctx.clients.length; i++) {
+              env.setDelay(i, 'both', 2);
+            }
+          }
+        }
+      });
+      check(JSON.stringify(pickResult(r)) === JSON.stringify(pickResult(raw)), prefix + 'D-2 結果が raw と一致 (' + kind + ')');
+      check(r.timedOut === false, prefix + 'D-2 timedOut===false (' + kind + ')');
+      check(r.frame > 0 && allSyncAppliedOk(r), prefix + 'D-2 frame>0 && syncApplied>0 (' + kind + ')');
+      check(r.host.stats.pingSamples > 0, prefix + 'D-2 pingSamples>0 (' + kind + ') (実際=' + r.host.stats.pingSamples + ')');
+      check(r.host.stats.waitFrames > 0, prefix + 'D-2 waitFrames>0 (' + kind + ') (実際=' + r.host.stats.waitFrames + ')');
+    });
+  });
+
+  // D-3 キック
+  ['loopback', 'peer'].forEach(function (kind) {
+    countGroup(prefix + 'D-3 キック (' + kind + ')', function () {
+      var raw = netsim.runRaw(3, 1);
+      var r = runner(kind, {
+        count: 3, seed: 1, guests: 2, peerYourIds: [[1], [2]], syncMode: 'strict',
+        faultScript: function (netFrame, env, ctx) {
+          if (ctx.host.state.playFrame > 90) {
+            env.silenceUp(0);
+          }
+        }
+      });
+
+      check(r.timedOut === false, prefix + 'D-3 timedOut===false (' + kind + ')');
+      check(r.frame > 0 && allSyncAppliedOk(r), prefix + 'D-3 frame>0 && syncApplied>0 (' + kind + ')');
+      check(r.host.stats.kicks === 1, prefix + 'D-3 host.stats.kicks===1 (' + kind + ') (実際=' + r.host.stats.kicks + ')');
+      check(r.kicks.length === 1 && r.kicks[0].peerId === 1 && JSON.stringify(r.kicks[0].ids) === JSON.stringify([1]), prefix + 'D-3 kicks 配列 peerId=1 ids=[1] (' + kind + ')');
+      check(r.host.state.players[1].kicked === true, prefix + 'D-3 host.state.players[1].kicked===true (' + kind + ')');
+      check(r.ended === true, prefix + 'D-3 ended===true (' + kind + ')');
+      var g0hist = r.linkHistory[0];
+      var hasKicked = false;
+      for (var i = 0; i < g0hist.length; i++) { if (g0hist[i] === 'kicked') hasKicked = true; }
+      check(hasKicked, prefix + 'D-3 ゲスト0 linkHistory に kicked が含まれる (' + kind + ') (実際=' + JSON.stringify(g0hist) + ')');
+      var g1hist = r.linkHistory[1];
+      var g1bad = false;
+      for (var i = 0; i < g1hist.length; i++) { if (g1hist[i] === 'lost' || g1hist[i] === 'kicked') g1bad = true; }
+      check(!g1bad, prefix + 'D-3 ゲスト1 linkHistory に lost/kicked が含まれない (' + kind + ') (実際=' + JSON.stringify(g1hist) + ')');
+    });
+  });
+
+  (function () {
+    var kickFault = function (netFrame, env, ctx) {
+      if (ctx.host.state.playFrame > 90) env.silenceUp(0);
+    };
+    var rL = runner('loopback', { count: 3, seed: 1, guests: 2, peerYourIds: [[1], [2]], syncMode: 'strict', faultScript: kickFault });
+    var rP = runner('peer', { count: 3, seed: 1, guests: 2, peerYourIds: [[1], [2]], syncMode: 'strict', faultScript: kickFault });
+    check(rL.host.stats.kicks === rP.host.stats.kicks, prefix + 'D-3 loopback/peer kicks 一致 (loopback=' + rL.host.stats.kicks + ' peer=' + rP.host.stats.kicks + ')');
+    check(rL.ended === rP.ended, prefix + 'D-3 loopback/peer ended 一致');
+    check(rL.frame === rP.frame, prefix + 'D-3 loopback/peer frame 一致 (loopback=' + rL.frame + ' peer=' + rP.frame + ')');
+    check(rL.winner === rP.winner, prefix + 'D-3 loopback/peer winner 一致');
+  })();
+
+  // D-4 ホスト断
+  ['loopback', 'peer'].forEach(function (kind) {
+    countGroup(prefix + 'D-4 ホスト断 (' + kind + ')', function () {
+      var raw = netsim.runRaw(3, 1);
+      var r = runner(kind, {
+        count: 3, seed: 1, guests: 2, peerYourIds: [[1], [2]], syncMode: 'strict',
+        faultScript: function (netFrame, env, ctx) {
+          if (ctx.host.state.playFrame > 90) {
+            env.disconnect(0);
+          }
+        }
+      });
+
+      check(r.timedOut === false, prefix + 'D-4 timedOut===false (' + kind + ')');
+      check(r.frame > 0 && allSyncAppliedOk(r), prefix + 'D-4 frame>0 && syncApplied>0 (' + kind + ')');
+      check(r.ended === true, prefix + 'D-4 ended===true (' + kind + ')');
+      check(r.hostLostCalls[0] === 1, prefix + 'D-4 hostLostCalls[0]===1 (' + kind + ') (実際=' + r.hostLostCalls[0] + ')');
+      var g0hist = r.linkHistory[0];
+      var g1hist = r.linkHistory[1];
+      var g1hasHostDead = false;
+      for (var i = 0; i < g1hist.length; i++) { if (g1hist[i] === 'hostDead') g1hasHostDead = true; }
+      check(!g1hasHostDead, prefix + 'D-4 ゲスト1 linkHistory に hostDead が含まれない (' + kind + ') (実際=' + JSON.stringify(g1hist) + ')');
+      check(g0hist.length > 0, prefix + 'D-4 ゲスト0 linkHistory 非空 (' + kind + ') (実際=' + JSON.stringify(g0hist) + ')');
+      check(g0hist[0] === 'hostDead', prefix + 'D-4 ゲスト0 linkHistory[0]===' + String.fromCharCode(39) + 'hostDead' + String.fromCharCode(39) + ' (' + kind + ') (実際=' + JSON.stringify(g0hist) + ')');
+    });
+  });
+}
+
+runMatches();
 
 // ============================================================
 // サマリー
