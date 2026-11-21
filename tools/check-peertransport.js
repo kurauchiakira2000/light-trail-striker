@@ -1,5 +1,5 @@
-// tools/check-peertransport.js — MemLink と peertransport の契約テスト（段階5-6b-1)
-// (A) 契約テスト と (B) MemLink 自身の検証 のみ。(C)(D) は次の依頼で追加。
+// tools/check-peertransport.js — MemLink と peertransport の契約テスト（段階5-6b-2)
+// (A) 契約テスト、(B) MemLink 自身の検証、(C) PeerTransport 固有テスト。(D) は次の依頼で追加。
 // 使い方: node tools/check-peertransport.js
 // src / js / index.html / netsim.js は変更しない。tools/ のみ。
 'use strict';
@@ -551,6 +551,7 @@ function runMemLink() {
     var hostCloseCount = 0;
     var clientCloseCount = 0;
     hostConn.onClose(function () {
+      hostCloseCount++;
       throw new Error('close boom');
     });
     clientConn.onClose(function () {
@@ -564,7 +565,7 @@ function runMemLink() {
     }
     check(ex === null, '(B-5) onClose throw でも close は例外を出さないこと (例外=' + (ex ? ex.message : 'なし') + ')');
     check(clientCloseCount === 1, '(B-5) 閉じた側の onClose も1回呼ばれること (実際=' + clientCloseCount + ')');
-    check(hostCloseCount === 0, '(B-5) 例外を投げたコールバックは中断されカウントされないこと');
+    check(hostCloseCount === 1, '(B-5) throw する onClose も1回は呼ばれること (実際=' + hostCloseCount + ')');
   });
 
   // ---- B-6 index 固定 ----
@@ -673,6 +674,379 @@ function runMemLink() {
   });
 }
 
+function newPeer(opts) {
+  var ml = createMemLink();
+  var hostT = LTS.peertransport.createHostTransport({ host: ml.host, firstPeerId: (opts && opts.firstPeerId), maxRecvLen: (opts && opts.maxRecvLen) });
+  return { ml: ml, hostT: hostT };
+}
+
+function connectClient(p, copts) {
+  var conn = p.ml.connect();
+  var clientT = LTS.peertransport.createClientTransport({ conn: conn, maxRecvLen: (copts && copts.maxRecvLen) });
+  return { conn: conn, clientT: clientT };
+}
+
+function runPeerSpecific() {
+  var prefix = '(C) ';
+    // ==== C-1 巨大 ====
+    countGroup(prefix + 'C-1 巨大', function () {
+      // a) ホスト既定(4096)
+      (function () {
+        var p = newPeer();
+        var hostMsgs = [];
+        p.hostT.onMessage(function (peerId, msg) { hostMsgs.push(msg); });
+        var c = connectClient(p);
+        var s1 = '"' + 'a'.repeat(4094) + '"';
+        check(s1.length === 4096, prefix + 'C-1a s1 長が 4096 であること (実際=' + s1.length + ')');
+        p.ml.hostEnd(0).emitData(s1);
+        check(hostMsgs.length === 1, prefix + 'C-1a 4096 は受理されること (実際=' + hostMsgs.length + '件)');
+        check(hostMsgs.length > 0, prefix + 'C-1a 空振り防止');
+        check(p.hostT.stats().oversize === 0, prefix + 'C-1a 4096 では oversize===0 であること');
+        check(p.hostT.stats().maxRecvLen === 4096, prefix + 'C-1a maxRecvLen===4096 であること');
+        var s2 = '"' + 'a'.repeat(4095) + '"';
+        check(s2.length === 4097, prefix + 'C-1a s2 長が 4097 であること (実際=' + s2.length + ')');
+        p.ml.hostEnd(0).emitData(s2);
+        check(hostMsgs.length === 1, prefix + 'C-1a 4097 は破棄され onMessage が増えないこと (実際=' + hostMsgs.length + '件)');
+        check(p.hostT.stats().oversize === 1, prefix + 'C-1a 4097 では oversize===1 であること');
+      })();
+      // b) クライアント既定(262144)
+      (function () {
+        var p = newPeer();
+        var clientMsgs = [];
+        var c = connectClient(p);
+        c.clientT.onMessage(function (msg) { clientMsgs.push(msg); });
+        var s1 = '"' + 'a'.repeat(262142) + '"';
+        check(s1.length === 262144, prefix + 'C-1b s1 長が 262144 であること (実際=' + s1.length + ')');
+        p.ml.clientEnd(0).emitData(s1);
+        check(clientMsgs.length === 1, prefix + 'C-1b 262144 は受理されること (実際=' + clientMsgs.length + '件)');
+        check(clientMsgs.length > 0, prefix + 'C-1b 空振り防止');
+        check(c.clientT.stats().oversize === 0, prefix + 'C-1b 262144 では oversize===0 であること');
+        var s2 = '"' + 'a'.repeat(262143) + '"';
+        check(s2.length === 262145, prefix + 'C-1b s2 長が 262145 であること (実際=' + s2.length + ')');
+        p.ml.clientEnd(0).emitData(s2);
+        check(clientMsgs.length === 1, prefix + 'C-1b 262145 は破棄され cbMsg が増えないこと (実際=' + clientMsgs.length + '件)');
+        check(c.clientT.stats().oversize === 1, prefix + 'C-1b 262145 では oversize===1 であること');
+      })();
+      // c) maxRecvLen オプション
+      (function () {
+        var p = newPeer({ maxRecvLen: 100 });
+        var hostMsgs = [];
+        p.hostT.onMessage(function (peerId, msg) { hostMsgs.push(msg); });
+        var c = connectClient(p);
+        var s100 = '"' + 'a'.repeat(98) + '"';
+        check(s100.length === 100, prefix + 'C-1c サーバ側100 長確認 (実際=' + s100.length + ')');
+        p.ml.hostEnd(0).emitData(s100);
+        check(hostMsgs.length === 1, prefix + 'C-1c サーバ側100 は受理されること (実際=' + hostMsgs.length + '件)');
+        check(hostMsgs.length > 0, prefix + 'C-1c 空振り防止(サーバ側)');
+        var s101 = '"' + 'a'.repeat(99) + '"';
+        check(s101.length === 101, prefix + 'C-1c サーバ側101 長確認 (実際=' + s101.length + ')');
+        p.ml.hostEnd(0).emitData(s101);
+        check(hostMsgs.length === 1, prefix + 'C-1c サーバ側101 は破棄されること (実際=' + hostMsgs.length + '件)');
+        check(p.hostT.stats().oversize === 1, prefix + 'C-1c サーバ側 oversize===1 であること');
+
+        var p2 = newPeer();
+        var c2 = connectClient(p2, { maxRecvLen: 50 });
+        var clientMsgs = [];
+        c2.clientT.onMessage(function (msg) { clientMsgs.push(msg); });
+        var s50 = '"' + 'a'.repeat(48) + '"';
+        check(s50.length === 50, prefix + 'C-1c クライアント側50 長確認 (実際=' + s50.length + ')');
+        p2.ml.clientEnd(0).emitData(s50);
+        check(clientMsgs.length === 1, prefix + 'C-1c クライアント側50 は受理されること (実際=' + clientMsgs.length + '件)');
+        check(clientMsgs.length > 0, prefix + 'C-1c 空振り防止(クライアント側)');
+        var s51 = '"' + 'a'.repeat(49) + '"';
+        check(s51.length === 51, prefix + 'C-1c クライアント側51 長確認 (実際=' + s51.length + ')');
+        p2.ml.clientEnd(0).emitData(s51);
+        check(clientMsgs.length === 1, prefix + 'C-1c クライアント側51 は破棄されること (実際=' + clientMsgs.length + '件)');
+        check(c2.clientT.stats().oversize === 1, prefix + 'C-1c クライアント側 oversize===1 であること');
+      })();
+    });
+    // ==== C-2 不正 ====
+    countGroup(prefix + 'C-2 不正', function () {
+      var p = newPeer();
+      var hostMsgs = [];
+      p.hostT.onMessage(function (peerId, msg) { hostMsgs.push(msg); });
+      var c = connectClient(p);
+      var bad = ['{not json', '', 123, null, {}, undefined];
+      for (var i = 0; i < bad.length; i++) {
+        p.ml.hostEnd(0).emitData(bad[i]);
+      }
+      check(hostMsgs.length === 0, prefix + 'C-2 ホスト: 不正データ6件 all rejected (実際=' + hostMsgs.length + '件)');
+      check(p.hostT.stats().badJson === 6, prefix + 'C-2 ホスト: badJson===6 であること (実際=' + p.hostT.stats().badJson + ')');
+      p.ml.hostEnd(0).emitData(JSON.stringify({ type: 'keepAlive', seq: 1 }));
+      check(hostMsgs.length === 1 && hostMsgs[0].seq === 1, prefix + 'C-2 ホスト: 正常メッセージは届くこと (実際=' + JSON.stringify(hostMsgs) + ')');
+      check(hostMsgs.length > 0, prefix + 'C-2 空振り防止(ホスト)');
+
+      var p2 = newPeer();
+      var c2 = connectClient(p2);
+      var clientMsgs = [];
+      c2.clientT.onMessage(function (msg) { clientMsgs.push(msg); });
+      for (var i = 0; i < bad.length; i++) {
+        p2.ml.clientEnd(0).emitData(bad[i]);
+      }
+      check(clientMsgs.length === 0, prefix + 'C-2 クライアント: 不正データ6件 all rejected (実際=' + clientMsgs.length + '件)');
+      check(c2.clientT.stats().badJson === 6, prefix + 'C-2 クライアント: badJson===6 であること (実際=' + c2.clientT.stats().badJson + ')');
+      p2.ml.clientEnd(0).emitData(JSON.stringify({ type: 'keepAlive', seq: 1 }));
+      check(clientMsgs.length === 1 && clientMsgs[0].seq === 1, prefix + 'C-2 クライアント: 正常メッセージは届くこと (実際=' + JSON.stringify(clientMsgs) + ')');
+      check(clientMsgs.length > 0, prefix + 'C-2 空振り防止(クライアント)');
+    });
+    // ==== C-3 lock ====
+    countGroup(prefix + 'C-3 lock', function () {
+      var p = newPeer();
+      var openEvents = [];
+      var closeEvents = [];
+      p.hostT.onPeerOpen(function (peerId) { openEvents.push(peerId); });
+      p.hostT.onPeerClose(function (peerId) { closeEvents.push(peerId); });
+      var c1 = connectClient(p);
+      check(openEvents.length === 1 && openEvents[0] === 1, prefix + 'C-3 1本目 connect で onPeerOpen=[1] であること (実際=' + JSON.stringify(openEvents) + ')');
+      check(openEvents.length > 0, prefix + 'C-3 空振り防止(open)');
+      p.hostT.lock();
+      var conn2 = p.ml.connect();
+      var conn2Closed = false;
+      conn2.onClose(function () { conn2Closed = true; });
+      check(p.ml.clientEnd(1).isClosed() === true, prefix + 'C-3 lock 後 2本目は即 close されること (isClosed=' + p.ml.clientEnd(1).isClosed() + ')');
+      check(p.hostT.stats().rejectedConn === 1, prefix + 'C-3 rejectedConn===1 であること (実際=' + p.hostT.stats().rejectedConn + ')');
+      var peers = p.hostT.peers();
+      check(peers.length === 1 && peers[0] === 1, prefix + 'C-3 peers() が [1] のままであること (実際=' + JSON.stringify(peers) + ')');
+      check(openEvents.length === 1, prefix + 'C-3 onPeerOpen が [1] のままであること (実際=' + JSON.stringify(openEvents) + ')');
+      check(closeEvents.length === 0, prefix + 'C-3 onPeerClose は呼ばれないこと (実際=' + closeEvents.length + '回)');
+    });
+    // ==== C-4 closePeer ====
+    countGroup(prefix + 'C-4 closePeer', function () {
+      var p = newPeer();
+      var closeEvents = [];
+      var connCloseCount = 0;
+      p.hostT.onPeerClose(function (peerId) { closeEvents.push(peerId); });
+      var c = connectClient(p);
+      c.conn.onClose(function () { connCloseCount++; });
+      p.hostT.closePeer(1);
+      check(closeEvents.length === 1 && closeEvents[0] === 1, prefix + 'C-4 closePeer(1) で onPeerClose が [1] の1回であること (実際=' + JSON.stringify(closeEvents) + ')');
+      check(closeEvents.length > 0, prefix + 'C-4 空振り防止(onPeerClose)');
+      check(connCloseCount === 1, prefix + 'C-4 生 conn の onClose が1回であること (実際=' + connCloseCount + '回)');
+      var peers = p.hostT.peers();
+      check(peers.length === 0, prefix + 'C-4 peers() から 1 が消えること (実際=' + JSON.stringify(peers) + ')');
+      check(p.ml.clientEnd(0).isClosed() === true, prefix + 'C-4 clientEnd(0).isClosed()===true であること (実際=' + p.ml.clientEnd(0).isClosed() + ')');
+      p.hostT.closePeer(999);
+      check(closeEvents.length === 1, prefix + 'C-4 存在しない peerId(999) の closePeer で通知が増えないこと (実際=' + closeEvents.length + '回)');
+      p.hostT.closePeer(1);
+      check(closeEvents.length === 1, prefix + 'C-4 もう一度 closePeer(1) でも通知が増えないこと (実際=' + closeEvents.length + '回)');
+    });
+    // ==== C-5 peerId 非再利用と firstPeerId ====
+    countGroup(prefix + 'C-5 peerId 非再利用と firstPeerId', function () {
+      var p = newPeer();
+      connectClient(p);
+      p.ml.disconnect(0);
+      connectClient(p);
+      var peers = p.hostT.peers();
+      check(peers.length === 1 && peers[0] === 2, prefix + 'C-5 1 の再利用なし: peers()=[2] であること (実際=' + JSON.stringify(peers) + ')');
+      check(peers.length > 0, prefix + 'C-5 空振り防止(非再利用)');
+      var p2 = newPeer({ firstPeerId: 100 });
+      connectClient(p2);
+      connectClient(p2);
+      var peers2 = p2.hostT.peers();
+      check(peers2.length === 2 && peers2[0] === 100 && peers2[1] === 101, prefix + 'C-5 firstPeerId=100 で peers()=[100,101] であること (実際=' + JSON.stringify(peers2) + ')');
+      check(peers2.length > 0, prefix + 'C-5 空振り防止(firstPeerId)');
+    });
+    // ==== C-6 onPeerOpen ====
+    countGroup(prefix + 'C-6 onPeerOpen', function () {
+      var p = newPeer();
+      var openEvents = [];
+      p.hostT.onPeerOpen(function (peerId) { openEvents.push(peerId); });
+      connectClient(p);
+      connectClient(p);
+      connectClient(p);
+      check(openEvents.length === 3 && openEvents[0] === 1 && openEvents[1] === 2 && openEvents[2] === 3, prefix + 'C-6 onPeerOpen が [1,2,3] の順であること (実際=' + JSON.stringify(openEvents) + ')');
+      check(openEvents.length > 0, prefix + 'C-6 空振り防止');
+      var callB = 0;
+      p.hostT.onPeerOpen(function (peerId) { callB++; });
+      connectClient(p);
+      check(callB === 1, prefix + 'C-6 置き換え後の onPeerOpen だけが呼ばれること (実際=' + callB + '回)');
+      check(callB > 0, prefix + 'C-6 空振り防止(置き換え後)');
+    });
+    // ==== C-7 切断後の data 無視 ====
+    countGroup(prefix + 'C-7 切断後の data 無視', function () {
+      var p = newPeer();
+      var hostMsgs = [];
+      var clientMsgs = [];
+      p.hostT.onMessage(function (peerId, msg) { hostMsgs.push(msg); });
+      var c = connectClient(p);
+      c.clientT.onMessage(function (msg) { clientMsgs.push(msg); });
+      p.ml.disconnect(0);
+      p.ml.hostEnd(0).emitData(JSON.stringify({ type: 'keepAlive', seq: 99 }));
+      p.ml.clientEnd(0).emitData(JSON.stringify({ type: 'keepAlive', seq: 99 }));
+      check(hostMsgs.length === 0, prefix + 'C-7 ホスト: 切断後 emitData は無視されること (実際=' + hostMsgs.length + '件)');
+      check(clientMsgs.length === 0, prefix + 'C-7 クライアント: 切断後 emitData は無視されること (実際=' + clientMsgs.length + '件)');
+    });
+    // ==== C-8 コールバック例外 ====
+    countGroup(prefix + 'C-8 コールバック例外', function () {
+      // a) ホスト onMessage が最初の1回だけ throw
+      (function () {
+        var p = newPeer();
+        var hostCalls = 0;
+        p.hostT.onMessage(function (peerId, msg) {
+          hostCalls++;
+          if (hostCalls === 1) {
+            throw new Error('host boom');
+          }
+        });
+        var c = connectClient(p);
+        c.conn.send(JSON.stringify({ type: 'keepAlive', seq: 1 }));
+        c.conn.send(JSON.stringify({ type: 'keepAlive', seq: 2 }));
+        var ex = null;
+        try { p.ml.pump(); } catch (e) { ex = e; }
+        check(ex === null, prefix + 'C-8a pump は例外を出さないこと (例外=' + (ex ? ex.message : 'なし') + ')');
+        check(hostCalls === 2, prefix + 'C-8a onMessage は2回呼ばれること (実際=' + hostCalls + '回)');
+        check(hostCalls > 0, prefix + 'C-8a 空振り防止');
+        check(p.hostT.stats().callbackErrors === 1, prefix + 'C-8a callbackErrors===1 であること (実際=' + p.hostT.stats().callbackErrors + ')');
+      })();
+      // b) onPeerClose が throw
+      (function () {
+        var p = newPeer();
+        var closeCalls = 0;
+        p.hostT.onPeerClose(function (peerId) {
+          closeCalls++;
+          throw new Error('close boom');
+        });
+        connectClient(p);
+        var ex = null;
+        try { p.ml.disconnect(0); } catch (e) { ex = e; }
+        check(ex === null, prefix + 'C-8b disconnect は例外を出さないこと (例外=' + (ex ? ex.message : 'なし') + ')');
+        check(closeCalls === 1, prefix + 'C-8b onPeerClose は1回呼ばれること (実際=' + closeCalls + '回)');
+        check(closeCalls > 0, prefix + 'C-8b 空振り防止');
+        check(p.hostT.stats().callbackErrors === 1, prefix + 'C-8b callbackErrors===1 であること (実際=' + p.hostT.stats().callbackErrors + ')');
+      })();
+      // c) クライアント cbMsg が throw
+      (function () {
+        var p = newPeer();
+        var clientCalls = 0;
+        var c = connectClient(p);
+        c.clientT.onMessage(function (msg) {
+          clientCalls++;
+          if (clientCalls === 1) {
+            throw new Error('client boom');
+          }
+        });
+        p.hostT.send(1, { type: 'keepAlive', seq: 1 });
+        var ex = null;
+        try { p.ml.pump(); } catch (e) { ex = e; }
+        check(ex === null, prefix + 'C-8c pump は例外を出さないこと (例外=' + (ex ? ex.message : 'なし') + ')');
+        p.hostT.send(1, { type: 'keepAlive', seq: 2 });
+        try { p.ml.pump(); } catch (e) { ex = e; }
+        check(ex === null, prefix + 'C-8c 2回目の pump も例外を出さないこと (例外=' + (ex ? ex.message : 'なし') + ')');
+        check(clientCalls === 2, prefix + 'C-8c cbMsg は2回呼ばれること (実際=' + clientCalls + '回)');
+        check(clientCalls > 0, prefix + 'C-8c 空振り防止');
+        check(c.clientT.stats().callbackErrors === 1, prefix + 'C-8c client callbackErrors===1 であること (実際=' + c.clientT.stats().callbackErrors + ')');
+      })();
+      // d) クライアント onClose が throw
+      (function () {
+        var p = newPeer();
+        var closeCalls = 0;
+        var c = connectClient(p);
+        c.clientT.onClose(function () {
+          closeCalls++;
+          throw new Error('client close boom');
+        });
+        var ex = null;
+        try { p.ml.disconnect(0); } catch (e) { ex = e; }
+        check(ex === null, prefix + 'C-8d disconnect は例外を出さないこと (例外=' + (ex ? ex.message : 'なし') + ')');
+        check(closeCalls === 1, prefix + 'C-8d client onClose は1回呼ばれること (実際=' + closeCalls + '回)');
+        check(closeCalls > 0, prefix + 'C-8d 空振り防止');
+        check(c.clientT.stats().callbackErrors === 1, prefix + 'C-8d client callbackErrors===1 であること (実際=' + c.clientT.stats().callbackErrors + ')');
+      })();
+    });
+    // ==== C-9 送信失敗 ====
+    countGroup(prefix + 'C-9 送信失敗', function () {
+      // a) ホスト
+      (function () {
+        var p = newPeer();
+        var c = connectClient(p);
+        var hostGot = [];
+        c.conn.onData(function (data) { hostGot.push(JSON.parse(data).seq); });
+        p.ml.setSendFail(0, 'host', true);
+        var ex = null;
+        try { p.hostT.send(1, { type: 'keepAlive', seq: 1 }); } catch (e) { ex = e; }
+        check(ex === null, prefix + 'C-9a sendFail 中の hostT.send は例外を出さないこと (例外=' + (ex ? ex.message : 'なし') + ')');
+        check(p.hostT.stats().sendErrors === 1, prefix + 'C-9a sendFail 中 sendErrors===1 であること (実際=' + p.hostT.stats().sendErrors + ')');
+        var peers = p.hostT.peers();
+        check(peers.length === 1 && peers[0] === 1, prefix + 'C-9a peers() は変わらないこと (実際=' + JSON.stringify(peers) + ')');
+        p.ml.setSendFail(0, 'host', false);
+        p.hostT.send(1, { type: 'keepAlive', seq: 1 });
+        p.ml.pump();
+        check(hostGot.length === 1 && hostGot[0] === 1, prefix + 'C-9a 解除後の send は届くこと (実際=' + JSON.stringify(hostGot) + ')');
+        check(hostGot.length > 0, prefix + 'C-9a 空振り防止');
+      })();
+      // b) 循環参照オブジェクトと undefined
+      (function () {
+        var p = newPeer();
+        connectClient(p);
+        var o = {};
+        o.self = o;
+        var ex = null;
+        try { p.hostT.send(1, o); } catch (e) { ex = e; }
+        check(ex === null, prefix + 'C-9b 循環参照オブジェクト send は例外を出さないこと (例外=' + (ex ? ex.message : 'なし') + ')');
+        check(p.hostT.stats().sendErrors === 1, prefix + 'C-9b 循環参照で sendErrors===1 であること (実際=' + p.hostT.stats().sendErrors + ')');
+        try { p.hostT.send(1, undefined); } catch (e) { ex = e; }
+        check(ex === null, prefix + 'C-9b undefined send は例外を出さないこと (例外=' + (ex ? ex.message : 'なし') + ')');
+        check(p.hostT.stats().sendErrors === 2, prefix + 'C-9b undefined でも sendErrors===2 であること (実際=' + p.hostT.stats().sendErrors + ')');
+      })();
+      // c) クライアント側
+      (function () {
+        var p = newPeer();
+        var c = connectClient(p);
+        p.ml.setSendFail(0, 'client', true);
+        var ex = null;
+        try { c.clientT.send({ type: 'keepAlive', seq: 1 }); } catch (e) { ex = e; }
+        check(ex === null, prefix + 'C-9c sendFail 中の clientT.send は例外を出さないこと (例外=' + (ex ? ex.message : 'なし') + ')');
+        check(c.clientT.stats().sendErrors === 1, prefix + 'C-9c sendFail 中 client sendErrors===1 であること (実際=' + c.clientT.stats().sendErrors + ')');
+        p.ml.setSendFail(0, 'client', false);
+        try { c.clientT.send({ type: 'keepAlive', seq: 2 }); } catch (e) { ex = e; }
+        check(ex === null, prefix + 'C-9c 解除後の clientT.send は正常であること (例外=' + (ex ? ex.message : 'なし') + ')');
+        var o = {}; o.self = o;
+        try { c.clientT.send(o); } catch (e) { ex = e; }
+        check(ex === null, prefix + 'C-9c 循環参照 client send は例外を出さないこと (例外=' + (ex ? ex.message : 'なし') + ')');
+        try { c.clientT.send(undefined); } catch (e) { ex = e; }
+        check(ex === null, prefix + 'C-9c undefined client send は例外を出さないこと (例外=' + (ex ? ex.message : 'なし') + ')');
+        check(c.clientT.stats().sendErrors === 3, prefix + 'C-9c 解除後も sendErrors===3 であること (実際=' + c.clientT.stats().sendErrors + ')');
+      })();
+    });
+    // ==== C-10 stats ====
+    countGroup(prefix + 'C-10 stats', function () {
+      var p = newPeer();
+      var c = connectClient(p);
+      var L1 = JSON.stringify({ type: 'keepAlive', seq: 1 }).length;
+      var L2 = JSON.stringify({ type: 'keepAliveAck', seq: 1 }).length;
+      var hostGot = [];
+      p.hostT.onMessage(function (peerId, msg) {
+        hostGot.push(msg);
+        p.hostT.send(peerId, { type: 'keepAliveAck', seq: msg.seq });
+      });
+      var clientGot = [];
+      c.clientT.onMessage(function (msg) { clientGot.push(msg); });
+      c.clientT.send({ type: 'keepAlive', seq: 1 });
+      p.ml.pump();
+      p.ml.pump();
+      check(hostGot.length === 1 && hostGot[0].seq === 1, prefix + 'C-10 ホストが受信すること (実際=' + JSON.stringify(hostGot) + ')');
+      check(hostGot.length > 0, prefix + 'C-10 空振り防止(ホスト)');
+      check(clientGot.length === 1 && clientGot[0].seq === 1, prefix + 'C-10 クライアントが受信すること (実際=' + JSON.stringify(clientGot) + ')');
+      check(clientGot.length > 0, prefix + 'C-10 空振り防止(クライアント)');
+      var hs = p.hostT.stats();
+      check(hs.sent === 1, prefix + 'C-10 host sent===1 であること (実際=' + hs.sent + ')');
+      check(hs.received === 1, prefix + 'C-10 host received===1 であること (実際=' + hs.received + ')');
+      check(hs.maxSentLen === L2, prefix + 'C-10 host maxSentLen===L2 であること (実際=' + hs.maxSentLen + ')');
+      check(hs.maxRecvLen === L1, prefix + 'C-10 host maxRecvLen===L1 であること (実際=' + hs.maxRecvLen + ')');
+      check(hs.badJson === 0 && hs.oversize === 0 && hs.sendErrors === 0 && hs.callbackErrors === 0 && hs.rejectedConn === 0, prefix + 'C-10 host 他全項目0 であること');
+      var cs = c.clientT.stats();
+      check(cs.sent === 1, prefix + 'C-10 client sent===1 であること (実際=' + cs.sent + ')');
+      check(cs.received === 1, prefix + 'C-10 client received===1 であること (実際=' + cs.received + ')');
+      check(cs.maxSentLen === L1, prefix + 'C-10 client maxSentLen===L1 であること (実際=' + cs.maxSentLen + ')');
+      check(cs.maxRecvLen === L2, prefix + 'C-10 client maxRecvLen===L2 であること (実際=' + cs.maxRecvLen + ')');
+      check(cs.badJson === 0 && cs.oversize === 0 && cs.sendErrors === 0 && cs.callbackErrors === 0 && cs.rejectedConn === 0, prefix + 'C-10 client 他全項目0 であること');
+      var hsCopy = p.hostT.stats();
+      hsCopy.sent = 999;
+      check(p.hostT.stats().sent === 1, prefix + 'C-10 stats() の戻り値を書き換えても再取得時に1のままであること (実際=' + p.hostT.stats().sent + ')');
+    });
+  }
+
+
 // ============================================================
 // テスト実行
 // ============================================================
@@ -680,6 +1054,7 @@ function runMemLink() {
   runContract(kind);
 });
 runMemLink();
+runPeerSpecific();
 
 // ============================================================
 // サマリー
