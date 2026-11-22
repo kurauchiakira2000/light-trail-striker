@@ -24,6 +24,7 @@ interface Window {
     validate?: ValidateModule;
     netutil?: Netutil;
     peertransport?: PeerTransportModule;
+    netjoin?: NetjoinModule;
   };
   webkitAudioContext?: typeof AudioContext;
 }
@@ -125,6 +126,9 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     MAX_MSG_BYTES_UP: number;                // ゲスト→ホストのメッセージ最大サイズ(JSON文字列長)
     MAX_MSG_BYTES_DOWN: number;              // ホスト→ゲストのメッセージ最大サイズ
     INPUT_RATE_MAX_PER_SEC: number;          // ゲストからの syncOk の最大受理頻度(回/秒)
+    JOIN_HELLO_TIMEOUT_SEC: number;          // ホスト: 接続後 hello が来ない接続を切るまでの秒数
+    JOIN_WELCOME_TIMEOUT_SEC: number;        // ゲスト: hello 送信後 welcome/reject が来ないとみなす秒数
+    JOIN_REJECT_LINGER_MS: number;           // ホスト: reject 送信後、接続を切るまでの猶予(ms)
     // ルームコード・バージョン照合・ping・名前検証（段階5-1。未使用・挙動不変）
     GAME_VERSION: string;
     PING_WINDOW: number;
@@ -596,6 +600,40 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     nameKey(name: string): string;
   }
 
+  // 参加ハンドシェイク（段階5-7a。未使用・挙動不変）
+  type JoinRejectReason = 'version' | 'full' | 'started';
+  type JoinResult = { ok: true } | { ok: false; reason: JoinRejectReason | 'closed' | 'timeout' };
+  interface JoinGuestInfo { peerId: number; name: string; }
+  interface JoinStats { hello: number; accepted: number; rejectedVersion: number; rejectedFull: number; rejectedStarted: number; invalid: number; ignored: number; timeouts: number; }
+  interface HostJoinOptions {
+    transport: HostTransport;
+    version: string;                         // ホストのゲームバージョン
+    maxGuests: number;                       // 受け入れ上限（accepted の人数）
+    now: () => number;                       // 時計(ms)
+    kick: (peerId: number) => void;          // 接続を切る（PeerHostTransport.closePeer 等）
+    onAccept?: (info: JoinGuestInfo) => void;
+    onLeave?: (info: JoinGuestInfo) => void; // 受理済みのゲストが切断された
+  }
+  interface HostJoin {
+    tick(): void;
+    accepted(): JoinGuestInfo[];             // 受理順のコピー
+    start(): void;                           // 以後の hello は 'started' で拒否
+    destroy(): void;                         // 以後の受信は無視（onMessage の占有を手放す）
+    stats(): JoinStats;
+  }
+  interface GuestJoinOptions {
+    transport: ClientTransport;
+    version: string;
+    name: string;
+    now: () => number;
+    onResult: (r: JoinResult) => void;       // 1回だけ呼ばれる
+  }
+  interface GuestJoin { tick(): void; destroy(): void; }
+  interface NetjoinModule {
+    createHost(opts: HostJoinOptions): HostJoin;
+    createGuest(opts: GuestJoinOptions): GuestJoin;
+  }
+
   // PeerLink 上の Transport 実装（段階5-6a。未使用・挙動不変）
   // PeerJS に依存しない接続の抽象。
   interface PeerLinkConn {
@@ -654,4 +692,5 @@ declare var LTS: {
   validate?: ValidateModule;
   netutil?: Netutil;
   peertransport?: PeerTransportModule;
+  netjoin?: NetjoinModule;
 };

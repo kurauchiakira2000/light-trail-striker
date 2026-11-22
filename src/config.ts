@@ -142,6 +142,11 @@ var AI_SPIRAL_RUN = 2;             // 螺旋防止: 同じ方向への旋回が�
   var MAX_MSG_BYTES_DOWN = 262144;          // ホスト→ゲストのメッセージ最大サイズ
   var INPUT_RATE_MAX_PER_SEC = 40;          // ゲストからの syncOk の最大受理頻度(回/秒)
 
+  // 参加ハンドシェイク（段階5-7a。未使用・挙動不変）
+  var JOIN_HELLO_TIMEOUT_SEC = 5;       // ホスト: 接続後 hello が来ない接続を切るまでの秒数
+  var JOIN_WELCOME_TIMEOUT_SEC = 10;    // ゲスト: hello 送信後 welcome/reject が来ないとみなす秒数
+  var JOIN_REJECT_LINGER_MS = 1000;     // ホスト: reject 送信後、接続を切るまでの猶予(ms)。送信が消えないため
+
   // ルームコード・バージョン照合・ping・名前検証（段階5-1。未使用・挙動不変）
   var GAME_VERSION = '1.0.0';                       // ゲームバージョン A.B.C
   var PING_WINDOW = 10;                             // RTT 移動平均の個数
@@ -226,6 +231,9 @@ var AI_SPIRAL_RUN = 2;             // 螺旋防止: 同じ方向への旋回が�
     MAX_MSG_BYTES_UP: MAX_MSG_BYTES_UP,
     MAX_MSG_BYTES_DOWN: MAX_MSG_BYTES_DOWN,
     INPUT_RATE_MAX_PER_SEC: INPUT_RATE_MAX_PER_SEC,
+    JOIN_HELLO_TIMEOUT_SEC: JOIN_HELLO_TIMEOUT_SEC,
+    JOIN_WELCOME_TIMEOUT_SEC: JOIN_WELCOME_TIMEOUT_SEC,
+    JOIN_REJECT_LINGER_MS: JOIN_REJECT_LINGER_MS,
     GAME_VERSION: GAME_VERSION,
     PING_WINDOW: PING_WINDOW,
     PING_BAR_THRESHOLDS_MS: PING_BAR_THRESHOLDS_MS,
