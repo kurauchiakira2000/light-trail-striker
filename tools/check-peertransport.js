@@ -185,7 +185,9 @@ function runContract(kind) {
     c0.transport.send({ type: 'keepAlive', seq: 1, peerId: 999 });
     env.pump();
     check(hostReceived[0].length === 2, prefix + 'A-3 なりすまし後もクライアント0からの受信が2件であること: ' + hostReceived[0].length);
-    check(hostReceived[0][1].peerId === peerIds[0] && hostReceived[0][1].peerId !== 999, prefix + 'A-3 なりすまし peerId は無視されホスト受信 peerId は自分のものであること');
+    if (hostReceived[0].length === 2) {
+      check(hostReceived[0][1].peerId === peerIds[0] && hostReceived[0][1].peerId !== 999, prefix + 'A-3 なりすまし peerId は無視されホスト受信 peerId は自分のものであること');
+    }
   });
 
   // ---- A-4 切断 ----
@@ -1056,16 +1058,6 @@ function runPeerSpecific() {
   }
 
 
-// ============================================================
-// テスト実行
-// ============================================================
-['loopback', 'peer'].forEach(function (kind) {
-  runContract(kind);
-});
-runMemLink();
-runPeerSpecific();
-
-
 function runner(kind, opts) {
   var count = opts.count;
   var seed = opts.seed;
@@ -1317,7 +1309,19 @@ function runMatches() {
   });
 }
 
+// ============================================================
+// テスト実行
+// ============================================================
+['loopback', 'peer'].forEach(function (kind) {
+  runContract(kind);
+});
+runMemLink();
+runPeerSpecific();
+
+
 runMatches();
+
+
 
 // ============================================================
 // サマリー
