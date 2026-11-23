@@ -1,0 +1,211 @@
+/* ============================================================
+ * netsession.ts - ホスト端末用ネットワークセッション（段階5-8b-1。未使用・挙動不変）
+ * ============================================================ */
+window.LTS = window.LTS || {};
+LTS.netsession = (function () {
+  'use strict';
+
+  function createHost(opts: LTS.NetHostSessionOptions): LTS.NetHostSession {
+    var destroyed = false;
+
+    // --- 設定取得 ---
+    var settings: any = opts.settings;
+    var count: number = settings.count;
+
+    // --- ループバック接続（ループバック peerId を知るため先に作成）---
+    var hub = LTS.transport.createLoopbackHub();
+    var conn = hub.connect();
+    var loopbackPeerId: number = conn.peerId;
+
+    // --- 検証（違反は throw）---
+    // 各ゲストの yourIds の各要素は 0〜count-1 の整数
+    var g = 0;
+    while (g < opts.guests.length) {
+      var guest = opts.guests[g];
+      var y = 0;
+      while (y < guest.yourIds.length) {
+        var id = guest.yourIds[y];
+        if (typeof id !== 'number' || !Number.isInteger(id) || id < 0 || id >= count) {
+          throw new Error('netsession: guest yourIds 要素が 0〜count-1 の整数ではない');
+        }
+        y++;
+      }
+      g++;
+    }
+
+    // 同じプレイヤーIDを2つのゲストが担当しない
+    var playerOwner: { [id: number]: number } = {};
+    g = 0;
+    while (g < opts.guests.length) {
+      guest = opts.guests[g];
+      y = 0;
+      while (y < guest.yourIds.length) {
+        id = guest.yourIds[y];
+        if (playerOwner[id] !== undefined) {
+          throw new Error('netsession: 同じプレイヤーIDを2つのゲストが担当している');
+        }
+        playerOwner[id] = g;
+        y++;
+      }
+      g++;
+    }
+
+    // guests の peerId が重複しない
+    var peerUsed: { [peerId: number]: number } = {};
+    g = 0;
+    while (g < opts.guests.length) {
+      guest = opts.guests[g];
+      if (peerUsed[guest.peerId] !== undefined) {
+        throw new Error('netsession: guests の peerId が重複している');
+      }
+      peerUsed[guest.peerId] = g;
+      g++;
+    }
+
+    // 各ゲストの peerId が opts.peerTransport.peers() に含まれる
+    var transportPeers = opts.peerTransport.peers();
+    g = 0;
+    while (g < opts.guests.length) {
+      guest = opts.guests[g];
+      var found = false;
+      var t = 0;
+      while (t < transportPeers.length) {
+        if (transportPeers[t] === guest.peerId) {
+          found = true;
+          break;
+        }
+        t++;
+      }
+      if (!found) {
+        throw new Error('netsession: ゲストの peerId が peerTransport.peers() に含まれていない');
+      }
+      g++;
+    }
+
+    // ゲストの peerId がループバック peerId と一致しない
+    g = 0;
+    while (g < opts.guests.length) {
+      guest = opts.guests[g];
+      if (guest.peerId === loopbackPeerId) {
+        throw new Error('netsession: ゲストの peerId がループバック peerId と一致している');
+      }
+      g++;
+    }
+
+    // --- localIds = 0..count-1 からゲスト担当を除いたもの（昇順）---
+    var localIds: number[] = [];
+    var i = 0;
+    while (i < count) {
+      var owned = false;
+      g = 0;
+      while (g < opts.guests.length) {
+        guest = opts.guests[g];
+        y = 0;
+        while (y < guest.yourIds.length) {
+          if (guest.yourIds[y] === i) {
+            owned = true;
+            break;
+          }
+          y++;
+        }
+        if (owned) break;
+        g++;
+      }
+      if (!owned) {
+        localIds.push(i);
+      }
+      i++;
+    }
+
+    // --- client を host より先に作る（host.create が init を送信するため）---
+    var client = LTS.client.create({
+      transport: conn.transport,
+      sendAck: false,
+      extrapolate: false,
+      onEvent: opts.onEvent
+    });
+
+    // --- mux を作成 ---
+    var mux = LTS.netmux.createHostMux([
+      { transport: hub.host },
+      { transport: opts.peerTransport, closePeer: function (id: number) { opts.peerTransport.closePeer(id); } }
+    ]);
+
+    // --- ゲーム開始後の新規接続を拒否 ---
+    opts.peerTransport.lock();
+
+    // --- host の peers 配列を構築（ローカルクライアント + ゲスト）---
+    var peers: LTS.HostPeer[] = [];
+    peers.push({
+      peerId: loopbackPeerId,
+      yourIds: localIds,
+      syncEveryFrame: true,
+      ackRequired: false,
+      remoteControl: false
+    });
+    g = 0;
+    while (g < opts.guests.length) {
+      guest = opts.guests[g];
+      peers.push({
+        peerId: guest.peerId,
+        yourIds: guest.yourIds,
+        syncEveryFrame: false,
+        ackRequired: true,
+        remoteControl: true
+      });
+      g++;
+    }
+
+    // --- host.create オプションを構築（undefined のキーは付けない）---
+    var hostOpts: LTS.HostOptions = {
+      transport: mux,
+      settings: opts.settings,
+      version: LTS.config.GAME_VERSION,
+      peers: peers
+    };
+    if (opts.syncMode !== undefined) {
+      hostOpts.syncMode = opts.syncMode;
+    }
+    if (opts.graceCycles !== undefined) {
+      hostOpts.graceCycles = opts.graceCycles;
+    }
+    if (opts.onKick !== undefined) {
+      hostOpts.onKick = opts.onKick;
+    }
+    if (opts.now !== undefined) {
+      hostOpts.now = opts.now;
+    }
+
+    var host = LTS.host.create(hostOpts);
+
+    // --- init をローカル client へ配送 ---
+    hub.pump();
+
+    // --- 1frame 進める ---
+    function tick(): void {
+      if (destroyed) return;
+      hub.pump();
+      host.tick();
+      hub.pump();
+      client.tick();
+    }
+
+    // --- 破棄 ---
+    function destroy(): void {
+      destroyed = true;
+    }
+
+    return {
+      host: host,
+      client: client,
+      state: host.state,
+      view: client.view,
+      tick: tick,
+      localIds: localIds,
+      destroy: destroy
+    };
+  }
+
+  return { createHost: createHost };
+})();
+//# sourceMappingURL=netsession.js.map

@@ -25,6 +25,8 @@ interface Window {
     netutil?: Netutil;
     peertransport?: PeerTransportModule;
     netjoin?: NetjoinModule;
+    netmux?: NetmuxModule;
+    netsession?: NetsessionModule;
   };
   webkitAudioContext?: typeof AudioContext;
 }
@@ -634,6 +636,26 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     createGuest(opts: GuestJoinOptions): GuestJoin;
   }
 
+  // 複数 HostTransport の束ね（段階5-8a。未使用・挙動不変）
+  interface HostMuxPart { transport: HostTransport; closePeer?: (peerId: number) => void; }
+  interface HostMux extends HostTransport { closePeer(peerId: number): void; }
+  interface NetmuxModule { createHostMux(parts: HostMuxPart[]): HostMux; }
+
+  // ホスト端末用ネットワークセッション（段階5-8b-1。未使用・挙動不変）
+  interface NetGuestSlot { peerId: number; yourIds: number[]; }
+  interface NetHostSessionOptions {
+    settings: any;                              // session.ts と同じ（count, showPersonality, players）
+    peerTransport: PeerHostTransport;           // リモートゲスト用（firstPeerId は 100 以上にすること）
+    guests: NetGuestSlot[];                     // 受理済みゲストと担当プレイヤーID
+    onEvent?: (ev: GameEvent, frame: number) => void;
+    onKick?: (peerId: number, ids: number[]) => void;   // host.create の実際のオプション名・型に合わせる
+    syncMode?: 'strict' | 'grace';              // host.create の実際の型に合わせる
+    graceCycles?: number;
+    now?: () => number;
+  }
+  interface NetHostSession extends GameSession { localIds: number[]; destroy(): void; }
+  interface NetsessionModule { createHost(opts: NetHostSessionOptions): NetHostSession; }
+
   // PeerLink 上の Transport 実装（段階5-6a。未使用・挙動不変）
   // PeerJS に依存しない接続の抽象。
   interface PeerLinkConn {
@@ -693,4 +715,6 @@ declare var LTS: {
   netutil?: Netutil;
   peertransport?: PeerTransportModule;
   netjoin?: NetjoinModule;
+  netmux?: NetmuxModule;
+  netsession?: NetsessionModule;
 };
