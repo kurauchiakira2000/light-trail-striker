@@ -1,0 +1,538 @@
+// tools/check-netjoin.js — 参加ハンドシェイク（段階5-7a）の契約テスト
+// 使い方: node tools/check-netjoin.js
+// src / js / index.html は変更しない。tools/ のみ。
+'use strict';
+
+const path = require('path');
+const netsim = require('./netsim');
+netsim.loadLTS();
+require(path.join(__dirname, '..', 'js', 'peertransport.js'));
+require(path.join(__dirname, '..', 'js', 'netjoin.js'));
+const { createMemLink } = require('./memlink');
+
+var violations = 0;
+var checked = 0;
+
+function check(cond, msg) {
+  checked++;
+  if (!cond) {
+    violations++;
+    if (violations <= 20) {
+      console.log('✘ ' + msg);
+    }
+  }
+}
+
+function countGroup(desc, fn) {
+  var before = checked;
+  fn();
+  var n = checked - before;
+  if (n === 0) {
+    console.log('✘ [ガード] ' + desc + ': 件数が0です');
+    violations++;
+  }
+  console.log(desc + ' 件数=' + n);
+  return n;
+}
+
+function newEnv(opts) {
+  var ml = createMemLink();
+  var hostT = LTS.peertransport.createHostTransport({ host: ml.host });
+  var clk = { v: 0 };
+  var kicks = [];
+  var accepts = [];
+  var leaves = [];
+  var guests = [];
+  var connectCount = 0;
+  var join = LTS.netjoin.createHost({
+    transport: hostT,
+    version: (opts && opts.version) || '1.0.0',
+    maxGuests: (opts && opts.maxGuests !== undefined) ? opts.maxGuests : 2,
+    now: function () { return clk.v; },
+    kick: function (peerId) { kicks.push(peerId); hostT.closePeer(peerId); },
+    onAccept: function (info) { accepts.push(info); },
+    onLeave: function (info) { leaves.push(info); }
+  });
+  return {
+    ml: ml, hostT: hostT, clk: clk, kicks: kicks, accepts: accepts,
+    leaves: leaves, join: join, guests: guests, connectCount: connectCount
+  };
+}
+
+function connectGuest(env, ver, name) {
+  var conn = env.ml.connect();
+  var index = env.connectCount;
+  env.connectCount++;
+  var transport = LTS.peertransport.createClientTransport({ conn: conn });
+  var results = [];
+  var guest = LTS.netjoin.createGuest({
+    transport: transport,
+    version: ver,
+    name: name,
+    now: function () { return env.clk.v; },
+    onResult: function (r) { results.push(r); }
+  });
+  env.guests.push(guest);
+  return { index: index, conn: conn, transport: transport, results: results, guest: guest };
+}
+
+function step(env, n) {
+  for (var k = 0; k < n; k++) {
+    env.clk.v += 33;
+    env.join.tick();
+    var g = 0;
+    while (g < env.guests.length) {
+      env.guests[g].tick();
+      g++;
+    }
+    env.ml.pump();
+    env.ml.pump();
+  }
+}
+
+// ============================================================
+// J-1 受理
+// ============================================================
+countGroup('J-1 受理', function () {
+  var env = newEnv();
+  var g1 = connectGuest(env, '1.0.0', 'abc');
+  step(env, 1);
+  check(g1.results.length === 1, 'J-1 results 長が 1 であること (実際=' + g1.results.length + '件)');
+  check(g1.results.length > 0, 'J-1 空振り防止(results)');
+  check(g1.results[0].ok === true, 'J-1 results[0].ok===true であること');
+  var acc = env.join.accepted();
+  check(acc.length === 1, 'J-1 accepted() 長が 1 であること (実際=' + acc.length + '件)');
+  check(acc.length > 0, 'J-1 空振り防止(accepted)');
+  check(acc[0].peerId === 1 && acc[0].name === 'abc', 'J-1 accepted()[0]={peerId:1,name:"abc"} であること (実際=' + JSON.stringify(acc[0]) + ')');
+  check(env.accepts.length === 1, 'J-1 accepts 長が 1 であること (実際=' + env.accepts.length + '件)');
+  check(env.accepts.length > 0, 'J-1 空振り防止(accepts)');
+  check(env.accepts[0].peerId === 1 && env.accepts[0].name === 'abc', 'J-1 accepts[0]={peerId:1,name:"abc"} であること');
+  check(env.join.stats().accepted === 1, 'J-1 stats().accepted===1 であること (実際=' + env.join.stats().accepted + ')');
+  check(env.join.stats().hello === 1, 'J-1 stats().hello===1 であること (実際=' + env.join.stats().hello + ')');
+  check(env.kicks.length === 0, 'J-1 kicks が空であること (実際=' + env.kicks.length + '件)');
+
+  var g2 = connectGuest(env, '1.0.5', 'def');
+  step(env, 10);
+  check(g2.results.length === 1, 'J-1 パッチ違いゲスト results 長が 1 であること (実際=' + g2.results.length + '件)');
+  check(g2.results.length > 0, 'J-1 空振り防止(g2 results)');
+  check(g2.results[0].ok === true, 'J-1 パッチ違いゲスト results[0].ok===true であること');
+  var acc2 = env.join.accepted();
+  check(acc2.length === 2, 'J-1 パッチ違い後 accepted() 長が 2 であること (実際=' + acc2.length + '件)');
+  check(acc2.length > 0, 'J-1 空振り防止(acc2)');
+  check(env.join.stats().accepted === 2, 'J-1 パッチ違い後 stats().accepted===2 であること');
+});
+
+// ============================================================
+// J-2 バージョン不一致拒否
+// ============================================================
+countGroup('J-2 バージョン不一致拒否', function () {
+  var env = newEnv();
+  var g1 = connectGuest(env, '1.1.0', 'v1');
+  step(env, 1);
+  check(g1.results.length === 1, 'J-2 1人目 results 長が 1 であること (実際=' + g1.results.length + '件)');
+  check(g1.results.length > 0, 'J-2 空振り防止(g1 results)');
+  check(g1.results[0].ok === false && g1.results[0].reason === 'version', 'J-2 1人目 results[0]={ok:false,reason:"version"} であること');
+  check(env.join.accepted().length === 0, 'J-2 1人目後 accepted() が空であること');
+  check(env.join.stats().rejectedVersion === 1, 'J-2 stats().rejectedVersion===1 であること (実際=' + env.join.stats().rejectedVersion + ')');
+  check(env.accepts.length === 0, 'J-2 accepts が空であること');
+
+  check(env.kicks.length === 0, 'J-2 reject 直後 kicks が空であること (実際=' + env.kicks.length + '件)');
+  check(env.ml.clientEnd(g1.index).isClosed() === false, 'J-2 reject 直後接続が閉じていないこと');
+
+  step(env, 5);
+  check(env.kicks.length === 0, 'J-2 linger 未満(165ms) kicks が空であること (実際=' + env.kicks.length + '件)');
+  check(env.kicks.length === 0, 'J-2 空振り防止(kicks 165ms)');
+  check(env.ml.clientEnd(g1.index).isClosed() === false, 'J-2 linger 未満接続が閉じていないこと');
+
+  step(env, 20);
+  check(env.kicks.length === 0, 'J-2 linger 未満(825ms) kicks が空であること (実際=' + env.kicks.length + '件)');
+  check(env.kicks.length === 0, 'J-2 空振り防止(kicks 825ms)');
+  check(env.ml.clientEnd(g1.index).isClosed() === false, 'J-2 linger 未満接続が閉じていないこと');
+
+  step(env, 6);
+  check(env.kicks.length === 1, 'J-2 linger 後 kicks 長が 1 であること (実際=' + env.kicks.length + '件)');
+  check(env.kicks.length > 0, 'J-2 空振り防止(kicks)');
+  check(env.kicks[0] === 1, 'J-2 kicks[0]===1 であること');
+  check(env.ml.clientEnd(g1.index).isClosed() === true, 'J-2 linger 後接続が閉じていること');
+
+  var kicksBefore = env.kicks.length;
+  step(env, 10);
+  check(env.kicks.length === kicksBefore, 'J-2 追加 step でも kicks が増えないこと (実際=' + env.kicks.length + ')');
+
+  var env2 = newEnv();
+  var g2 = connectGuest(env2, '2.0.0', 'v2');
+  step(env2, 1);
+  check(g2.results.length === 1, 'J-2 2人目 results 長が 1 であること (実際=' + g2.results.length + '件)');
+  check(g2.results.length > 0, 'J-2 2人目 空振り防止(results)');
+  check(g2.results[0].ok === false && g2.results[0].reason === 'version', 'J-2 2人目 results[0]={ok:false,reason:"version"} であること');
+  check(env2.join.stats().rejectedVersion === 1, 'J-2 2人目 stats().rejectedVersion===1 であること');
+
+  check(g2.results.length === 1, 'J-2 2人目結果が1件のままであること (実際=' + g2.results.length + '件)');
+});
+
+// ============================================================
+// J-3 満席拒否
+// ============================================================
+countGroup('J-3 満席拒否', function () {
+  var env = newEnv({ maxGuests: 2 });
+  var g1 = connectGuest(env, '1.0.0', 'a');
+  var g2 = connectGuest(env, '1.0.0', 'b');
+  var g3 = connectGuest(env, '1.0.0', 'c');
+  step(env, 1);
+  var acc = env.join.accepted();
+  check(acc.length === 2, 'J-3 1・2人目受理後 accepted() 長が 2 であること (実際=' + acc.length + '件)');
+  check(acc.length > 0, 'J-3 空振り防止(acc)');
+  check(env.join.stats().rejectedFull === 1, 'J-3 3人目前 stats().rejectedFull===1 であること (実際=' + env.join.stats().rejectedFull + ')');
+  check(g3.results.length === 1, 'J-3 3人目 results 長が 1 であること (実際=' + g3.results.length + '件)');
+  check(g3.results.length > 0, 'J-3 3人目 空振り防止(results)');
+  check(g3.results[0].ok === false && g3.results[0].reason === 'full', 'J-3 3人目 results[0]={ok:false,reason:"full"} であること');
+  check(env.join.stats().rejectedFull === 1, 'J-3 stats().rejectedFull===1 であること (実際=' + env.join.stats().rejectedFull + ')');
+
+  var env2 = newEnv({ maxGuests: 0 });
+  var h1 = connectGuest(env2, '1.0.0', 'x');
+  step(env2, 1);
+  check(h1.results.length === 1, 'J-3 maxGuests=0 1人目 results 長が 1 であること (実際=' + h1.results.length + '件)');
+  check(h1.results.length > 0, 'J-3 maxGuests=0 空振り防止(results)');
+  check(h1.results[0].ok === false && h1.results[0].reason === 'full', 'J-3 maxGuests=0 results[0]={ok:false,reason:"full"} であること');
+  check(env2.join.accepted().length === 0, 'J-3 maxGuests=0 accepted() が空であること');
+
+  env.ml.disconnect(g1.index);
+  step(env, 1);
+  check(env.leaves.length === 1, 'J-3 切断後 leaves 長が 1 であること (実際=' + env.leaves.length + '件)');
+  check(env.leaves.length > 0, 'J-3 空振り防止(leaves)');
+  check(env.leaves[0].peerId === 1 && env.leaves[0].name === 'a', 'J-3 leaves[0]={peerId:1,name:"a"} であること');
+  var accAfter = env.join.accepted();
+  check(accAfter.length === 1, 'J-3 切断後 accepted() 長が 1 であること (実際=' + accAfter.length + '件)');
+  check(accAfter.length > 0, 'J-3 空振り防止(accAfter)');
+  check(accAfter[0].peerId === 2 && accAfter[0].name === 'b', 'J-3 切断後 accepted()[0]={peerId:2,name:"b"} であること');
+  var g4 = connectGuest(env, '1.0.0', 'd');
+  step(env, 1);
+  var accFinal = env.join.accepted();
+  check(accFinal.length === 2, 'J-3 4人目受理後 accepted() 長が 2 であること (実際=' + accFinal.length + '件)');
+  check(accFinal.length > 0, 'J-3 空振り防止(accFinal)');
+  check(accFinal[1].peerId === 4 && accFinal[1].name === 'd', 'J-3 4人目 accepted()[1]={peerId:4,name:"d"} であること');
+  check(env.join.stats().accepted === 3, 'J-3 累計 stats().accepted===3 であること');
+});
+
+// ============================================================
+// J-4 開始後拒否
+// ============================================================
+countGroup('J-4 開始後拒否', function () {
+  var env = newEnv();
+  var g1 = connectGuest(env, '1.0.0', 'a');
+  step(env, 1);
+  check(env.join.accepted().length === 1, 'J-4 1人目受理済みであること');
+  env.join.start();
+
+  var g2 = connectGuest(env, '1.0.0', 'b');
+  step(env, 1);
+  check(g2.results.length === 1, 'J-4 started 後 results 長が 1 であること (実際=' + g2.results.length + '件)');
+  check(g2.results.length > 0, 'J-4 空振り防止(results)');
+  check(g2.results[0].ok === false && g2.results[0].reason === 'started', 'J-4 results[0]={ok:false,reason:"started"} であること');
+  check(env.join.stats().rejectedStarted === 1, 'J-4 stats().rejectedStarted===1 であること (実際=' + env.join.stats().rejectedStarted + ')');
+
+  var g3 = connectGuest(env, '1.1.0', 'c');
+  step(env, 1);
+  check(g3.results.length === 1, 'J-4 started+version 不一致 results 長が 1 であること (実際=' + g3.results.length + '件)');
+  check(g3.results.length > 0, 'J-4 空振り防止(results3)');
+  check(g3.results[0].ok === false && g3.results[0].reason === 'started', 'J-4 started 優先 results[0]={ok:false,reason:"started"} であること');
+
+  var env2 = newEnv({ maxGuests: 1 });
+  var s1 = connectGuest(env2, '1.0.0', 's1');
+  step(env2, 1);
+  check(env2.join.accepted().length === 1, 'J-4 env2 1人目受理済みであること');
+  env2.join.start();
+  var s2 = connectGuest(env2, '1.0.0', 's2');
+  step(env2, 1);
+  check(s2.results.length === 1, 'J-4 started+満席 results 長が 1 であること (実際=' + s2.results.length + '件)');
+  check(s2.results.length > 0, 'J-4 空振り防止(s2 results)');
+  check(s2.results[0].ok === false && s2.results[0].reason === 'started', 'J-4 started+満席 results[0]={ok:false,reason:"started"} であること');
+
+  var env3 = newEnv({ maxGuests: 1 });
+  var v1 = connectGuest(env3, '1.0.0', 'v1');
+  step(env3, 1);
+  check(env3.join.accepted().length === 1, 'J-4 env3 1人目受理済みであること');
+  var v2 = connectGuest(env3, '1.1.0', 'v2');
+  step(env3, 1);
+  check(v2.results.length === 1, 'J-4 version+満席 results 長が 1 であること (実際=' + v2.results.length + '件)');
+  check(v2.results.length > 0, 'J-4 空振り防止(v2 results)');
+  check(v2.results[0].ok === false && v2.results[0].reason === 'version', 'J-4 version+満席 results[0]={ok:false,reason:"version"} であること');
+});
+
+// ============================================================
+// J-5 不正な hello
+// ============================================================
+countGroup('J-5 不正な hello', function () {
+  var invalidNames = ['a b', 'a\u0001b', 'あいうえおかa', '12345678901234567890123456789012345678901234567890123456789012'];
+  var i = 0;
+  while (i < invalidNames.length) {
+    var env = newEnv();
+    var g = connectGuest(env, '1.0.0', invalidNames[i]);
+    step(env, 1);
+    check(g.results.length === 1 && g.results[0].ok === false && g.results[0].reason === 'closed', 'J-5a name=' + JSON.stringify(invalidNames[i]) + ' results[0]={ok:false,reason:"closed"} であること (実際=' + JSON.stringify(g.results) + ')');
+    check(env.kicks.length === 1, 'J-5a name=' + JSON.stringify(invalidNames[i]) + ' kicks 長が 1 であること (実際=' + env.kicks.length + '件)');
+    check(env.kicks.length > 0, 'J-5a 空振り防止(kicks)');
+    check(env.kicks[0] === 1, 'J-5a kicks[0]===1 であること');
+    check(env.join.accepted().length === 0, 'J-5a accepted() が空であること');
+    check(env.join.stats().invalid >= 1, 'J-5a stats().invalid が増えていること (実際=' + env.join.stats().invalid + ')');
+    check(env.ml.clientEnd(g.index).isClosed() === true, 'J-5a 接続が閉じていること');
+    i++;
+  }
+  // 数値名 → checkName が not_string で拒否
+  (function () {
+    var env = newEnv();
+    var conn = env.ml.connect();
+    var index = env.connectCount;
+    env.connectCount++;
+    var transport = LTS.peertransport.createClientTransport({ conn: conn });
+    var results = [];
+    var guest = LTS.netjoin.createGuest({
+      transport: transport,
+      version: "1.0.0",
+      name: 123,
+      now: function () { return env.clk.v; },
+      onResult: function (r) { results.push(r); }
+    });
+    env.guests.push(guest);
+    step(env, 1);
+    check(results.length === 1 && results[0].ok === false && results[0].reason === "closed", "J-5a name=123 results closed 件数=" + results.length);
+    check(env.kicks.length === 1, "J-5a name=123 kicks 件数=" + env.kicks.length);
+    check(env.kicks.length > 0, "J-5a name=123 空振り防止(kicks)");
+    check(env.kicks[0] === 1, "J-5a name=123 kicks[0]===1");
+    check(env.join.accepted().length === 0, "J-5a name=123 accepted 件数=" + env.join.accepted().length);
+    check(env.join.stats().invalid >= 1, "J-5a name=123 invalid=" + env.join.stats().invalid);
+    check(env.ml.clientEnd(index).isClosed() === true, "J-5a name=123 closed");
+  })();
+
+  var envB = newEnv();
+  var connB = envB.ml.connect();
+  var indexB = envB.connectCount;
+  envB.connectCount++;
+  envB.ml.hostEnd(indexB).emitData(JSON.stringify({ type: 'syncOk', cycle: 1, input: 0 }));
+  envB.ml.hostEnd(indexB).emitData(JSON.stringify({ type: 'keepAliveAck', seq: 1 }));
+  envB.ml.hostEnd(indexB).emitData(JSON.stringify({ type: 'resync' }));
+  step(envB, 1);
+  check(envB.join.stats().ignored >= 3, 'J-5b stats().ignored が増えていること (実際=' + envB.join.stats().ignored + ')');
+  check(envB.join.accepted().length === 0, 'J-5b accepted() が空であること');
+  check(envB.kicks.length === 0, 'J-5b kicks が空であること');
+  check(envB.ml.clientEnd(indexB).isClosed() === false, 'J-5b 接続が閉じていないこと');
+
+  var transportB = LTS.peertransport.createClientTransport({ conn: connB });
+  transportB.send({ type: 'hello', version: '1.0.0', name: 'pending-ok' });
+  step(envB, 1);
+  check(envB.join.accepted().length === 1, 'J-5b 正しい hello 後 accepted() 長が 1 であること (実際=' + envB.join.accepted().length + '件)');
+  check(envB.join.accepted().length > 0, 'J-5b 空振り防止(accepted)');
+  check(envB.join.accepted()[0].name === 'pending-ok', 'J-5b accepted()[0].name==="pending-ok" であること');
+
+  var envC = newEnv();
+  var gC = connectGuest(envC, '1.0.0', 'original');
+  step(envC, 1);
+  check(envC.join.accepted().length === 1, 'J-5c 1回目の受理済みであること');
+  gC.transport.send({ type: 'hello', version: '1.0.0', name: 'zzz' });
+  step(envC, 1);
+  check(envC.join.stats().ignored >= 1, 'J-5c stats().ignored が増えていること (実際=' + envC.join.stats().ignored + ')');
+  var accC = envC.join.accepted();
+  check(accC.length === 1, 'J-5c 二重 hello 後 accepted() 長が 1 であること (実際=' + accC.length + '件)');
+  check(accC.length > 0, 'J-5c 空振り防止(accC)');
+  check(accC[0].name === 'original', 'J-5c accepted()[0].name は元のまま "original" であること');
+  check(envC.accepts.length === 1, 'J-5c accepts が1件のままであること (実際=' + envC.accepts.length + '件)');
+
+  var envD = newEnv();
+  var gD = connectGuest(envD, '1.0.0', 'peercheck');
+  gD.transport.send({ type: 'hello', version: '1.0.0', name: 'peercheck', peerId: 999 });
+  step(envD, 1);
+  var accD = envD.join.accepted();
+  check(accD.length === 1, 'J-5d accepted() 長が 1 であること (実際=' + accD.length + '件)');
+  check(accD.length > 0, 'J-5d 空振り防止(accD)');
+  check(accD[0].peerId === 1, 'J-5d accepted()[0].peerId===1 であること (実際のpeerId)');
+  check(accD[0].peerId !== 999, 'J-5d accepted()[0].peerId !== 999 であること');
+
+  var invalidVersions = ['abc', 123];
+  var j = 0;
+  while (j < invalidVersions.length) {
+    var envE = newEnv();
+    var ge = connectGuest(envE, String(invalidVersions[j]), 'ver');
+    step(envE, 1);
+    check(ge.results.length === 1, 'J-5e version=' + JSON.stringify(invalidVersions[j]) + ' results 長が 1 であること (実際=' + ge.results.length + '件)');
+    check(ge.results.length > 0, 'J-5e 空振り防止(results)');
+    check(ge.results[0].ok === false && ge.results[0].reason === 'version', 'J-5e results[0]={ok:false,reason:"version"} であること');
+    check(envE.join.stats().rejectedVersion >= 1, 'J-5e stats().rejectedVersion が増えていること (実際=' + envE.join.stats().rejectedVersion + ')');
+    j++;
+  }
+});
+
+// ============================================================
+// J-6 hello タイムアウト
+// ============================================================
+countGroup('J-6 hello タイムアウト', function () {
+  var env = newEnv();
+  var conn = env.ml.connect();
+  var index = env.connectCount;
+  env.connectCount++;
+  var stepsBefore = Math.floor((5000 - 33) / 33);
+  step(env, stepsBefore);
+  check(env.kicks.length === 0, 'J-6 タイムアウト直前 kicks が空であること (実際=' + env.kicks.length + '件)');
+  step(env, 152);
+  check(env.kicks.length === 1, 'J-6 タイムアウト後 kicks 長が 1 であること (実際=' + env.kicks.length + '件)');
+  check(env.kicks.length > 0, 'J-6 空振り防止(kicks)');
+  check(env.kicks[0] === 1, 'J-6 kicks[0]===1 であること');
+  check(env.join.stats().timeouts === 1, 'J-6 stats().timeouts===1 であること (実際=' + env.join.stats().timeouts + ')');
+  check(env.ml.clientEnd(index).isClosed() === true, 'J-6 接続が閉じていること');
+
+  var env2 = newEnv();
+  var g2 = connectGuest(env2, '1.0.0', 'ok');
+  step(env2, 1);
+  check(env2.join.accepted().length === 1, 'J-6 env2 受理済みであること');
+  step(env2, 200);
+  check(env2.kicks.length === 0, 'J-6 受理済みゲスト kicks が空であること (実際=' + env2.kicks.length + '件)');
+});
+
+// ============================================================
+// J-7 ゲスト側の結果通知（1回だけ）
+// ============================================================
+countGroup('J-7 ゲスト側の結果通知', function () {
+  (function () {
+    var env = newEnv();
+    var g = connectGuest(env, '1.0.0', 'closed-test');
+    env.ml.disconnect(g.index);
+    check(g.results.length === 1, 'J-7a results 長が 1 であること (実際=' + g.results.length + '件)');
+    var resultsBefore = g.results.length;
+    step(env, 5);
+    check(g.results.length === resultsBefore, 'J-7a disconnect 後 step でも results が増えないこと (実際=' + g.results.length + ')');
+    check(g.results.length > 0, 'J-7a 空振り防止(results)');
+    check(g.results[0].ok === false && g.results[0].reason === 'closed', 'J-7a results[0]={ok:false,reason:"closed"} であること');
+  })();
+
+  (function () {
+    var env = newEnv();
+    env.join.destroy();
+    var g = connectGuest(env, '1.0.0', 'timeout-test');
+    step(env, 1);
+    check(g.results.length === 0, 'J-7b タイムアウト前 results が空であること (実際=' + g.results.length + '件)');
+    var stepsToTimeout = Math.ceil(10000 / 33);
+    step(env, stepsToTimeout);
+    check(g.results.length === 1, 'J-7b タイムアウト後 results 長が 1 であること (実際=' + g.results.length + '件)');
+    check(g.results.length > 0, 'J-7b 空振り防止(results2)');
+    check(g.results[0].ok === false && g.results[0].reason === 'timeout', 'J-7b results[0]={ok:false,reason:"timeout"} であること');
+    var resultsBefore = g.results.length;
+    step(env, 10);
+    check(g.results.length === resultsBefore, 'J-7b タイムアウト後結果が増えないこと (実際=' + g.results.length + ')');
+  })();
+
+  (function () {
+    var env = newEnv();
+    var g = connectGuest(env, '1.0.0', 'welcome-ok');
+    step(env, 1);
+    check(g.results.length === 1, 'J-7c welcome 受信済みであること');
+    env.ml.disconnect(g.index);
+    step(env, 5);
+    check(g.results.length === 1, 'J-7c 切断後 results が増えないこと (実際=' + g.results.length + '件)');
+  })();
+
+  (function () {
+    var env = newEnv();
+    var g = connectGuest(env, '1.0.0', 'destroy-test');
+    g.guest.destroy();
+    step(env, 1);
+    check(g.results.length === 0, 'J-7d destroy 後 results が空であること (実際=' + g.results.length + '件)');
+  })();
+
+  (function () {
+    var env = newEnv();
+    var g = connectGuest(env, '1.0.0', 'bogus-test');
+    // step を行わず bogus reject を注入（welcome が来る前）
+    env.ml.clientEnd(g.index).emitData(JSON.stringify({ type: 'reject', reason: 'bogus' }));
+    check(g.results.length === 0, 'J-7e bogus reject 注入後 results が空であること (実際=' + g.results.length + '件)');
+    check(g.results.length === 0, 'J-7e 空振り防止(results 0件)');
+    // step で通常の welcome が届く
+    step(env, 1);
+    check(g.results.length === 1, 'J-7e welcome 後 results 長が 1 であること (実際=' + g.results.length + '件)');
+    check(g.results.length > 0, 'J-7e 空振り防止(results)');
+    check(g.results[0].ok === true, 'J-7e results[0].ok===true であること');
+  })();
+});
+
+countGroup('J-7f ゲストsend失敗（hello 不達→ホスト側 timeout kick で closed）', function () {
+  var env = newEnv();
+  var conn = env.ml.connect();
+  var index = env.connectCount;
+  env.connectCount++;
+  env.ml.setSendFail(index, 'client', true);
+  var transport = LTS.peertransport.createClientTransport({ conn: conn });
+  var results = [];
+  var guest = LTS.netjoin.createGuest({
+    transport: transport,
+    version: '1.0.0',
+    name: 'sendfail',
+    now: function () { return env.clk.v; },
+    onResult: function (r) { results.push(r); }
+  });
+  env.guests.push(guest);
+  // hello が届かないため welcome が来ず、ホスト側の hello タイムアウトで kick → closed
+  var stepsToWelcomeTimeout = Math.ceil(LTS.config.JOIN_WELCOME_TIMEOUT_SEC * 1000 / 33);
+  step(env, stepsToWelcomeTimeout);
+  check(results.length === 1, 'J-7f results 長が 1 であること (実際=' + results.length + '件)');
+  check(results.length > 0, 'J-7f 空振り防止(results)');
+  check(results[0].ok === false && results[0].reason === 'closed', 'J-7f results[0]={ok:false,reason:"closed"} であること');
+  check(results[0].reason !== 'timeout', 'J-7f results[0].reason !== "timeout" であること');
+  check(env.join.stats().hello === 0, 'J-7f stats().hello === 0 であること (実際=' + env.join.stats().hello + ')');
+  check(env.join.stats().timeouts === 1, 'J-7f stats().timeouts === 1 であること (実際=' + env.join.stats().timeouts + ')');
+  check(env.join.accepted().length === 0, 'J-7f accepted() が空であること');
+  check(env.kicks.length === 1, 'J-7f kicks 長が 1 であること (実際=' + env.kicks.length + '件)');
+  check(env.kicks.length > 0, 'J-7f 空振り防止(kicks)');
+  check(env.kicks[0] === 1, 'J-7f kicks[0]===1 であること');
+  var resultsBefore = results.length;
+  step(env, 10);
+  check(results.length === resultsBefore, 'J-7f 追加 step でも results が増えないこと (実際=' + results.length + ')');
+});
+
+// ============================================================
+// J-8 destroy
+// ============================================================
+countGroup('J-8 destroy', function () {
+  var env = newEnv();
+  env.join.destroy();
+  var g = connectGuest(env, '1.0.0', 'destroy-host');
+  step(env, 1);
+  check(env.join.accepted().length === 0, 'J-8 destroy 後 accepted() が空であること');
+  check(env.join.stats().hello === 0, 'J-8 stats().hello が増えていないこと (実際=' + env.join.stats().hello + ')');
+  check(env.kicks.length === 0, 'J-8 kicks が増えていないこと (実際=' + env.kicks.length + '件)');
+  check(env.ml.clientEnd(g.index).isClosed() === false, 'J-8 接続が閉じていないこと');
+});
+
+// ============================================================
+// J-9 統合
+// ============================================================
+countGroup('J-9 統合', function () {
+  var env = newEnv();
+  var g1 = connectGuest(env, '1.0.0', 'g1');
+  var g2 = connectGuest(env, '1.1.0', 'g2');
+  var g3 = connectGuest(env, '1.0.0', 'g3');
+  step(env, 1);
+  check(g1.results.length === 1 && g1.results[0].ok === true, 'J-9 g1 受理であること');
+  check(g2.results.length === 1 && g2.results[0].ok === false && g2.results[0].reason === 'version', 'J-9 g2 version 拒否であること');
+  check(g3.results.length === 1 && g3.results[0].ok === true, 'J-9 g3 受理であること');
+  var acc = env.join.accepted();
+  check(acc.length === 2, 'J-9 accepted() 長が 2 であること (実際=' + acc.length + '件)');
+  check(acc.length > 0, 'J-9 空振り防止(acc)');
+  check(acc[0].peerId === 1 && acc[0].name === 'g1', 'J-9 acc[0]={peerId:1,name:"g1"} であること');
+  check(acc[1].peerId === 3 && acc[1].name === 'g3', 'J-9 acc[1]={peerId:3,name:"g3"} であること');
+
+  env.join.start();
+  var g4 = connectGuest(env, '1.0.0', 'g4');
+  step(env, 1);
+  check(g4.results.length === 1, 'J-9 g4 results 長が 1 であること (実際=' + g4.results.length + '件)');
+  check(g4.results.length > 0, 'J-9 空振り防止(g4 results)');
+  check(g4.results[0].ok === false && g4.results[0].reason === 'started', 'J-9 g4 results[0]={ok:false,reason:"started"} であること');
+});
+
+// ============================================================
+// サマリー
+// ============================================================
+console.log('検証項目数=' + checked + ' 違反=' + violations);
+if (violations === 0) {
+  console.log('✔ 参加ハンドシェイクOK');
+} else {
+  console.log('✘ 違反あり');
+  process.exit(1);
+}
