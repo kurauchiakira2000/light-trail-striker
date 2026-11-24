@@ -77,6 +77,8 @@ function runNet(opts) {
   var faultScript = opts.faultScript;
   var maxNetFrames = opts.maxNetFrames !== undefined ? opts.maxNetFrames : 30 * 60 * 20;
   var peerFirstId = opts.peerFirstId !== undefined ? opts.peerFirstId : 100;
+  var guestInputs = opts.guestInputs;   // 未指定時は undefined（全ゲスト入力なし＝従来と同一動作）
+  var guestInputTurnIdx = [];           // ゲストごとの setInput 呼び出し回数
 
   LTS.rng.setSource(mulberry32(seed * 100 + count));
   var clk = { v: 0 };
@@ -87,17 +89,20 @@ function runNet(opts) {
   var clients = [];
   var linkHistory = [];
   var hostLost = [];
+  var guestEvents = [];
   var g = 0;
   while (g < guestCount) {
     var conn = ml.connect();
     var transport = LTS.peertransport.createClientTransport({ conn: conn });
     linkHistory.push([]);
     hostLost.push(0);
+    guestEvents.push([]);
     let gi = g;
     var client = LTS.client.create({
       transport: transport,
       sendAck: true,
       extrapolate: false,
+      onEvent: function (ev, f) { guestEvents[gi].push(ev); },
       onLinkChange: function (s) { linkHistory[gi].push(s); },
       onHostLost: function () { hostLost[gi]++; }
     });
@@ -158,6 +163,13 @@ function runNet(opts) {
     ml.pump();
     g = 0;
     while (g < guestCount) {
+      var inputSpec = guestInputs && guestInputs[g];
+      if (inputSpec && netFrame % inputSpec.every === 0) {
+        var seq = inputSpec.seq;
+        var ti = guestInputTurnIdx[g] || 0;
+        clients[g].setInput(seq[ti % seq.length]);
+        guestInputTurnIdx[g] = ti + 1;
+      }
       clients[g].tick();
       ml.pump();
       g++;
@@ -187,6 +199,61 @@ function runNet(opts) {
       if (endedExtraLoops >= 5) break;
     }
   }
+  // turn イベントを id ごとに集計（全プレイヤー id を 0 で初期化し、未登場の id も 0 とする）。
+  // events はホスト側の onEvent のみが書き込むため、ここではホスト側の turn だけを集計する。
+  var turns = {};
+  for (var i = 0; i < sess.state.players.length; i++) {
+    turns[String(sess.state.players[i].id)] = 0;
+  }
+  for (var i = 0; i < events.length; i++) {
+    var ev = events[i];
+    if (ev.type === 'turn') {
+      var id = String(ev.id);
+      if (turns[id] === undefined) turns[id] = 0;
+      turns[id]++;
+    }
+  }
+
+  // ゲスト側 events（guestEvents[g]）からも同じ形で id ごとに集計
+  var guestTurns = [];
+  g = 0;
+  while (g < guestCount) {
+    var gt = {};
+    for (var i = 0; i < sess.state.players.length; i++) {
+      gt[String(sess.state.players[i].id)] = 0;
+    }
+    for (var i = 0; i < guestEvents[g].length; i++) {
+      var ev = guestEvents[g][i];
+      if (ev.type === 'turn') {
+        var id = String(ev.id);
+        if (gt[id] === undefined) gt[id] = 0;
+        gt[id]++;
+      }
+    }
+    guestTurns.push(gt);
+    g++;
+  }
+
+  // ゲスト側 events（guestEvents[g]）の turn イベントを id ごとに (toDir-fromDir+4)%4 の配列で集計（1=右, 3=左）
+  var guestTurnSteps = [];
+  g = 0;
+  while (g < guestCount) {
+    var gts = {};
+    for (var i = 0; i < sess.state.players.length; i++) {
+      gts[String(sess.state.players[i].id)] = [];
+    }
+    for (var i = 0; i < guestEvents[g].length; i++) {
+      var ev = guestEvents[g][i];
+      if (ev.type === 'turn') {
+        var id = String(ev.id);
+        if (gts[id] === undefined) gts[id] = [];
+        gts[id].push((ev.toDir - ev.fromDir + 4) % 4);
+      }
+    }
+    guestTurnSteps.push(gts);
+    g++;
+  }
+
   if (netFrames >= maxNetFrames) timedOut = true;
 
   var summary = {
@@ -207,6 +274,10 @@ function runNet(opts) {
     linkHistory: linkHistory,
     hostLost: hostLost,
     events: events,
+    turns: turns,
+    guestEvents: guestEvents,
+    guestTurns: guestTurns,
+    guestTurnSteps: guestTurnSteps,
     kicks: kicks,
     frame: summary.frame,
     ended: summary.ended,
@@ -706,6 +777,104 @@ countGroup('N-6 destroy', function () {
   check(frameAfterSteps > 0, 'N-6 空振り防止(frameAfterSteps)');
   check(frameAfterDestroy === frameAfterSteps, 'N-6 destroy 後 frame 不変 (afterDestroy=' + frameAfterDestroy + ')');
   check(frameAfter10Ticks === frameAfterSteps, 'N-6 10 tick 後も frame 不変 (after10=' + frameAfter10Ticks + ')');
+});
+
+// ============================================================
+// N-7 ゲスト入力
+// ============================================================
+countGroup('N-7 ゲスト入力', function () {
+  var settings = makeSettings(3);
+  var baseOpts = { count: 3, seed: 1, guestIds: [[1], [2]], settings: settings, syncMode: 'strict' };
+
+  var rA = runNet(baseOpts); // 入力なし：担当プレイヤーは直進
+
+  var guestInputsB = [{ every: 15, seq: [1, -1] }];
+  var rB = runNet(Object.assign({}, baseOpts, { guestInputs: guestInputsB }));
+  var rB2 = runNet(Object.assign({}, baseOpts, { guestInputs: guestInputsB })); // 決定性確認
+
+  var rC = runNet(Object.assign({}, baseOpts, {
+    guestInputs: guestInputsB,
+    faultScript: function (netFrame, ctx) {
+      if (netFrame === 0) {
+        for (var i = 0; i < ctx.clients.length; i++) {
+          ctx.ml.setDelay(i, 'both', 2);
+        }
+      }
+    }
+  }));
+  // rA: 入力なし：ゲスト0 の担当 id=1 は旋回しない
+  check(rA.guestTurns[0]['1'] === 0, 'N-7 rA guestTurns[0][1]===0 (guestTurns=' + JSON.stringify(rA.guestTurns) + ' frame=' + rA.frame + ' winner=' + rA.winner + ')');
+  check(rA.guestTurns[0]['1'] === 0, 'N-7 rA 空振り防止(guestTurns[0][1]===0)');
+
+  // rB: 入力があればゲスト0 の担当 id=1 は旋回する
+  check(rB.guestTurns[0]['1'] > 0, 'N-7 rB guestTurns[0][1]>0 (guestTurns=' + JSON.stringify(rB.guestTurns) + ' frame=' + rB.frame + ' winner=' + rB.winner + ')');
+  check(rB.guestTurns[0]['1'] > 0, 'N-7 rB 空振り防止(guestTurns[0][1]>0)');
+
+  // rB: 入力しないゲスト1 の担当 id=2 は旋回しない
+  check(rB.guestTurns[1]['2'] === 0, 'N-7 rB guestTurns[1][2]===0 (guestTurns=' + JSON.stringify(rB.guestTurns) + ')');
+  check(rB.guestTurns[1]['2'] === 0, 'N-7 rB 空振り防止(guestTurns[1][2]===0)');
+
+  // rC: 遅延があってもゲスト0 の担当 id=1 は旋回し、試合は終了する
+  check(rC.guestTurns[0]['1'] > 0 && rC.timedOut === false && rC.ended === true, 'N-7 rC guestTurns[0][1]>0 && !timedOut && ended (guestTurns[0][1]=' + rC.guestTurns[0]['1'] + ' timedOut=' + rC.timedOut + ' ended=' + rC.ended + ' frame=' + rC.frame + ' winner=' + rC.winner + ')');
+  check(rC.guestTurns[0]['1'] > 0 && rC.timedOut === false && rC.ended === true, 'N-7 rC 空振り防止(遅延あり入力反映)');
+
+  // 決定性：rB と rB2 は pickResult も guestTurns も完全に同じ結果
+  check(JSON.stringify(pickResult(rB)) === JSON.stringify(pickResult(rB2)), 'N-7 rB/rB2 pickResult 決定性一致 (rB.frame=' + rB.frame + ' rB2.frame=' + rB2.frame + ')');
+  check(JSON.stringify(rB.guestTurns) === JSON.stringify(rB2.guestTurns), 'N-7 rB/rB2 guestTurns 決定性一致 (rB.guestTurns=' + JSON.stringify(rB.guestTurns) + ' rB2.guestTurns=' + JSON.stringify(rB2.guestTurns) + ')');
+
+  // 入力が結果に影響（両方のframeをメッセージに含める）
+  check(JSON.stringify(pickResult(rB)) !== JSON.stringify(pickResult(rA)), 'N-7 入力が結果に影響 (rB.frame=' + rB.frame + ' winner=' + rB.winner + ' / rA.frame=' + rA.frame + ' winner=' + rA.winner + ')');
+
+  // 向き検証：ゲスト0 が受け取る id=1 の turn の (toDir-fromDir+4)%4 は 1 または 3 のみ
+  var ts = rB.guestTurnSteps[0]['1'];
+  var badTs = [];
+  var k = 0;
+  while (k < ts.length) {
+    var s = ts[k];
+    if (s !== 1 && s !== 3) badTs.push(s);
+    k++;
+  }
+  check(badTs.length === 0, 'N-7 guestTurnSteps[0][1] 全要素が1または3 (違反=' + JSON.stringify(badTs) + ')');
+
+  var has1 = false;
+  var has3 = false;
+  k = 0;
+  while (k < ts.length) {
+    if (ts[k] === 1) has1 = true;
+    if (ts[k] === 3) has3 = true;
+    k++;
+  }
+  check(has1 === true, 'N-7 guestTurnSteps[0][1] に 1 が含まれる (has1=' + has1 + ')');
+  check(has3 === true, 'N-7 guestTurnSteps[0][1] に 3 が含まれる (has3=' + has3 + ')');
+  check(has1 === true && has3 === true, 'N-7 空振り防止(guestTurnSteps 両方向)');
+
+  check(ts.length === rB.guestTurns[0]['1'], 'N-7 guestTurnSteps[0][1].length===guestTurns[0][1] (length=' + ts.length + ' guestTurns[0][1]=' + rB.guestTurns[0]['1'] + ')');
+
+  // イベントの配送先：ホスト端末の client は自分の担当（id=0）のイベントだけ受け取る
+  check(rB.turns['0'] > 0, 'N-7 ホスト側 turns[0]>0 空振り防止 (turns=' + JSON.stringify(rB.turns) + ')');
+  check(rB.turns['1'] === 0 && rB.turns['2'] === 0, 'N-7 ホスト側 turns[1]===0 && turns[2]===0 (イベントは担当者ごとに配送される実装の仕様。実測 turns=' + JSON.stringify(rB.turns) + ')');
+  check(rB.guestTurns[0]['0'] === 0, 'N-7 ゲスト0 guestTurns[0][0]===0 (担当外の id=0 turn はゲスト0 に届かない (guestTurns=' + JSON.stringify(rB.guestTurns) + ')');
+
+  // ターン集計の表（ホスト側 turns と guestTurns、guestTurnSteps[0]['1'] を並べる）
+  console.log('N-7 turns(ホスト)=' + JSON.stringify(rB.turns));
+  console.log('N-7 guestTurns(ゲスト)=' + JSON.stringify(rB.guestTurns));
+  console.log('N-7 guestTurnSteps[0][1]=' + JSON.stringify(rB.guestTurnSteps[0]['1']));
+  console.log('N-7 rA.guestTurns=' + JSON.stringify(rA.guestTurns));
+  console.log('N-7 rC.guestTurns=' + JSON.stringify(rC.guestTurns));
+
+  // 全ランで入力経路が不正扱いされていない
+  var runs = [rA, rB, rB2, rC];
+  var n = 0;
+  while (n < runs.length) {
+    var r = runs[n];
+    check(r.sess.host.stats.rejectedMsgs === 0, 'N-7 run' + n + ' host.stats.rejectedMsgs===0 (実際=' + r.sess.host.stats.rejectedMsgs + ')');
+    check(r.sess.host.stats.syncOkRejected === 0, 'N-7 run' + n + ' host.stats.syncOkRejected===0 (実際=' + r.sess.host.stats.syncOkRejected + ')');
+    n++;
+  }
+
+  // takeOnNonRide は報告のみ（check に入れない）
+  console.log('N-7 takeOnNonRide rA=' + rA.sess.host.stats.takeOnNonRide +
+    ' rB=' + rB.sess.host.stats.takeOnNonRide + ' rB2=' + rB2.sess.host.stats.takeOnNonRide + ' rC=' + rC.sess.host.stats.takeOnNonRide);
 });
 
 // ============================================================
