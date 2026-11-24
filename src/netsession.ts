@@ -5,6 +5,8 @@ window.LTS = window.LTS || {};
 LTS.netsession = (function () {
   'use strict';
 
+  var C: LTS.Config = LTS.config;
+
   function createHost(opts: LTS.NetHostSessionOptions): LTS.NetHostSession {
     var destroyed = false;
 
@@ -206,6 +208,105 @@ LTS.netsession = (function () {
     };
   }
 
-  return { createHost: createHost };
+  // ---- ゲスト側：参加要求から試合表示まで ----
+  function createGuest(opts: LTS.NetGuestSessionOptions): LTS.NetGuestSession {
+    var destroyed = false;
+    var failed = false;
+    var joinReported = false;
+    var joinGuest: LTS.GuestJoin | null = null;
+    var client: LTS.GameClient | null = null;
+
+    var nowFn: () => number = opts.now !== undefined
+      ? opts.now
+      : (typeof performance !== 'undefined' && performance.now
+        ? function (): number { return performance.now(); }
+        : function (): number { return Date.now(); });
+
+    function statusString(): LTS.GuestSessionStatus {
+      if (destroyed) return 'destroyed';
+      if (failed) return 'failed';
+      if (client === null) return 'joining';
+      if (client.inited) return 'playing';
+      return 'waiting';
+    }
+
+    function handleResult(r: LTS.JoinResult): void {
+      if (destroyed || joinReported) return;
+      joinReported = true;
+
+      if (r.ok) {
+        // welcome 受信：この関数の中で同期的に LTS.client を作成（init の取りこぼし防止）
+        const onEventCb = opts.onEvent;
+        const onLinkChangeCb = opts.onLinkChange;
+        const onKickedMatchEndCb = opts.onKickedMatchEnd;
+        const onHostLostCb = opts.onHostLost;
+
+        var wrappedOnEvent = onEventCb !== undefined
+          ? function (ev: LTS.GameEvent, frame: number): void { if (!destroyed) onEventCb(ev, frame); }
+          : undefined;
+        var wrappedOnLinkChange = onLinkChangeCb !== undefined
+          ? function (s: LTS.LinkState): void { if (!destroyed) onLinkChangeCb(s); }
+          : undefined;
+        var wrappedOnKickedMatchEnd = onKickedMatchEndCb !== undefined
+          ? function (): void { if (!destroyed) onKickedMatchEndCb(); }
+          : undefined;
+        var wrappedOnHostLost = onHostLostCb !== undefined
+          ? function (): void { if (!destroyed) onHostLostCb(); }
+          : undefined;
+
+        client = LTS.client.create({
+          transport: opts.transport,
+          sendAck: true,
+          extrapolate: true,
+          now: nowFn,
+          onEvent: wrappedOnEvent,
+          onLinkChange: wrappedOnLinkChange,
+          onKickedMatchEnd: wrappedOnKickedMatchEnd,
+          onHostLost: wrappedOnHostLost
+        });
+
+        // status は 'waiting'（client 作成済み・init 未受信）
+        try { opts.onJoinResult({ ok: true }); } catch (e) {}
+      } else {
+        failed = true;
+        try { opts.onJoinResult(r); } catch (e) {}
+      }
+    }
+
+    if (typeof LTS.netjoin !== 'object' || LTS.netjoin === null || typeof LTS.netjoin.createGuest !== 'function') {
+      throw new Error('netsession: netjoin が読み込まれていない');
+    }
+
+    joinGuest = LTS.netjoin.createGuest({
+      transport: opts.transport,
+      version: opts.version !== undefined ? opts.version : C.GAME_VERSION,
+      name: opts.name,
+      now: nowFn,
+      onResult: handleResult
+    });
+
+    return {
+      status: function (): LTS.GuestSessionStatus { return statusString(); },
+      client: function (): LTS.GameClient | null { return client; },
+      view: function (): LTS.ViewState | null { return client === null ? null : client.view; },
+      setInput: function (rel: LTS.RelInput): void { if (client !== null) client.setInput(rel); },
+      tick: function (): void {
+        if (destroyed || failed) return;
+        if (client !== null) {
+          client.tick();
+        } else if (joinGuest !== null) {
+          joinGuest.tick();
+        }
+      },
+      destroy: function (): void {
+        destroyed = true;
+        if (joinGuest !== null) {
+          joinGuest.destroy();
+        }
+      }
+    };
+  }
+
+  return { createHost: createHost, createGuest: createGuest };
 })();
 //# sourceMappingURL=netsession.js.map

@@ -654,7 +654,29 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     now?: () => number;
   }
   interface NetHostSession extends GameSession { localIds: number[]; destroy(): void; }
-  interface NetsessionModule { createHost(opts: NetHostSessionOptions): NetHostSession; }
+
+  // ゲスト端末用ネットワークセッション（段階5-8c-1。未使用・挙動不変）
+  type GuestSessionStatus = 'joining' | 'waiting' | 'playing' | 'failed' | 'destroyed';
+  interface NetGuestSessionOptions {
+    transport: ClientTransport;
+    name: string;
+    version?: string;                            // 省略時 C.GAME_VERSION
+    now?: () => number;                          // 省略時 performance.now（無ければ Date.now）
+    onJoinResult: (r: JoinResult) => void;       // welcome で {ok:true}、reject/timeout/closed で {ok:false, reason}。1回だけ
+    onEvent?: (ev: GameEvent, frame: number) => void;
+    onLinkChange?: (state: LinkState) => void;
+    onKickedMatchEnd?: () => void;
+    onHostLost?: () => void;
+  }
+  interface NetGuestSession {
+    status(): GuestSessionStatus;                // joining: welcome 待ち / waiting: client 作成済みで init 待ち / playing: init 受信済み / failed: join 失敗 / destroyed
+    client(): GameClient | null;                 // welcome 前と失敗時は null
+    view(): ViewState | null;                    // client が無い間は null
+    setInput(rel: RelInput): void;               // client が無い間は何もしない
+    tick(): void;
+    destroy(): void;
+  }
+  interface NetsessionModule { createHost(opts: NetHostSessionOptions): NetHostSession; createGuest(opts: NetGuestSessionOptions): NetGuestSession; }
 
   // PeerLink 上の Transport 実装（段階5-6a。未使用・挙動不変）
   // PeerJS に依存しない接続の抽象。

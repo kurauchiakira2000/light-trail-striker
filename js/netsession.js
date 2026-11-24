@@ -5,6 +5,7 @@
 window.LTS = window.LTS || {};
 LTS.netsession = (function () {
     'use strict';
+    var C = LTS.config;
     function createHost(opts) {
         var destroyed = false;
         // --- 設定取得 ---
@@ -189,7 +190,114 @@ LTS.netsession = (function () {
             destroy: destroy
         };
     }
-    return { createHost: createHost };
+    // ---- ゲスト側：参加要求から試合表示まで ----
+    function createGuest(opts) {
+        var destroyed = false;
+        var failed = false;
+        var joinReported = false;
+        var joinGuest = null;
+        var client = null;
+        var nowFn = opts.now !== undefined
+            ? opts.now
+            : (typeof performance !== 'undefined' && performance.now
+                ? function () { return performance.now(); }
+                : function () { return Date.now(); });
+        function statusString() {
+            if (destroyed)
+                return 'destroyed';
+            if (failed)
+                return 'failed';
+            if (client === null)
+                return 'joining';
+            if (client.inited)
+                return 'playing';
+            return 'waiting';
+        }
+        function handleResult(r) {
+            if (destroyed || joinReported)
+                return;
+            joinReported = true;
+            if (r.ok) {
+                // welcome 受信：この関数の中で同期的に LTS.client を作成（init の取りこぼし防止）
+                const onEventCb = opts.onEvent;
+                const onLinkChangeCb = opts.onLinkChange;
+                const onKickedMatchEndCb = opts.onKickedMatchEnd;
+                const onHostLostCb = opts.onHostLost;
+                var wrappedOnEvent = onEventCb !== undefined
+                    ? function (ev, frame) { if (!destroyed)
+                        onEventCb(ev, frame); }
+                    : undefined;
+                var wrappedOnLinkChange = onLinkChangeCb !== undefined
+                    ? function (s) { if (!destroyed)
+                        onLinkChangeCb(s); }
+                    : undefined;
+                var wrappedOnKickedMatchEnd = onKickedMatchEndCb !== undefined
+                    ? function () { if (!destroyed)
+                        onKickedMatchEndCb(); }
+                    : undefined;
+                var wrappedOnHostLost = onHostLostCb !== undefined
+                    ? function () { if (!destroyed)
+                        onHostLostCb(); }
+                    : undefined;
+                client = LTS.client.create({
+                    transport: opts.transport,
+                    sendAck: true,
+                    extrapolate: true,
+                    now: nowFn,
+                    onEvent: wrappedOnEvent,
+                    onLinkChange: wrappedOnLinkChange,
+                    onKickedMatchEnd: wrappedOnKickedMatchEnd,
+                    onHostLost: wrappedOnHostLost
+                });
+                // status は 'waiting'（client 作成済み・init 未受信）
+                try {
+                    opts.onJoinResult({ ok: true });
+                }
+                catch (e) { }
+            }
+            else {
+                failed = true;
+                try {
+                    opts.onJoinResult(r);
+                }
+                catch (e) { }
+            }
+        }
+        if (typeof LTS.netjoin !== 'object' || LTS.netjoin === null || typeof LTS.netjoin.createGuest !== 'function') {
+            throw new Error('netsession: netjoin が読み込まれていない');
+        }
+        joinGuest = LTS.netjoin.createGuest({
+            transport: opts.transport,
+            version: opts.version !== undefined ? opts.version : C.GAME_VERSION,
+            name: opts.name,
+            now: nowFn,
+            onResult: handleResult
+        });
+        return {
+            status: function () { return statusString(); },
+            client: function () { return client; },
+            view: function () { return client === null ? null : client.view; },
+            setInput: function (rel) { if (client !== null)
+                client.setInput(rel); },
+            tick: function () {
+                if (destroyed || failed)
+                    return;
+                if (client !== null) {
+                    client.tick();
+                }
+                else if (joinGuest !== null) {
+                    joinGuest.tick();
+                }
+            },
+            destroy: function () {
+                destroyed = true;
+                if (joinGuest !== null) {
+                    joinGuest.destroy();
+                }
+            }
+        };
+    }
+    return { createHost: createHost, createGuest: createGuest };
 })();
 //# sourceMappingURL=netsession.js.map
 //# sourceMappingURL=netsession.js.map
