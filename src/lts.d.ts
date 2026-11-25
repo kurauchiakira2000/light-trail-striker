@@ -281,6 +281,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     setResult(text: string): void;
     showResult(): void;
     hideResult(): void;
+    setRetryVisible(visible: boolean): void;
     recordWin(name: string): void;
     showVanishNotice(name: string): void;
     showLinkNotice(state: 'lost' | 'kicked' | 'hostDead'): void;

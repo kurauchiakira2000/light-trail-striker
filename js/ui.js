@@ -201,6 +201,11 @@ LTS.ui = (function () {
     function setResult(text) { els.resultText.textContent = text; }
     function showResult() { els.result.classList.remove('hidden'); }
     function hideResult() { els.result.classList.add('hidden'); }
+    function setRetryVisible(visible) {
+        if (!els.retryBtn)
+            return;
+        els.retryBtn.style.display = visible ? '' : 'none';
+    }
     /* ---------------- 初期化 ---------------- */
     function init(opts) {
         onStartCb = opts.onStart;
@@ -341,7 +346,8 @@ LTS.ui = (function () {
         showVanishNotice: showVanishNotice,
         showLinkNotice: showLinkNotice,
         hideLinkNotice: hideLinkNotice,
-        clearNotices: clearNotices
+        clearNotices: clearNotices,
+        setRetryVisible: setRetryVisible
     };
 })();
 //# sourceMappingURL=ui.js.map

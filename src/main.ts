@@ -10,7 +10,7 @@ LTS.main = (function () {
   var C: LTS.Config = LTS.config;
   var DT_MS: number = 1000 / C.FPS;   // 約33.33ms
 
-  var session: LTS.GameSession | null = null;   // GameSession を所有。ホストが state の唯一所有者。
+  var match: LTS.MatchHandle | null = null;   // 試合ハンドル。ローカルでは GameSession を包む。
   var settings: { count: number; showPersonality: boolean; players: LTS.PlayerRowData[] } | null = null;
   var viewports: LTS.Viewport[] = [];
   var running: boolean = false;
@@ -21,6 +21,7 @@ LTS.main = (function () {
 
   /* ---------------- ゲーム開始 ---------------- */
   function startGame(s: { count: number; showPersonality: boolean; players: LTS.PlayerRowData[] }): void {
+    if (match) match.destroy();
     console.clear();  // ゲームスタート時にコンソールをクリア
     LTS.ui.clearNotices();  // 通知をクリア
     shownLink = 'ok';       // リンク通知状態をリセット
@@ -32,7 +33,8 @@ LTS.main = (function () {
 
     // 個性の抽選・初期位置のランダム決定は createGame 内（リトライ時も再抽選）
     // ホスト端末は毎frame sync のクライアントを介して描画する。ゲーム状態は host が所有する。
-    session = LTS.session.create({ settings: settings, onEvent: onGameEvent });
+    var localSession = LTS.session.create({ settings: settings, onEvent: onGameEvent });
+    match = LTS.match.createLocal(localSession);
 
     var container: HTMLElement = document.getElementById('viewports')!;
     container.innerHTML = '';
@@ -48,6 +50,7 @@ LTS.main = (function () {
 
     LTS.ui.showStage();
     LTS.ui.hideResult();
+    LTS.ui.setRetryVisible(match!.canRetry);  // startGame の直上で createLocal により match は非 null
     layout();
     LTS.render.resetView();
     acc = 0;
@@ -63,12 +66,13 @@ LTS.main = (function () {
 
   /* ---------------- 勝敗処理 ---------------- */
   function onGameEnd(): void {
-    if (session!.state.aborted) {
+    var r = match!.result();
+    if (r.aborted) {
       // 試合中断（通信異常）：戦績に反映しない
       LTS.ui.setResult('試合中断（通信異常）');
-    } else if (session!.state.winner) {
-      LTS.ui.recordWin(session!.state.winner.name);
-      LTS.ui.setResult(session!.state.winner.name + ' の勝利！');
+    } else if (r.winnerName !== null) {
+      if (match!.recordsStats) { LTS.ui.recordWin(r.winnerName); }
+      LTS.ui.setResult(r.winnerName + ' の勝利！');
     } else {
       LTS.ui.setResult('引き分け（DRAW）');
     }
@@ -100,13 +104,13 @@ LTS.main = (function () {
     requestAnimationFrame(loop);
 
     // [ESC] で一時停止/再開をトグル
-    if (running && session && LTS.input && typeof LTS.input.samplePause === 'function') {
+    if (running && match && match.canPause && LTS.input && typeof LTS.input.samplePause === 'function') {
       if (LTS.input.samplePause()) {
         paused = !paused;
       }
     }
 
-    if (running && session) {
+    if (running && match) {
       if (!paused) {
         acc += now - last;
         last = now;
@@ -114,14 +118,14 @@ LTS.main = (function () {
         // 1/30秒刻みの固定間隔でロジック更新（デバイス性能に依存しない）
         var iter: number = 0;
         while (acc >= DT_MS && iter < 5) {
-          session.tick();
+          match.tick();
           acc -= DT_MS;
           iter++;
         }
         if (acc >= DT_MS) acc = 0;   // 追いつかない場合は積算をリセット（スパイラル防止）
 
         // リンク状態の変化を通知（変化時のみ）
-        var curLink = session.client.linkState;
+        var curLink = match.linkState();
         if (curLink !== shownLink) {
           shownLink = curLink;
           if (curLink === 'ok') {
@@ -131,8 +135,8 @@ LTS.main = (function () {
           }
         }
 
-        if (session.state.ended && !session.state.resultShown) {
-          session.state.resultShown = true;
+        if (match.hasEnded() && !match.resultShown()) {
+          match.markResultShown();
           onGameEnd();
         }
       } else {
@@ -142,8 +146,9 @@ LTS.main = (function () {
 
       // 描画はロジックと独立に毎フレーム実行（一時停止中も描画継続）
       // 描画は session.view(ViewState)から。ゲーム状態は host が所有。
-      if (session.view.frame > 0) {
-        LTS.render.draw(session.view, viewports, { showPersonality: settings!.showPersonality });
+      var mv = match.view();
+      if (mv !== null && mv.frame > 0) {
+        LTS.render.draw(mv, viewports, { showPersonality: settings!.showPersonality });
       }
     } else {
       last = now;
@@ -164,7 +169,8 @@ LTS.main = (function () {
   // 控室へ戻った時などにループを停止する
   function stop(): void {
     running = false;
-    session = null;
+    if (match) match.destroy();
+    match = null;
     viewports = [];
     LTS.ui.clearNotices();  // 控室へ戻る際に通知を消去
     shownLink = 'ok';       // リンク通知状態をリセット
@@ -178,7 +184,7 @@ LTS.main = (function () {
 
   // デバッグ・手動確認用。現在の GameSession を返す（未開始時は null）。
   function getSession(): LTS.GameSession | null {
-    return session;
+    return match ? match.session : null;
   }
 
   return { startGame: startGame, stop: stop, getSession: getSession };

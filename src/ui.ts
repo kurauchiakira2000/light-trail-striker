@@ -216,6 +216,10 @@ LTS.ui = (function () {
   function setResult(text: string): void { els.resultText.textContent = text; }
   function showResult(): void { els.result.classList.remove('hidden'); }
   function hideResult(): void { els.result.classList.add('hidden'); }
+  function setRetryVisible(visible: boolean): void {
+    if (!els.retryBtn) return;
+    els.retryBtn.style.display = visible ? '' : 'none';
+  }
 
   /* ---------------- 初期化 ---------------- */
   function init(opts: { onStart: (settings: any) => void }): void {
@@ -363,6 +367,7 @@ LTS.ui = (function () {
     showVanishNotice: showVanishNotice,
     showLinkNotice: showLinkNotice,
     hideLinkNotice: hideLinkNotice,
-    clearNotices: clearNotices
+    clearNotices: clearNotices,
+    setRetryVisible: setRetryVisible
   };
 })();
