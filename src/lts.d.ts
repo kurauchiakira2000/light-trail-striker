@@ -27,6 +27,7 @@ interface Window {
     netjoin?: NetjoinModule;
     netmux?: NetmuxModule;
     netsession?: NetsessionModule;
+    match?: MatchModule;
   };
   webkitAudioContext?: typeof AudioContext;
 }
@@ -678,6 +679,29 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
   }
   interface NetsessionModule { createHost(opts: NetHostSessionOptions): NetHostSession; createGuest(opts: NetGuestSessionOptions): NetGuestSession; }
 
+  // マッチハンドル（段階5-9a）
+  type MatchKind = 'local' | 'guest';
+  interface MatchResult { aborted: boolean; winnerName: string | null; }
+  interface MatchHandle {
+    kind: MatchKind;
+    canPause: boolean; canRetry: boolean; recordsStats: boolean;
+    session: GameSession | null;
+    phase(): GuestSessionStatus;
+    tick(): void;
+    view(): ViewState | null;
+    linkState(): LinkState;
+    hasEnded(): boolean;
+    result(): MatchResult;
+    resultShown(): boolean;
+    markResultShown(): void;
+    destroy(): void;
+  }
+  interface GuestMatchOptions { readInput?: () => RelInput; }
+  interface MatchModule {
+    createLocal(session: GameSession): MatchHandle;
+    createGuest(guest: NetGuestSession, opts?: GuestMatchOptions): MatchHandle;
+  }
+
   // PeerLink 上の Transport 実装（段階5-6a。未使用・挙動不変）
   // PeerJS に依存しない接続の抽象。
   interface PeerLinkConn {
@@ -739,4 +763,5 @@ declare var LTS: {
   netjoin?: NetjoinModule;
   netmux?: NetmuxModule;
   netsession?: NetsessionModule;
+  match?: MatchModule;
 };

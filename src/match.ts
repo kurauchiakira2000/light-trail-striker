@@ -1,0 +1,91 @@
+/* ============================================================
+ * match.ts - 試合ハンドル（段階5-9a）
+ * LTS.GameSession / LTS.NetGuestSession を LTS.MatchHandle に包む。
+ * main.ts・ui.ts は変更しない。
+ * ============================================================ */
+window.LTS = window.LTS || {};
+
+LTS.match = (function () {
+  'use strict';
+
+  // ローカル試合用ハンドルを作成する。
+  // session は LTS.session.create() で作った GameSession。
+  function createLocal(session: LTS.GameSession): LTS.MatchHandle {
+    return {
+      kind: 'local',
+      canPause: true,
+      canRetry: true,
+      recordsStats: true,
+      session: session,
+      phase: function (): LTS.GuestSessionStatus { return 'playing'; },
+      tick: function (): void { session.tick(); },
+      view: function (): LTS.ViewState | null { return session.view; },
+      linkState: function (): LTS.LinkState { return session.client.linkState; },
+      hasEnded: function (): boolean { return session.state.ended; },
+      result: function (): LTS.MatchResult {
+        return {
+          aborted: !!session.state.aborted,
+          winnerName: session.state.winner ? session.state.winner.name : null
+        };
+      },
+      resultShown: function (): boolean { return session.state.resultShown; },
+      markResultShown: function (): void { session.state.resultShown = true; },
+      destroy: function (): void {}
+    };
+  }
+
+  // ゲスト試合用ハンドルを作成する。
+  // guest は LTS.netsession.createGuest() で作った NetGuestSession。
+  // opts.readInput があると、playing 中に毎フレーム入力を注入する。
+  function createGuest(guest: LTS.NetGuestSession, opts?: LTS.GuestMatchOptions): LTS.MatchHandle {
+    var resultShown = false;
+    var readInput = opts && opts.readInput;
+
+    return {
+      kind: 'guest',
+      canPause: false,
+      canRetry: false,
+      recordsStats: false,
+      session: null,
+      phase: function (): LTS.GuestSessionStatus { return guest.status(); },
+      tick: function (): void {
+        if (readInput && guest.status() === 'playing') {
+          guest.setInput(readInput());
+        }
+        guest.tick();
+      },
+      view: function (): LTS.ViewState | null { return guest.view(); },
+      linkState: function (): LTS.LinkState {
+        var c = guest.client();
+        if (c === null) return 'ok';
+        return c.linkState;
+      },
+      hasEnded: function (): boolean {
+        var c = guest.client();
+        if (c === null) return false;
+        var v = guest.view(); // client !== null なので view は非 null
+        return (v !== null && v.ended) || c.aborted || c.linkState === 'hostDead';
+      },
+      result: function (): LTS.MatchResult {
+        var c = guest.client();
+        var aborted = c !== null && (c.aborted || c.linkState === 'hostDead');
+        var winnerName: string | null = null;
+        if (!aborted && c !== null && c.winnerId !== null) {
+          var v = guest.view(); // client !== null なので view は非 null
+          if (v !== null && v.players[c.winnerId]) {
+            winnerName = v.players[c.winnerId].name;
+          }
+        }
+        return { aborted: aborted, winnerName: winnerName };
+      },
+      resultShown: function (): boolean { return resultShown; },
+      markResultShown: function (): void { resultShown = true; },
+      destroy: function (): void { guest.destroy(); }
+    };
+  }
+
+  return {
+    createLocal: createLocal,
+    createGuest: createGuest
+  };
+})();

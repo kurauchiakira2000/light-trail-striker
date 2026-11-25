@@ -1,0 +1,467 @@
+// tools/check-match.js — MatchHandle（src/match.ts）の契約テスト（段階5-9a）
+// 使い方: node tools/check-match.js
+// src / js / index.html / 他の tools は変更しない。tools/check-match.js のみ新規作成。
+'use strict';
+
+const path = require('path');
+const netsim = require('./netsim');
+netsim.loadLTS();
+require(path.join(__dirname, '..', 'js', 'session.js'));
+require(path.join(__dirname, '..', 'js', 'peertransport.js'));
+require(path.join(__dirname, '..', 'js', 'netmux.js'));
+require(path.join(__dirname, '..', 'js', 'netjoin.js'));
+require(path.join(__dirname, '..', 'js', 'netsession.js'));
+require(path.join(__dirname, '..', 'js', 'match.js'));
+const { createMemLink } = require('./memlink');
+const { mulberry32 } = netsim;
+
+var C = LTS.config;
+
+var violations = 0;
+var checked = 0;
+
+function check(cond, msg) {
+  checked++;
+  if (!cond) {
+    violations++;
+    if (violations <= 20) {
+      console.log('✘ ' + msg);
+    }
+  }
+}
+
+function countGroup(desc, fn) {
+  var before = checked;
+  fn();
+  var n = checked - before;
+  if (n === 0) {
+    console.log('✘ [ガード] ' + desc + ': 件数が0です');
+    violations++;
+  }
+  console.log(desc + ' 件数=' + n);
+  return n;
+}
+
+function makeSettings(count) {
+  var players = [];
+  var i = 0;
+  while (i < count) {
+    players.push({ name: 'CPU-' + (i + 1), colorIdx: i, control: 'arrows', isHuman: false });
+    i++;
+  }
+  return { count: count, showPersonality: false, players: players };
+}
+
+function pickResult(r) {
+  return { frame: r.frame, ended: r.ended, winner: r.winner, personalities: r.personalities, crashes: r.crashes };
+}
+
+function hostPickResult(sess) {
+  var st = sess.state;
+  return {
+    frame: st.frame, ended: st.ended, winner: st.winner ? st.winner.id : null,
+    personalities: st.players.map(function (p) { return p.personality; }),
+    crashes: (st.crashLog || []).map(function (c) { return [c.frame, c.id, c.cause]; })
+  };
+}
+
+function setupHostSide(opts) {
+  opts = opts || {};
+  var ml = createMemLink();
+  var peerT = LTS.peertransport.createHostTransport({ host: ml.host, firstPeerId: 100 });
+  var clk = { v: 0 };
+  var accepted = [];
+  var onLeaveRecords = [];
+  var join = LTS.netjoin.createHost({
+    transport: peerT,
+    version: opts.version !== undefined ? opts.version : C.GAME_VERSION,
+    maxGuests: opts.maxGuests !== undefined ? opts.maxGuests : 2,
+    now: function () { return clk.v; },
+    kick: function (peerId) { peerT.closePeer(peerId); },
+    onAccept: function (info) { accepted.push({ peerId: info.peerId, name: info.name }); },
+    onLeave: function (info) { onLeaveRecords.push({ peerId: info.peerId, name: info.name, clk: clk.v }); }
+  });
+  return {
+    ml: ml, peerT: peerT, clk: clk, join: join, accepted: accepted,
+    guests: [], onLeaveRecords: onLeaveRecords
+  };
+}
+
+function addGuest(env, name, version, readInput) {
+  var index = env.guests.length;
+  var conn = env.ml.connect();
+  var transport = LTS.peertransport.createClientTransport({ conn: conn });
+  var c = { joinResults: [], linkHistory: [], hostLost: 0, events: [] };
+  var guest = LTS.netsession.createGuest({
+    transport: transport,
+    name: name,
+    version: version,
+    now: function () { return env.clk.v; },
+    onJoinResult: function (r) { c.joinResults.push(r); },
+    onEvent: function (ev, f) {
+      c.events.push({ type: ev.type, id: ev.id, fromDir: ev.fromDir, toDir: ev.toDir, frame: f });
+    },
+    onLinkChange: function (s) { c.linkHistory.push(s); },
+    onHostLost: function () { c.hostLost++; }
+  });
+  var handle = LTS.match.createGuest(guest, { readInput: readInput });
+  env.guests.push({ index: index, conn: conn, transport: transport, guest: guest, handle: handle, c: c });
+  return env.guests[env.guests.length - 1];
+}
+
+function stepJoin(env) {
+  env.ml.pump();
+  if (env.join) env.join.tick();
+  var g = 0;
+  while (g < env.guests.length) {
+    env.guests[g].guest.tick();
+    g++;
+  }
+  env.ml.pump();
+  env.clk.v += 33;
+}
+
+function startMatch(env, guestYourIds) {
+  env.join.destroy();
+  env.join = null;
+  var guests = [];
+  var g = 0;
+  while (g < env.accepted.length) {
+    guests.push({ peerId: env.accepted[g].peerId, yourIds: guestYourIds[g] });
+    g++;
+  }
+  var sess = LTS.netsession.createHost({
+    settings: makeSettings(3),
+    peerTransport: env.peerT,
+    guests: guests,
+    onEvent: function () {},
+    onKick: function () {},
+    syncMode: 'strict',
+    now: function () { return env.clk.v; }
+  });
+  env.ml.pump();
+  env.sess = sess;
+  return sess;
+}
+
+function stepMatch(env) {
+  env.sess.tick();
+  env.ml.pump();
+  env.clk.v += 33;
+  var g = 0;
+  while (g < env.guests.length) {
+    env.guests[g].handle.tick();
+    env.ml.pump();
+    g++;
+  }
+}
+
+function runMatchHandles(env, maxFrames) {
+  var hostEnded = false;
+  var endedExtraLoops = 0;
+  var netFrames = 0;
+  for (var netFrame = 0; netFrame < maxFrames; netFrame++) {
+    netFrames = netFrame + 1;
+    stepMatch(env);
+    if (env.sess.state.ended && !hostEnded) {
+      hostEnded = true;
+      endedExtraLoops = 0;
+    }
+    if (hostEnded) {
+      endedExtraLoops++;
+      if (endedExtraLoops >= 5) break;
+    }
+  }
+  return { netFrames: netFrames, timedOut: netFrames >= maxFrames };
+}
+// ============================================================
+// M-1 ローカル
+// ============================================================
+countGroup('M-1 ローカル', function () {
+  LTS.rng.setSource(mulberry32(1 * 100 + 3));
+  var settings = makeSettings(3);
+  var session = LTS.session.create({ settings: settings });
+  var handle = LTS.match.createLocal(session);
+  check(handle.kind === 'local', 'M-1 kind===local (実際=' + handle.kind + ')');
+  check(handle.canPause === true, 'M-1 canPause===true');
+  check(handle.canRetry === true, 'M-1 canRetry===true');
+  check(handle.recordsStats === true, 'M-1 recordsStats===true');
+  check(handle.session === session, 'M-1 session 同一');
+  check(handle.phase() === 'playing', 'M-1 phase===playing (実際=' + handle.phase() + ')');
+  check(handle.view() === session.view, 'M-1 view()===session.view 同一参照');
+  check(handle.linkState() === 'ok', 'M-1 linkState===ok (実際=' + handle.linkState() + ')');
+  check(handle.hasEnded() === false, 'M-1 開始直後 hasEnded===false');
+  check(handle.resultShown() === false, 'M-1 開始直後 resultShown===false');
+
+  var maxTicks = 30 * 60 * 20;
+  var ticks = 0;
+  while (!handle.hasEnded() && ticks < maxTicks) {
+    handle.tick();
+    ticks++;
+  }
+  check(ticks < maxTicks, 'M-1 終了まで到達 (ticks=' + ticks + ' max=' + maxTicks + ')');
+  check(handle.hasEnded() === true, 'M-1 終了後 hasEnded===true');
+  check(handle.hasEnded() === session.state.ended, 'M-1 hasEnded===session.state.ended');
+  check(handle.result().aborted === false, 'M-1 result().aborted===false');
+  check(session.state.winner !== null, 'M-1 ガード session.state.winner !== null (実際=' + JSON.stringify(session.state.winner ? session.state.winner.name : null) + ')');
+  var expWinner = session.state.winner ? session.state.winner.name : null;
+  check(handle.result().winnerName === expWinner, 'M-1 result().winnerName===' + JSON.stringify(expWinner) + ' (実際=' + JSON.stringify(handle.result().winnerName) + ')');
+  check(session.state.frame > 0, 'M-1 ガード session.state.frame>0 (実際=' + session.state.frame + ')');
+
+  // 同一シードで handle なしの session.tick() だけで進行した結果と一致
+  LTS.rng.setSource(mulberry32(1 * 100 + 3));
+  var settings2 = makeSettings(3);
+  var session2 = LTS.session.create({ settings: settings2 });
+  var rawTicks = 0;
+  while (!session2.state.ended && session2.state.frame < 100000) {
+    session2.tick();
+    rawTicks++;
+  }
+  check(session2.state.frame === session.state.frame, 'M-1 同一シード frame 一致 (handle=' + session.state.frame + ' raw=' + session2.state.frame + ')');
+  check((session2.state.winner ? session2.state.winner.id : null) === (session.state.winner ? session.state.winner.id : null), 'M-1 同一シード winner id 一致');
+  check(ticks === rawTicks, 'M-1 handle 経由 tick 回数===raw 回数 (handle=' + ticks + ' raw=' + rawTicks + ')');
+
+  session.state.aborted = true;
+  check(handle.result().aborted === true, 'M-1 state.aborted=true 後 result().aborted===true (実際=' + handle.result().aborted + ')');
+  session.state.aborted = false;
+  check(handle.result().aborted === false, 'M-1 state.aborted=false 後 result().aborted===false (実際=' + handle.result().aborted + ')');
+  handle.markResultShown();
+  check(handle.resultShown() === true, 'M-1 markResultShown 後 resultShown===true');
+  check(session.state.resultShown === true, 'M-1 markResultShown 後 session.state.resultShown===true');
+
+  var viewBefore = handle.view();
+  try { handle.destroy(); } catch (e) { check(false, 'M-1 destroy 例外: ' + String(e)); }
+  check(handle.view() === viewBefore, 'M-1 destroy 後 view() 同一参照');
+});
+// ============================================================
+// M-2 ゲスト
+// ============================================================
+countGroup('M-2 ゲスト', function () {
+  LTS.rng.setSource(mulberry32(1 * 100 + 3));
+  var env = setupHostSide();
+  addGuest(env, 'g0');
+  addGuest(env, 'g1');
+  var h0 = env.guests[0].handle;
+  var h1 = env.guests[1].handle;
+  check(h0.phase() === 'joining', 'M-2 参加前 phase===joining (実際=' + h0.phase() + ')');
+  check(h0.view() === null, 'M-2 参加前 view===null');
+  check(h0.linkState() === 'ok', 'M-2 参加前 linkState===ok');
+  check(h0.hasEnded() === false, 'M-2 参加前 hasEnded===false');
+  check(JSON.stringify(h0.result()) === JSON.stringify({ aborted: false, winnerName: null }), 'M-2 参加前 result()==={aborted:false,winnerName:null} (実際=' + JSON.stringify(h0.result()) + ')');
+  check(h1.phase() === 'joining', 'M-2 ゲスト1 参加前 phase===joining');
+
+  stepJoin(env);
+  stepJoin(env);
+  check(env.guests[0].guest.status() === 'waiting' && env.guests[1].guest.status() === 'waiting', 'M-2 welcome 後 waiting');
+
+  startMatch(env, [[1], [2]]);
+  check(h0.phase() === 'playing', 'M-2 試合中 phase===playing (実際=' + h0.phase() + ')');
+  check(h1.phase() === 'playing', 'M-2 ゲスト1 試合中 phase===playing');
+  check(h0.kind === 'guest', 'M-2 kind===guest');
+  check(h0.canPause === false, 'M-2 canPause===false');
+  check(h0.canRetry === false, 'M-2 canRetry===false');
+  check(h0.recordsStats === false, 'M-2 recordsStats===false');
+  check(h0.session === null, 'M-2 session===null');
+
+  var res = runMatchHandles(env, 30 * 60 * 20);
+  check(res.timedOut === false, 'M-2 timedOut===false');
+  check(h0.hasEnded() === true, 'M-2 終了後 hasEnded===true');
+  check(h0.result().aborted === false, 'M-2 終了後 aborted===false');
+
+  var hostWinnerName = env.sess.state.winner ? env.sess.state.winner.name : null;
+  check(hostWinnerName !== null, 'M-2 ガード hostWinnerName !== null (実際=' + JSON.stringify(hostWinnerName) + ')');
+  check(h0.result().winnerName === hostWinnerName, 'M-2 winnerName===' + JSON.stringify(hostWinnerName) + ' (実際=' + JSON.stringify(h0.result().winnerName) + ')');
+  var gv = h0.view();
+  var hostWinnerId = env.sess.state.winner ? env.sess.state.winner.id : null;
+  var gvWinnerName = gv && gv.players[hostWinnerId] ? gv.players[hostWinnerId].name : null;
+  check(h0.result().winnerName === gvWinnerName, 'M-2 ゲスト側 view の winner 名と一致 (handle=' + JSON.stringify(h0.result().winnerName) + ' view=' + JSON.stringify(gvWinnerName) + ')');
+  check(h0.linkState() === 'ok', 'M-2 終了後 linkState===ok (実際=' + h0.linkState() + ')');
+
+  check(h0.resultShown() === false, 'M-2 markResultShown 前 resultShown===false');
+  h0.markResultShown();
+  check(h0.resultShown() === true, 'M-2 markResultShown 後 resultShown===true');
+  h0.markResultShown();
+  check(h0.resultShown() === true, 'M-2 2回目 markResultShown 後も resultShown===true');
+});
+
+// ============================================================
+// M-3 ゲスト入力
+// ============================================================
+countGroup('M-3 ゲスト入力', function () {
+  LTS.rng.setSource(mulberry32(1 * 100 + 3));
+  var envA = setupHostSide();
+  addGuest(envA, 'g0');
+  addGuest(envA, 'g1');
+  stepJoin(envA);
+  stepJoin(envA);
+  startMatch(envA, [[1], [2]]);
+  runMatchHandles(envA, 30 * 60 * 20);
+
+  LTS.rng.setSource(mulberry32(1 * 100 + 3));
+  var envB = setupHostSide();
+  var turnIdx = 0;
+  var readInputCount = 0;
+  var readInputPhases = [];
+  var readInput = function () {
+    readInputCount++;
+    readInputPhases.push(envB.guests[0].handle.phase());
+    if (readInputCount % 15 !== 1) return 0;
+    var v = (turnIdx % 2 === 0) ? 1 : -1;
+    turnIdx++;
+    return v;
+  };
+  addGuest(envB, 'g0', undefined, readInput);
+  addGuest(envB, 'g1');
+  stepJoin(envB);
+  stepJoin(envB);
+  var k3 = 0;
+  while (k3 < 3) {
+    envB.guests[0].handle.tick();
+    k3++;
+  }
+  check(readInputCount === 0, 'M-3 waiting 中 readInput 呼び出し回数===0 (実際=' + readInputCount + ')');
+  startMatch(envB, [[1], [2]]);
+  var resB = runMatchHandles(envB, 30 * 60 * 20);
+  check(resB.timedOut === false, 'M-3 rB timedOut===false');
+
+  var ts = [];
+  var evts = envB.guests[0].c.events;
+  var k = 0;
+  while (k < evts.length) {
+    var ev = evts[k];
+    if (ev.type === 'turn' && ev.id === 1) {
+      ts.push((ev.toDir - ev.fromDir + 4) % 4);
+    }
+    k++;
+  }
+  check(ts.length >= 4, 'M-3 ゲスト0 id=1 turn 件数>=4 (実際=' + ts.length + ')');
+  check(ts.length > 0 && ts[0] === 1, 'M-3 先頭が 1 (実際=' + JSON.stringify(ts) + ')');
+  var altOk = true;
+  var t = 1;
+  while (t < ts.length) {
+    if (ts[t] === ts[t - 1]) { altOk = false; break; }
+    t++;
+  }
+  check(altOk, 'M-3 1/3 交互 (実際=' + JSON.stringify(ts) + ')');
+  var all13 = true;
+  t = 0;
+  while (t < ts.length) {
+    if (ts[t] !== 1 && ts[t] !== 3) { all13 = false; break; }
+    t++;
+  }
+  check(all13, 'M-3 全要素 1 または 3 (実際=' + JSON.stringify(ts) + ')');
+  check(JSON.stringify(pickResult(hostPickResult(envB.sess))) !== JSON.stringify(pickResult(hostPickResult(envA.sess))),
+    'M-3 入力が結果に影響 (rA.frame=' + hostPickResult(envA.sess).frame + ' rB.frame=' + hostPickResult(envB.sess).frame + ')');
+  check(readInputCount > 0, 'M-3 readInput 呼び出し回数>0 (実際=' + readInputCount + ')');
+  var phasesAllPlaying = true;
+  var p = 0;
+  while (p < readInputPhases.length) {
+    if (readInputPhases[p] !== 'playing') { phasesAllPlaying = false; break; }
+    p++;
+  }
+  check(phasesAllPlaying, 'M-3 readInput 呼び出し時 phase 常に playing (実際=' + JSON.stringify(readInputPhases) + ')');
+
+  var guest1Turn2 = 0;
+  var k2 = 0;
+  var evts1 = envB.guests[1].c.events;
+  while (k2 < evts1.length) {
+    if (evts1[k2].type === 'turn' && evts1[k2].id === 2) { guest1Turn2++; }
+    k2++;
+  }
+  check(guest1Turn2 === 0, 'M-3 ゲスト1 id=2 turn 件数===0 (実際=' + guest1Turn2 + ')');
+});
+// ============================================================
+// M-4 ホスト停止
+// ============================================================
+countGroup('M-4 ホスト停止', function () {
+
+  (function () {
+    LTS.rng.setSource(mulberry32(1 * 100 + 3));
+    var env = setupHostSide();
+    addGuest(env, 'g0');
+    addGuest(env, 'g1');
+    stepJoin(env);
+    stepJoin(env);
+    startMatch(env, [[1], [2]]);
+    for (var i = 0; i < 40; i++) stepMatch(env);
+    env.ml.disconnect(env.guests[0].index);
+    env.ml.pump();
+    for (var i = 0; i < 5; i++) stepMatch(env);
+    var h0 = env.guests[0].handle;
+    var h1 = env.guests[1].handle;
+    check(h0.linkState() === 'hostDead', 'M-4a ゲスト0 linkState===hostDead (実際=' + h0.linkState() + ')');
+    check(h0.hasEnded() === true, 'M-4a ゲスト0 hasEnded===true');
+    check(h0.result().aborted === true, 'M-4a ゲスト0 result().aborted===true');
+    check(h0.result().winnerName === null, 'M-4a ゲスト0 result().winnerName===null');
+    check(h0.view() !== null, 'M-4a ゲスト0 view() 非 null');
+    check(h1.linkState() === 'ok', 'M-4a ゲスト1 linkState===ok (実際=' + h1.linkState() + ')');
+    check(h1.hasEnded() === false, 'M-4a ゲスト1 hasEnded===false');
+  })();
+
+  (function () {
+    LTS.rng.setSource(mulberry32(1 * 100 + 3));
+    var env = setupHostSide();
+    addGuest(env, 'g0');
+    addGuest(env, 'g1');
+    stepJoin(env);
+    stepJoin(env);
+    // startMatch しない（waiting のまま）
+    env.ml.disconnect(env.guests[0].index);
+    env.ml.pump();
+    var h0 = env.guests[0].handle;
+    check(h0.linkState() === 'hostDead', 'M-4b waiting ゲスト0 linkState===hostDead (実際=' + h0.linkState() + ')');
+    check(h0.hasEnded() === true, 'M-4b waiting ゲスト0 hasEnded===true');
+    check(h0.result().aborted === true, 'M-4b waiting ゲスト0 result().aborted===true');
+    check(h0.phase() === 'waiting', 'M-4b waiting ゲスト0 phase===waiting (実際=' + h0.phase() + ')');
+  })();
+});
+
+// ============================================================
+// M-5 参加失敗・破棄
+// ============================================================
+countGroup('M-5 参加失敗・破棄', function () {
+
+  (function () {
+    var env = setupHostSide();
+    addGuest(env, 'g0', '9.0.0');
+    stepJoin(env);
+    stepJoin(env);
+    stepJoin(env);
+    var h0 = env.guests[0].handle;
+    check(h0.phase() === 'failed', 'M-5a phase===failed (実際=' + h0.phase() + ')');
+    check(h0.view() === null, 'M-5a view===null');
+    check(h0.hasEnded() === false, 'M-5a hasEnded===false');
+    check(h0.linkState() === 'ok', 'M-5a linkState===ok (実際=' + h0.linkState() + ')');
+  })();
+
+  (function () {
+    LTS.rng.setSource(mulberry32(1 * 100 + 3));
+    var env = setupHostSide();
+    addGuest(env, 'g0');
+    addGuest(env, 'g1');
+    stepJoin(env);
+    stepJoin(env);
+    startMatch(env, [[1], [2]]);
+    runMatchHandles(env, 80);
+    var h0 = env.guests[0].handle;
+    var viewBefore = h0.view();
+    h0.destroy();
+    check(h0.phase() === 'destroyed', 'M-5b destroy 後 phase===destroyed (実際=' + h0.phase() + ')');
+    var ex1 = null;
+    try { h0.tick(); h0.tick(); } catch (e) { ex1 = e; }
+    check(ex1 === null, 'M-5b destroy 後 tick 例外なし (実際=' + (ex1 ? String(ex1) : 'なし') + ')');
+    check(h0.view() === viewBefore, 'M-5b destroy 後 view() 破棄前と同じ参照');
+  })();
+});
+
+// ============================================================
+// サマリー
+// ============================================================
+console.log('検証項目数=' + checked + ' 違反=' + violations);
+if (violations === 0) {
+  console.log('✔ MatchHandle OK');
+} else {
+  console.log('✘ 違反あり');
+  process.exit(1);
+}
+
