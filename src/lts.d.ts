@@ -24,6 +24,7 @@ interface Window {
     validate?: ValidateModule;
     netutil?: Netutil;
     peertransport?: PeerTransportModule;
+    peerlink?: PeerLinkModule;
     netjoin?: NetjoinModule;
     netmux?: NetmuxModule;
     netsession?: NetsessionModule;
@@ -734,6 +735,29 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     createHostTransport(opts: PeerHostOptions): PeerHostTransport;
     createClientTransport(opts: PeerClientOptions): PeerClientTransport;
   }
+
+  // PeerLink（段階5-10a。PeerJS によるシグナリング・データチャネルの薄いラッパ。PeerJS 自体は lib/ に同梱され、src/peerlink.ts のみがグローバルの Peer を参照する）
+  interface PeerLinkError { type: string; message: string; }
+  interface PeerLinkHostOptions {
+    id?: string;                                  // PeerJS の peer id（ルームコード）。省略時はサーバーが採番
+    Peer?: any;                                   // PeerJS のコンストラクタ（テスト用の注入。省略時はグローバルから探す）
+    peerOptions?: { host?: string; port?: number; path?: string; secure?: boolean; key?: string };  // シグナリングサーバー設定のみ
+    onOpen?: (id: string) => void;                // シグナリングサーバーに登録できた
+    onError?: (e: PeerLinkError) => void;
+  }
+  interface PeerLinkHostHandle { host: PeerLinkHost; id(): string | null; destroy(): void; }
+  interface PeerLinkConnectOptions {
+    hostId: string;
+    Peer?: any;
+    peerOptions?: { host?: string; port?: number; path?: string; secure?: boolean; key?: string };
+    onOpen: (conn: PeerLinkConn) => void;         // データチャネルが開いた。開いてから渡す
+    onError?: (e: PeerLinkError) => void;
+  }
+  interface PeerLinkClientHandle { destroy(): void; }
+  interface PeerLinkModule {
+    createHost(opts: PeerLinkHostOptions): PeerLinkHostHandle;
+    connect(opts: PeerLinkConnectOptions): PeerLinkClientHandle;
+  }
 }
 
 // LTS 全体の値としての型（window.LTS への代入およびプロパティアクセス用）
@@ -761,6 +785,7 @@ declare var LTS: {
   validate?: ValidateModule;
   netutil?: Netutil;
   peertransport?: PeerTransportModule;
+  peerlink?: PeerLinkModule;
   netjoin?: NetjoinModule;
   netmux?: NetmuxModule;
   netsession?: NetsessionModule;

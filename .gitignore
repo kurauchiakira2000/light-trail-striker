@@ -33,3 +33,7 @@ build/
 
 # Locally downloaded tools / binaries
 download.devtools
+
+# PeerJS 同梱（lib/）は配布に必要なので除外しない
+!lib/peerjs.min.js
+!lib/README.md

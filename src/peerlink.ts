@@ -1,0 +1,242 @@
+/* ============================================================
+ * peerlink.ts - PeerJS を使ったシグナリング・データチャネルの薄いラッパ（段階5-10a）
+ * PeerLinkConn / PeerLinkHost（src/lts.d.ts）を実装し、LTS.peerlink を公開する。
+ * ============================================================ */
+window.LTS = window.LTS || {};
+
+LTS.peerlink = (function () {
+  'use strict';
+
+  // PeerJS の既定 ICE サーバーには TURN が含まれるため、STUN だけに明示的に上書きする。
+  var STUN_SERVERS = [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:global.stun.twilio.com:3478' }
+  ];
+
+  // PeerJS のコンストラクタを解決する。opts.Peer → window.Peer → window.peerjs.Peer の順。
+  // PeerJS の型定義は持たないため any（外部ライブラリ）。
+  function findPeerCtor(peerCtor: any): any {  // TODO(type): PeerJS のコンストラクタ型は外部のため any
+    if (peerCtor) {
+      return peerCtor;
+    }
+    if (typeof window !== 'undefined' && (window as any).Peer) {
+      return (window as any).Peer;
+    }
+    if (typeof window !== 'undefined' && (window as any).peerjs && (window as any).peerjs.Peer) {
+      return (window as any).peerjs.Peer;
+    }
+    throw new Error('peerlink: PeerJS が読み込まれていない');
+  }
+
+  // Peer() に渡すオプションを作る。peerOptions からシグナリングサーバー設定のみコピーし、
+  // config は常に STUN のみに上書きする（TURN を使わない）。
+  function makePeerOptions(opts: LTS.PeerLinkHostOptions | LTS.PeerLinkConnectOptions): any {  // TODO(type): PeerJS のオプション型は外部のため any
+    var po: any = { debug: 0, config: { iceServers: STUN_SERVERS } };
+    if (opts && opts.peerOptions) {
+      var o = opts.peerOptions;
+      // PeerJS はオプションを既定値にスプレッドで重ねるため、undefined を渡すと既定値が消える。
+      // 値が undefined ではないものだけコピーし、未指定の既定値は PeerJS 側に残す。
+      if (o.host !== undefined) { po.host = o.host; }
+      if (o.port !== undefined) { po.port = o.port; }
+      if (o.path !== undefined) { po.path = o.path; }
+      if (o.secure !== undefined) { po.secure = o.secure; }
+      if (o.key !== undefined) { po.key = o.key; }
+    }
+    return po;
+  }
+
+  // PeerJS のデータチャネル（dc）を PeerLinkConn にラップする。
+  function wrapConn(dc: any): LTS.PeerLinkConn {
+    var dataCb: ((data: unknown) => void) | null = null;
+    var closeCb: (() => void) | null = null;
+    var closed = false;
+
+    if (dc) {
+      dc.on('data', function (data: unknown) {
+        if (closed) { return; }
+        if (!dataCb) { return; }
+        try {
+          dataCb(data);
+        } catch (e) {
+          // コールバックの例外は握りつぶす
+        }
+      });
+      dc.on('close', function () {
+        if (closed) { return; }
+        closed = true;
+        if (closeCb) {
+          try { closeCb(); } catch (e) {}
+        }
+      });
+      dc.on('error', function () {
+        if (closed) { return; }
+        closed = true;
+        if (closeCb) {
+          try { closeCb(); } catch (e) {}
+        }
+      });
+    }
+
+    var conn: LTS.PeerLinkConn = {
+      onData: function (cb: (data: unknown) => void): void {
+        dataCb = cb;
+      },
+      onClose: function (cb: () => void): void {
+        closeCb = cb;
+      },
+      send: function (data: unknown): void {
+        if (closed || !dc || !dc.open) {
+          throw new Error('peerlink: 接続が閉じている');
+        }
+        dc.send(data);
+      },
+      close: function (): void {
+        if (closed || !dc) { return; }
+        dc.close();
+      }
+    };
+    return conn;
+  }
+
+  // ホスト側：シグナリングサーバーに登録し、着信データチャネルを待つ。
+  function createHost(opts: LTS.PeerLinkHostOptions): LTS.PeerLinkHostHandle {
+    opts = opts || {};
+    var P = findPeerCtor(opts && opts.Peer);
+    var po = makePeerOptions(opts);
+    var peer = opts.id !== undefined ? new P(opts.id, po) : new P(po);
+    var myId: string | null = null;
+    var destroyed = false;
+    var connCb: ((conn: LTS.PeerLinkConn) => void) | null = null;
+
+    peer.on('open', function (id: string) {
+      myId = id;
+      if (opts.onOpen) {
+        try { opts.onOpen(id); } catch (e) {}
+      }
+    });
+    peer.on('connection', function (dc: any) {
+      var w = wrapConn(dc);
+      var notifyOpened = function () {
+        if (destroyed) { return; }
+        if (connCb) {
+          try { connCb(w); } catch (e) {}
+        } else {
+          try { w.close(); } catch (e) {}
+        }
+      };
+      if (dc.open) {
+        notifyOpened();
+      } else {
+        dc.on('open', function () {
+          if (destroyed) { return; }
+          notifyOpened();
+        });
+      }
+    });
+    peer.on('error', function (e: any) {
+      if (destroyed) { return; }
+      if (opts.onError) {
+        try { opts.onError({ type: e.type || 'unknown', message: String(e.message || e) }); } catch (ee) {}
+      }
+    });
+    peer.on('disconnected', function () {
+      if (destroyed) { return; }
+      if (opts.onError) {
+        try { opts.onError({ type: 'disconnected', message: 'シグナリングサーバーとの接続が切れた' }); } catch (ee) {}
+      }
+    });
+
+    var host: LTS.PeerLinkHost = {
+      onConnection: function (cb: (conn: LTS.PeerLinkConn) => void): void {
+        connCb = cb;
+      },
+      close: function (): void {
+        destroyHandle();
+      }
+    };
+
+    function destroyHandle(): void {
+      if (destroyed) { return; }
+      destroyed = true;
+      try { peer.destroy(); } catch (e) {}
+    }
+
+    return {
+      host: host,
+      id: function (): string | null { return myId; },
+      destroy: destroyHandle
+    };
+  }
+
+  // ゲスト側：ホストへデータチャネルを開く。
+  function connect(opts: LTS.PeerLinkConnectOptions): LTS.PeerLinkClientHandle {
+    opts = opts || {};
+    var P = findPeerCtor(opts && opts.Peer);
+    var po = makePeerOptions(opts);
+    var peer = new P(po);
+    var destroyed = false;
+    var opened = false;
+    var errored = false;
+    var dc: any = null;
+
+    peer.on('open', function () {
+      if (destroyed) { return; }
+      dc = peer.connect(opts.hostId, { serialization: 'json', reliable: true });
+      var w = wrapConn(dc);
+      dc.on('open', function () {
+        if (destroyed) { return; }
+        if (opened) { return; }
+        opened = true;
+        if (opts.onOpen) {
+          try { opts.onOpen(w); } catch (e) {}
+        }
+      });
+      // open 前の close/error は 'closed' として onError に変換（1回だけ）。open 後は wrapConn の close コールバックで通知される。
+      dc.on('close', function () {
+        if (destroyed) { return; }
+        if (opened) { return; }
+        if (errored) { return; }
+        errored = true;
+        if (opts.onError) {
+          try { opts.onError({ type: 'closed', message: '接続が開く前に閉じた' }); } catch (e) {}
+        }
+      });
+      dc.on('error', function () {
+        if (destroyed) { return; }
+        if (opened) { return; }
+        if (errored) { return; }
+        errored = true;
+        if (opts.onError) {
+          try { opts.onError({ type: 'closed', message: '接続が開く前に閉じた' }); } catch (e) {}
+        }
+      });
+    });
+    peer.on('error', function (e: any) {
+      if (destroyed) { return; }
+      if (opts.onError) {
+        try { opts.onError({ type: e.type || 'unknown', message: String(e.message || e) }); } catch (ee) {}
+      }
+    });
+    peer.on('disconnected', function () {
+      if (destroyed) { return; }
+      if (opened) { return; }
+      if (errored) { return; }
+      if (opts.onError) {
+        try { opts.onError({ type: 'disconnected', message: 'シグナリングサーバーとの接続が切れた' }); } catch (ee) {}
+      }
+    });
+
+    function destroyHandle(): void {
+      if (destroyed) { return; }
+      destroyed = true;
+      try { peer.destroy(); } catch (e) {}
+    }
+
+    return { destroy: destroyHandle };
+  }
+
+  return {
+    createHost: createHost,
+    connect: connect
+  };
+})();
