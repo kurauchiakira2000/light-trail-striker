@@ -457,6 +457,187 @@ countGroup('M-5 参加失敗・破棄', function () {
 // ============================================================
 // サマリー
 // ============================================================
+// ============================================================
+// M-6 ホスト
+// ============================================================
+
+// netsession.createHost を指定の count で作成する（既存 startMatch は count=3 固定のため別途）。
+// 既存の setupHostSide / addGuest / stepJoin を流用する。
+function startMatchCount(env, count, guestYourIds) {
+  env.join.destroy();
+  env.join = null;
+  var guests = [];
+  var g = 0;
+  while (g < env.accepted.length) {
+    guests.push({ peerId: env.accepted[g].peerId, yourIds: guestYourIds[g] });
+    g++;
+  }
+  var sess = LTS.netsession.createHost({
+    settings: makeSettings(count),
+    peerTransport: env.peerT,
+    guests: guests,
+    onEvent: function () {},
+    onKick: function () {},
+    syncMode: 'strict',
+    now: function () { return env.clk.v; }
+  });
+  env.ml.pump();
+  env.sess = sess;
+  return sess;
+}
+
+// ホストハンドル + ゲストセッションを 1 netFrame ぶん進行する（stepMatch に準ずる）。
+function stepHostMatch(env, h, guest) {
+  h.tick();
+  env.ml.pump();
+  if (guest) {
+    guest.tick();
+    env.ml.pump();
+  }
+  env.clk.v += 33;
+}
+
+// ============================================================
+// M-6a 構成
+// ============================================================
+countGroup('M-6a 構成', function () {
+  LTS.rng.setSource(mulberry32(6 * 100 + 3));
+  var env = setupHostSide();
+  addGuest(env, 'g0');
+  stepJoin(env);
+  stepJoin(env);
+  var sess = startMatchCount(env, 3, [[1]]);
+  var h = LTS.match.createHost(sess);
+  check(h.kind === 'host', 'M-6a kind===host (実際=' + h.kind + ')');
+  check(h.canPause === false, 'M-6a canPause===false');
+  check(h.canRetry === false, 'M-6a canRetry===false');
+  check(h.recordsStats === false, 'M-6a recordsStats===false');
+  check(h.phase() === 'playing', 'M-6a phase===playing (実際=' + h.phase() + ')');
+  check(h.session === sess, 'M-6a session 渡した NetHostSession と同一');
+  check(h.view() === sess.view, 'M-6a view()===session.view 同一参照');
+  check(h.linkState() === 'ok', 'M-6a linkState===ok (実際=' + h.linkState() + ')');
+  check(h.hasEnded() === false, 'M-6a 開始直後 hasEnded===false');
+});
+
+// ============================================================
+// M-6b 通し試合
+// ============================================================
+countGroup('M-6b 通し試合', function () {
+  LTS.rng.setSource(mulberry32(7 * 100 + 3));
+  var env = setupHostSide();
+  addGuest(env, 'g0');
+  stepJoin(env);
+  stepJoin(env);
+  var sess = startMatchCount(env, 3, [[1]]);
+  var h = LTS.match.createHost(sess);
+  var guest = env.guests[0].guest;
+
+  // 数 tick 進める：frame が進み、view は非 null
+  stepHostMatch(env, h, guest);
+  stepHostMatch(env, h, guest);
+  check(sess.state.frame > 0, 'M-6b frame>0 (実際=' + sess.state.frame + ')');
+  check(h.view() !== null, 'M-6b view() 非 null');
+  check(h.view() === sess.view, 'M-6b view()===session.view 同一参照');
+  check(h.linkState() === 'ok', 'M-6b linkState===ok (実際=' + h.linkState() + ')');
+
+  check(h.hasEnded() === false, 'M-6b 開始直後 hasEnded===false');
+  check(h.resultShown() === false, 'M-6b 開始直後 resultShown===false');
+
+  // 試合を最後まで進める
+  var hostEnded = false;
+  var endedExtraLoops = 0;
+  var netFrames = 0;
+  var maxFrames = 30 * 60 * 20;
+  for (var netFrame = 0; netFrame < maxFrames; netFrame++) {
+    netFrames = netFrame + 1;
+    stepHostMatch(env, h, guest);
+    if (sess.state.ended && !hostEnded) {
+      hostEnded = true;
+      endedExtraLoops = 0;
+    }
+    if (hostEnded) {
+      endedExtraLoops++;
+      if (endedExtraLoops >= 5) break;
+    }
+  }
+  check(netFrames < maxFrames, 'M-6b 終了まで到達 (netFrames=' + netFrames + ')');
+  check(sess.state.ended === true, 'M-6b 終了後 state.ended===true');
+  check(h.hasEnded() === true, 'M-6b 終了後 hasEnded===true');
+  check(h.result().aborted === false, 'M-6b 結果 aborted===false');
+  check(sess.state.winner !== null, 'M-6b ガード session.state.winner !== null (実際=' + JSON.stringify(sess.state.winner ? sess.state.winner.name : null) + ')');
+  check(h.result().winnerName === sess.state.winner.name, 'M-6b winnerName===' + JSON.stringify(sess.state.winner.name) + ' (実際=' + JSON.stringify(h.result().winnerName) + ')');
+  check(h.resultShown() === false, 'M-6b markResultShown 前 resultShown===false');
+  h.markResultShown();
+  check(h.resultShown() === true, 'M-6b markResultShown 後 resultShown===true');
+  check(sess.state.resultShown === true, 'M-6b markResultShown 後 session.state.resultShown===true');
+});
+
+// ============================================================
+// M-6c 中断（ゲスト切断 → KICK_SEC 経過後 host が kick → aborted で終了）
+// ============================================================
+countGroup('M-6c 中断', function () {
+  LTS.rng.setSource(mulberry32(7 * 100 + 3));
+  var env = setupHostSide();
+  addGuest(env, 'g0');
+  stepJoin(env);
+  stepJoin(env);
+  // count=2: ホスト側プレイヤー1人 + ゲスト1人。ゲストをキックすると参加者が1人以下になり aborted で中断する。
+  var sess = startMatchCount(env, 2, [[1]]);
+  var h = LTS.match.createHost(sess);
+
+  // 試合開始直後にゲストを切断（syncOk が二度と届かなくなる）
+  env.ml.disconnect(env.guests[0].index);
+  env.ml.pump();
+
+  // カウントダウン(90フレーム) + KICK_SEC*FPS(60tick) + 余裕 までホストだけを回す
+  var i = 0;
+  while (i < 800 && sess.state.ended !== true) {
+    h.tick();
+    env.ml.pump();
+    env.clk.v += 33;
+    i++;
+  }
+  check(sess.state.ended === true, 'M-6c 試合が終了した (ticks=' + i + ')');
+  check(sess.state.aborted === true, 'M-6c state.aborted===true (実際=' + sess.state.aborted + ')');
+  check(sess.state.winner === null, 'M-6c state.winner===null (実際=' + JSON.stringify(sess.state.winner ? sess.state.winner.name : null) + ')');
+  check(h.hasEnded() === true, 'M-6c hasEnded===true');
+  check(h.result().aborted === true, 'M-6c result().aborted===true (実際=' + h.result().aborted + ')');
+  check(h.result().winnerName === null, 'M-6c result().winnerName===null (実際=' + JSON.stringify(h.result().winnerName) + ')');
+});
+
+// ============================================================
+// M-6d destroy
+// ============================================================
+countGroup('M-6d destroy', function () {
+  LTS.rng.setSource(mulberry32(8 * 100 + 3));
+  var env = setupHostSide();
+  addGuest(env, 'g0');
+  stepJoin(env);
+  stepJoin(env);
+  var sess = startMatchCount(env, 3, [[1]]);
+  var h = LTS.match.createHost(sess);
+  var guest = env.guests[0].guest;
+
+  // destroy 前は tick で frame が進むこと
+  stepHostMatch(env, h, guest);
+  stepHostMatch(env, h, guest);
+  var frameBefore = sess.state.frame;
+  stepHostMatch(env, h, guest);
+  var frameAfterTick = sess.state.frame;
+  check(frameAfterTick > frameBefore, 'M-6d destroy 前 1tick で frame 進む (before=' + frameBefore + ' after=' + frameAfterTick + ')');
+
+  // destroy(): netsession.destroy() を呼ぶ。2 回目も例外にならない（netsession.destroy はフラグ設定のみで冪等）。
+  h.destroy();
+  var frameAtDestroy = sess.state.frame;
+  stepHostMatch(env, h, guest);
+  // netsession.destroy() 後は tick() が無効化されるため frame は変化しない
+  check(sess.state.frame === frameAtDestroy, 'M-6d destroy 後 tick でも frame 変化なし (=' + sess.state.frame + ')');
+
+  var ex = null;
+  try { h.destroy(); } catch (e) { ex = e; }
+  check(ex === null, 'M-6d 2 回目の destroy() 例外なし (実際=' + (ex ? String(ex) : 'なし') + ')');
+});
+
 console.log('検証項目数=' + checked + ' 違反=' + violations);
 if (violations === 0) {
   console.log('✔ MatchHandle OK');

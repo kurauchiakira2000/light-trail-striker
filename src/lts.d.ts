@@ -682,7 +682,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
   interface NetsessionModule { createHost(opts: NetHostSessionOptions): NetHostSession; createGuest(opts: NetGuestSessionOptions): NetGuestSession; }
 
   // マッチハンドル（段階5-9a）
-  type MatchKind = 'local' | 'guest';
+  type MatchKind = 'local' | 'guest' | 'host';
   interface MatchResult { aborted: boolean; winnerName: string | null; }
   interface MatchHandle {
     kind: MatchKind;
@@ -702,6 +702,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
   interface MatchModule {
     createLocal(session: GameSession): MatchHandle;
     createGuest(guest: NetGuestSession, opts?: GuestMatchOptions): MatchHandle;
+    createHost(session: NetHostSession): MatchHandle;
   }
 
   // PeerLink 上の Transport 実装（段階5-6a。未使用・挙動不変）

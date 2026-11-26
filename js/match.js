@@ -7,9 +7,25 @@
 window.LTS = window.LTS || {};
 LTS.match = (function () {
     'use strict';
+    // session.state に基づく hasEnded/result/resultShown/markResultShown を作成する。
+    // createLocal と createHost でまったく同じ挙動にする（M-1 / M-6 が保証）。
+    function makeStateBound(session) {
+        return {
+            hasEnded: function () { return session.state.ended; },
+            result: function () {
+                return {
+                    aborted: !!session.state.aborted,
+                    winnerName: session.state.winner ? session.state.winner.name : null
+                };
+            },
+            resultShown: function () { return session.state.resultShown; },
+            markResultShown: function () { session.state.resultShown = true; }
+        };
+    }
     // ローカル試合用ハンドルを作成する。
     // session は LTS.session.create() で作った GameSession。
     function createLocal(session) {
+        var s = makeStateBound(session);
         return {
             kind: 'local',
             canPause: true,
@@ -20,15 +36,10 @@ LTS.match = (function () {
             tick: function () { session.tick(); },
             view: function () { return session.view; },
             linkState: function () { return session.client.linkState; },
-            hasEnded: function () { return session.state.ended; },
-            result: function () {
-                return {
-                    aborted: !!session.state.aborted,
-                    winnerName: session.state.winner ? session.state.winner.name : null
-                };
-            },
-            resultShown: function () { return session.state.resultShown; },
-            markResultShown: function () { session.state.resultShown = true; },
+            hasEnded: s.hasEnded,
+            result: s.result,
+            resultShown: s.resultShown,
+            markResultShown: s.markResultShown,
             destroy: function () { }
         };
     }
@@ -82,9 +93,33 @@ LTS.match = (function () {
             destroy: function () { guest.destroy(); }
         };
     }
+    // ホスト試合用ハンドルを作成する。
+    // session は LTS.netsession.createHost() で作った NetHostSession。
+    // ホスト端末は全ゲストの試合を握っているため一時停止不可、再戦は netsession の作り直しが必要で不可、
+    // ネット対戦の戦績の扱いは後の段階で決定するため recordsStats は false。
+    function createHost(session) {
+        var s = makeStateBound(session);
+        return {
+            kind: 'host',
+            canPause: false,
+            canRetry: false,
+            recordsStats: false,
+            session: session,
+            phase: function () { return 'playing'; },
+            tick: function () { session.tick(); },
+            view: function () { return session.view; },
+            linkState: function () { return session.client.linkState; },
+            hasEnded: s.hasEnded,
+            result: s.result,
+            resultShown: s.resultShown,
+            markResultShown: s.markResultShown,
+            destroy: function () { session.destroy(); }
+        };
+    }
     return {
         createLocal: createLocal,
-        createGuest: createGuest
+        createGuest: createGuest,
+        createHost: createHost
     };
 })();
 //# sourceMappingURL=match.js.map
