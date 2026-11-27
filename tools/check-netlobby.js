@@ -1,0 +1,1138 @@
+// tools/check-netlobby.js — src/netlobby.ts（段階5-10b-2a）の契約テスト（偽 PeerJS ネットワーク上）
+// 使い方: node tools/check-netlobby.js
+// src / js / index.html / 他の tools は変更しない。tools/check-netlobby.js のみ変更。
+'use strict';
+
+const path = require('path');
+const netsim = require('./netsim');
+netsim.loadLTS();
+require(path.join(__dirname, '..', 'js', 'peerlink.js'));
+require(path.join(__dirname, '..', 'js', 'peertransport.js'));
+require(path.join(__dirname, '..', 'js', 'netjoin.js'));
+require(path.join(__dirname, '..', 'js', 'netmux.js'));
+require(path.join(__dirname, '..', 'js', 'netsession.js'));
+require(path.join(__dirname, '..', 'js', 'netlobby.js'));
+const fakepeer = require('./fakepeer');
+const { mulberry32 } = netsim;
+
+var FakePeer = fakepeer.FakePeer;
+var pump = fakepeer.pump;
+var dropSignaling = fakepeer.dropSignaling;
+
+var C = LTS.config;
+
+var violations = 0;
+var checked = 0;
+
+function check(cond, msg) {
+  checked++;
+  if (!cond) {
+    violations++;
+    if (violations <= 20) {
+      console.log('✘ ' + msg);
+    }
+  }
+}
+
+function countGroup(desc, fn) {
+  var before = checked;
+  fn();
+  var n = checked - before;
+  if (n === 0) {
+    console.log('✘ [ガード] ' + desc + ': 件数が0です');
+    violations++;
+  }
+  console.log(desc + ' 件数=' + n);
+  return n;
+}
+
+function makeSettings(count) {
+  var players = [];
+  var i = 0;
+  while (i < count) {
+    players.push({ name: 'CPU-' + (i + 1), colorIdx: i, control: 'arrows', isHuman: false });
+    i = i + 1;
+  }
+  return { count: count, showPersonality: false, players: players };
+}
+
+// ゲスト側を接続して join まで完了させる（P-11 パターン：peerlink.connect + createClientTransport + netsession.createGuest）
+function connectGuest(lobbyRoomId, clk, name, version) {
+  var guestConn = null;
+  LTS.peerlink.connect({
+    hostId: lobbyRoomId,
+    Peer: FakePeer,
+    onOpen: function (conn) { guestConn = conn; },
+    onError: function (e) { console.log('guest onError ' + String(e)); }
+  });
+  // peerlink.connect は非同期：onOpen が呼ばれるまで pump を繰り返す
+  var wait = 0;
+  while (guestConn === null && wait < 50) {
+    pump();
+    wait = wait + 1;
+  }
+  var transport = LTS.peertransport.createClientTransport({ conn: guestConn });
+  var results = [];
+  var session = LTS.netsession.createGuest({
+    transport: transport,
+    name: name,
+    version: version !== undefined ? version : C.GAME_VERSION,
+    now: function () { return clk.v; },
+    onJoinResult: function (r) { results.push(r); },
+    onEvent: function () {}
+  });
+  return { conn: guestConn, transport: transport, session: session, results: results };
+}
+
+// ロビーとゲストを step 進める（join フェーズ）
+function stepJoinPhase(lobby, guests, clk, maxSteps) {
+  var steps = 0;
+  while (steps < maxSteps) {
+    pump();
+    lobby.tick();
+    var g = 0;
+    while (g < guests.length) {
+      if (guests[g].session) { guests[g].session.tick(); }
+      g = g + 1;
+    }
+    pump();
+    clk.v = clk.v + 33;
+    steps = steps + 1;
+    var allOk = true;
+    var g2 = 0;
+    while (g2 < guests.length) {
+      if (guests[g2].results.length === 0 || guests[g2].results[0].ok !== true) { allOk = false; }
+      g2 = g2 + 1;
+    }
+    if (allOk && guests.length > 0) { break; }
+  }
+  return steps;
+}
+
+// ============================================================
+// L-2 ID 重複
+// ============================================================
+countGroup('L-2 ID 重複', function () {
+  var clk = { v: 0 };
+
+  // host1 作成前の FakePeer インスタンス数（host1 のピア特定用）
+  var instancesBeforeHost1 = fakepeer.net.instances.length;
+
+  var host1 = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(host1.state().status === 'open', 'L-2a host1 open (実際=' + host1.state().status + ')');
+  check(host1.state().roomId === 'LTS-AAAA', 'L-2a host1 roomId=LTS-AAAA (実際=' + String(host1.state().roomId) + ')');
+
+  var randVals2 = [0, 0, 0, 0, 0.04, 0.04, 0.04, 0.04];
+  var randIdx2 = 0;
+
+  // host2 作成前の FakePeer インスタンス数（重複 ID ピア特定用）
+  var instancesBeforeHost2 = fakepeer.net.instances.length;
+
+  var host2 = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () {
+      var v = randVals2[randIdx2];
+      randIdx2 = randIdx2 + 1;
+      return v;
+    },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump(); pump();
+  check(host2.state().status === 'open', 'L-2b retry 後 status=open (実際=' + host2.state().status + ')');
+  check(host2.state().roomId === 'LTS-CCCC', 'L-2b roomId=LTS-CCCC (実際=' + String(host2.state().roomId) + ')');
+
+  // L-2b 追加: host2 の最初の試行で重複した 'LTS-AAAA' ピア（net.peers に登録されなかったもの）が
+  // linkHandle.destroy() により destroyed===true になっていること
+  var dupPeers = [];
+  var ii = instancesBeforeHost2;
+  while (ii < fakepeer.net.instances.length) {
+    var inst = fakepeer.net.instances[ii];
+    if (inst.id === 'LTS-AAAA') { dupPeers.push(inst); }
+    ii = ii + 1;
+  }
+  check(dupPeers.length === 1, 'L-2b 重複 LTS-AAAA ピア件数=1 (実際=' + dupPeers.length + ')');
+  check(dupPeers[0].destroyed === true, 'L-2b 重複 LTS-AAAA ピア destroyed===true');
+
+  // host1 のピア（host1 作成前後の instances の差分）
+  var host1Peer = null;
+  var jj = instancesBeforeHost1;
+  while (jj < fakepeer.net.instances.length) {
+    if (fakepeer.net.instances[jj].id === 'LTS-AAAA') { host1Peer = fakepeer.net.instances[jj]; break; }
+    jj = jj + 1;
+  }
+  check(host1Peer !== null, 'L-2b host1 ピア特定 (id=LTS-AAAA)');
+  check(host1Peer.destroyed === false, 'L-2b host1 ピア destroyed===false');
+  check(fakepeer.net.peers['LTS-AAAA'] === host1Peer, 'L-2b net.peers[LTS-AAAA] は host1 のピア');
+
+  // host2 の再試行（重複 ID のリンク破棄）後でも host1（LTS-AAAA）にゲストが参加できること。
+  // fakepeer.js の destroy 修正（重複 ID ピアの destroy が先行ピアの登録を消さない）を確認する。
+  var h1guest = connectGuest(host1.state().roomId, clk, 'h1guest');
+  var h1steps = stepJoinPhase(host1, [h1guest], clk, 200);
+  check(h1guest.results.length === 1 && h1guest.results[0].ok === true, 'L-2e host1 ゲスト join 成功 (steps=' + h1steps + ')');
+  check(host1.state().guests.length === 1, 'L-2e host1 ゲスト参加後 guests 1件 (実際=' + host1.state().guests.length + ')');
+
+  // ROOM_CODE_CHARS の手計算（26文字：'ACDEFGHJKLMNPQRTUVWXY34679'）。
+  // 0   → Math.floor(0   * 26) = 0 → 'A' → LTS-AAAA
+  // 0.04 → Math.floor(0.04 * 26) = 1 → 'C' → LTS-CCCC
+  // 0.12 → Math.floor(0.12 * 26) = 3 → 'E' → LTS-EEEE
+  // 0.16 → Math.floor(0.16 * 26) = 4 → 'F' → LTS-FFFF
+  // 0.20 → Math.floor(0.20 * 26) = 5 → 'G' → LTS-GGGG
+  // 期待値は実測と一致（console.log での確認は最終版から除去）。
+
+  // 3 つ目のホスト：3 つの異なる重複 ID で 3 回失敗 → failed / unavailable-id
+  // 別の ID 群を使うことで、先行ホストの destroy 副作用による ID 空きを避ける
+  var blockerE = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0.12; }, // index 3 → 'E' → 'LTS-EEEE'
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  var blockerF = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0.16; }, // index 4 → 'F' → 'LTS-FFFF'
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  var blockerG = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0.20; }, // index 5 → 'G' → 'LTS-GGGG'
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump(); pump();
+  check(blockerE.state().status === 'open', 'L-2c blockerE open (実際=' + blockerE.state().status + ')');
+  check(blockerF.state().status === 'open', 'L-2c blockerF open (実際=' + blockerF.state().status + ')');
+  check(blockerG.state().status === 'open', 'L-2c blockerG open (実際=' + blockerG.state().status + ')');
+
+  // L-2d: ブロッカー(E=EEEE, F=FFFF)が open のうちに、重複 ID を避けて JJJJ で開設
+  // 0.12→index3='E'(EEEE=blockerE と重複)、0.16→index4='F'(FFFF=blockerF と重複)、
+  // 0.28→index7='J'(JJJJ は未使用) → 3 回目で成功
+  // ROOM_CODE_CHARS='ACDEFGHJKLMNPQRTUVWXY34679'(26文字)、ROOM_CODE_LEN=4
+  //   0.12: Math.floor(0.12*26)=3 → 'E'
+  //   0.16: Math.floor(0.16*26)=4 → 'F'
+  //   0.28: Math.floor(0.28*26)=7 → 'J'
+  var randVals4 = [0.12, 0.12, 0.12, 0.12, 0.16, 0.16, 0.16, 0.16, 0.28, 0.28, 0.28, 0.28];
+  var randIdx4 = 0;
+  var host4 = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () {
+      var v = randVals4[randIdx4];
+      randIdx4 = randIdx4 + 1;
+      return v;
+    },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump(); pump(); pump(); pump(); pump();
+  check(host4.state().status === 'open', 'L-2d retry 後 status=open (実際=' + host4.state().status + ')');
+  check(host4.state().roomId === 'LTS-JJJJ', 'L-2d roomId=LTS-JJJJ (実際=' + String(host4.state().roomId) + ')');
+
+  var randVals3 = [0.12, 0.12, 0.12, 0.12, 0.16, 0.16, 0.16, 0.16, 0.20, 0.20, 0.20, 0.20];
+  var randIdx3 = 0;
+  var host3 = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () {
+      var v = randVals3[randIdx3];
+      randIdx3 = randIdx3 + 1;
+      return v;
+    },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  // 各失敗→リトライ→新規エラー を配送するため複数回 pump
+  pump(); pump(); pump(); pump(); pump(); pump();
+  check(host3.state().status === 'failed', 'L-2c 3 回失敗後 status=failed (実際=' + host3.state().status + ')');
+  check(host3.state().error === 'unavailable-id', 'L-2c error=unavailable-id (実際=' + String(host3.state().error) + ')');
+  check(randIdx3 === 12, 'L-2c random 呼び出し回数=12 (実際=' + randIdx3 + ')');
+
+  host1.destroy();
+  host2.destroy();
+  blockerE.destroy();
+  blockerF.destroy();
+  blockerG.destroy();
+  host3.destroy();
+  host4.destroy();
+});
+
+// ============================================================
+// L-3 参加
+// ============================================================
+countGroup('L-3 参加', function () {
+  var clk = { v: 0 };
+  var changeCount = 0;
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () { changeCount = changeCount + 1; }
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'L-3 status=open (実際=' + lobby.state().status + ')');
+
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  var steps = stepJoinPhase(lobby, [g0], clk, 200);
+  check(g0.results.length === 1 && g0.results[0].ok === true, 'L-3 ゲスト0 join 成功 (steps=' + steps + ')');
+  check(lobby.state().guests.length === 1, 'L-3 ゲスト0 後 guests 1件 (実際=' + lobby.state().guests.length + ')');
+  check(lobby.state().guests[0].peerId === 100 && lobby.state().guests[0].name === 'g0', 'L-3 guests[0]={peerId:100,name:\"g0\"} (実際=' + JSON.stringify(lobby.state().guests[0]) + ')');
+  check(changeCount >= 1, 'L-3 onChange 呼ばれた (回数=' + changeCount + ')');
+
+  var g1 = connectGuest(lobby.state().roomId, clk, 'g1');
+  steps = stepJoinPhase(lobby, [g0, g1], clk, 200);
+  check(g1.results.length === 1 && g1.results[0].ok === true, 'L-3 ゲスト1 join 成功');
+  check(lobby.state().guests.length === 2, 'L-3 ゲスト1 後 guests 2件 (実際=' + lobby.state().guests.length + ')');
+  check(lobby.state().guests[1].peerId === 101 && lobby.state().guests[1].name === 'g1', 'L-3 guests[1]={peerId:101,name:\"g1\"} (実際=' + JSON.stringify(lobby.state().guests[1]) + ')');
+  check(lobby.state().guests[0].name === 'g0' && lobby.state().guests[1].name === 'g1', 'L-3 受理順 g0→g1');
+
+  var clk2 = { v: 0 };
+  var lobby2 = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk2.v; },
+    random: function () { return 0.04; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g2 = connectGuest(lobby2.state().roomId, clk2, 'g2');
+  steps = stepJoinPhase(lobby2, [g2], clk2, 200);
+  check(lobby2.state().guests.length === 1, 'L-3 maxGuests=1 ゲスト0 後 guests 1件');
+
+  var g3 = connectGuest(lobby2.state().roomId, clk2, 'g3');
+  steps = stepJoinPhase(lobby2, [g2, g3], clk2, 200);
+  check(lobby2.state().guests.length === 1, 'L-3 maxGuests=1 ゲスト1 後 guests 1件のまま (実際=' + lobby2.state().guests.length + ')');
+  check(g3.results.length === 1 && g3.results[0].ok === false && g3.results[0].reason === 'full', 'L-3 ゲスト1 reason=full (実際=' + JSON.stringify(g3.results[0]) + ')');
+
+  lobby.destroy();
+  lobby2.destroy();
+});
+
+// ============================================================
+// L-3b スナップショット不変
+// ============================================================
+countGroup('L-3b スナップショット不変', function () {
+  var clk = { v: 0 };
+  var changeCount = 0;
+  var refs = [];   // { ref: object, json: string } の配列
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function (s) {
+      changeCount = changeCount + 1;
+      refs.push({ ref: s, json: JSON.stringify(s) });
+    }
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'L-3b status=open (実際=' + lobby.state().status + ')');
+
+  // g0・g1 を先に両方 connectGuest してから stepJoinPhase（2 人が同じ pump で受理）
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = connectGuest(lobby.state().roomId, clk, 'g1');
+  var steps = stepJoinPhase(lobby, [g0, g1], clk, 200);
+  check(g0.results.length === 1 && g0.results[0].ok === true, 'L-3b ゲスト0 join 成功');
+  check(g1.results.length === 1 && g1.results[0].ok === true, 'L-3b ゲスト1 join 成功');
+  check(lobby.state().guests.length === 2, 'L-3b guests 2件 (実際=' + lobby.state().guests.length + ')');
+
+  // 記録した各参照を再度 JSON.stringify して、記録時と一致すること（全件を 1 つの check で比較）
+  var allMatch = true;
+  var r = 0;
+  while (r < refs.length) {
+    if (JSON.stringify(refs[r].ref) !== refs[r].json) { allMatch = false; break; }
+    r = r + 1;
+  }
+  check(allMatch, 'L-3b onChange 引数のオブジェクトは記録時に不変 (全' + refs.length + '件比較)');
+  check(refs.length >= 1, 'L-3b onChange 呼び出し件数 1 件以上 (実際=' + refs.length + ')');
+
+  lobby.destroy();
+});
+
+// ============================================================
+// L-1 開設
+// ============================================================
+countGroup('L-1 開設', function () {
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  check(lobby.state().status === 'opening', 'L-1 直後 status=opening (実際=' + lobby.state().status + ')');
+  check(lobby.state().roomId === null, 'L-1 直後 roomId=null');
+  check(lobby.state().error === null, 'L-1 直後 error=null');
+  check(lobby.state().guests.length === 0, 'L-1 直後 guests=0');
+  pump();
+  check(lobby.state().status === 'open', 'L-1 pump 後 status=open (実際=' + lobby.state().status + ')');
+  check(lobby.state().roomId === 'LTS-AAAA', 'L-1 roomId=LTS-AAAA (実際=' + String(lobby.state().roomId) + ')');
+  // 'LTS-AAAA' との一致が /^LTS-.../ パターンを内包するため、個別のパターン check は削除（L-1a に残す）
+  lobby.destroy();
+});
+
+countGroup('L-1a 固定 random で ID 決定', function () {
+  var clk = { v: 0 };
+  var r = mulberry32(1);
+  var lobbyA = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return r(); },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump();
+  check(lobbyA.state().status === 'open', 'L-1a status=open (実際=' + lobbyA.state().status + ')');
+  var roomIdA = lobbyA.state().roomId;
+  var prefixOk = roomIdA !== null && roomIdA.indexOf(C.ROOM_CODE_PREFIX) === 0;
+  var rest = prefixOk ? roomIdA.slice(C.ROOM_CODE_PREFIX.length) : '';
+  var lenOk = rest.length === C.ROOM_CODE_LEN;
+  var charsOk = true;
+  var ci = 0;
+  while (ci < rest.length) {
+    if (C.ROOM_CODE_CHARS.indexOf(rest.charAt(ci)) === -1) { charsOk = false; break; }
+    ci = ci + 1;
+  }
+  check(prefixOk && lenOk && charsOk, 'L-1a roomId 定義ベース検証 (実際=' + String(roomIdA) + ')');
+  var idA = lobbyA.state().roomId;
+  lobbyA.destroy();
+  pump(); // destroy の close イベントを配送
+
+  // 同じ seed で再度開設すると同じ ID になる（決定性）
+  var r2 = mulberry32(1);
+  var lobbyB = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return r2(); },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump();
+  check(lobbyB.state().roomId === idA, 'L-1a 同一 seed で同じ ID (期待=' + String(idA) + ' 実際=' + String(lobbyB.state().roomId) + ')');
+  lobbyB.destroy();
+});
+
+// ============================================================
+// L-4 ロビー離脱
+// ============================================================
+countGroup('L-4 ロビー離脱', function () {
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'L-4 status=open (実際=' + lobby.state().status + ')');
+
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  var steps = stepJoinPhase(lobby, [g0], clk, 200);
+  check(lobby.state().guests.length === 1, 'L-4 参加後 guests 1件');
+
+  g0.conn.close();
+  pump();
+  lobby.tick();
+  pump();
+
+  check(lobby.state().guests.length === 0, 'L-4 切断後 guests 0件 (実際=' + lobby.state().guests.length + ')');
+
+  lobby.destroy();
+});
+
+// ============================================================
+// L-4c 開始条件エラー後の離脱で error 消去
+// ============================================================
+countGroup('L-4c 開始条件エラー後の離脱で error 消去', function () {
+  var clk = { v: 0 };
+  var lastArg = null;
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function (s) { lastArg = s; }
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'L-4c status=open (実際=' + lobby.state().status + ')');
+
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = connectGuest(lobby.state().roomId, clk, 'g1');
+  stepJoinPhase(lobby, [g0, g1], clk, 200);
+  check(lobby.state().guests.length === 2, 'L-4c guests 2件');
+
+  var sess = lobby.start(makeSettings(2));
+  check(sess === null, 'L-4c start null (makeSettings(2) ゲスト2人)');
+  check(lobby.state().error === 'too-many-guests', 'L-4c error=too-many-guests (実際=' + String(lobby.state().error) + ')');
+  check(lastArg.error === 'too-many-guests', 'L-4c onChange 最後の引数 error=too-many-guests');
+
+  g1.conn.close();
+  pump();
+  lobby.tick();
+  pump();
+
+  check(lobby.state().guests.length === 1, 'L-4c g1 切断後 guests 1件 (実際=' + lobby.state().guests.length + ')');
+  check(lobby.state().error === null, 'L-4c g1 切断後 error=null (実際=' + String(lobby.state().error) + ')');
+  check(lastArg.error === null, 'L-4c onChange 最後の引数 error=null (実際=' + String(lastArg.error) + ')');
+
+  lobby.destroy();
+});
+
+// ============================================================
+// L-4d 状態の参照の安定
+// ============================================================
+countGroup('L-4d 状態の参照の安定', function () {
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'L-4d status=open (実際=' + lobby.state().status + ')');
+
+  var s = lobby.state();
+  lobby.tick();
+  check(lobby.state() === s, 'L-4d ゲスト0人 tick 後 state() 参照不変');
+
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  stepJoinPhase(lobby, [g0], clk, 200);
+  check(lobby.state().guests.length === 1, 'L-4d g0 後 guests 1件');
+  check(lobby.state() !== s, 'L-4d join 後 state() 別オブジェクト');
+
+  lobby.destroy();
+});
+
+// ============================================================
+// L-4b maxGuests=1：切断後は別ゲストが参加できる
+// ============================================================
+countGroup('L-4b maxGuests=1 再参加', function () {
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'L-4b status=open (実際=' + lobby.state().status + ')');
+
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  var steps = stepJoinPhase(lobby, [g0], clk, 200);
+  check(g0.results.length === 1 && g0.results[0].ok === true, 'L-4b ゲスト0 join 成功 (steps=' + steps + ')');
+  check(lobby.state().guests.length === 1, 'L-4b ゲスト0 後 guests 1件');
+
+  g0.conn.close();
+  pump();
+  lobby.tick();
+  pump();
+  check(lobby.state().guests.length === 0, 'L-4b 切断後 guests 0件 (実際=' + lobby.state().guests.length + ')');
+
+  var g1 = connectGuest(lobby.state().roomId, clk, 'g1');
+  steps = stepJoinPhase(lobby, [g1], clk, 200);
+  check(g1.results.length === 1 && g1.results[0].ok === true, 'L-4b ゲスト1 join 成功 (steps=' + steps + ')');
+  check(lobby.state().guests.length === 1, 'L-4b ゲスト1 後 guests 1件 (実際=' + lobby.state().guests.length + ')');
+  check(lobby.state().guests[0].name === 'g1', 'L-4b guests[0].name===g1 (実際=' + String(lobby.state().guests[0].name) + ')');
+
+  lobby.destroy();
+});
+
+// ============================================================
+// L-5 開始
+// ============================================================
+countGroup('L-5 開始', function () {
+  // LTS.rng を固定（CPU プレイヤーの行動を決定的）。seed は勝者が確定するものを採用（seed=1, winner=0）。
+  // 試した seed 1..30 のうち引き分け（winner===null）だったもの: 7, 10, 11, 17, 25, 27, 28。
+  LTS.rng.setSource(mulberry32(1));
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'L-5 status=open (実際=' + lobby.state().status + ')');
+
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = connectGuest(lobby.state().roomId, clk, 'g1');
+  var steps = stepJoinPhase(lobby, [g0, g1], clk, 200);
+  check(g0.results.length === 1 && g0.results[0].ok === true, 'L-5 ゲスト0 join 成功');
+  check(g1.results.length === 1 && g1.results[0].ok === true, 'L-5 ゲスト1 join 成功');
+  check(lobby.state().guests.length === 2, 'L-5 guests 2件');
+
+  var settings = makeSettings(4);
+  var settingsJsonBefore = JSON.stringify(settings);
+
+  var sess = lobby.start(settings);
+  check(sess !== null, 'L-5 start セッション非 null');
+  check(lobby.state().status === 'playing', 'L-5 start 後 status=playing (実際=' + lobby.state().status + ')');
+  check(JSON.stringify(settings) === settingsJsonBefore, 'L-5 settings 未変更 (呼び出し前後の JSON 一致)');
+
+  pump();
+
+  var maxLoops = 30 * 60 * 20;
+  var loops = 0;
+  var hostEnded = false;
+  var endedExtra = 0;
+  var guest0Playing = false;
+  var guest1Playing = false;
+  while (loops < maxLoops) {
+    pump();
+    sess.tick();
+    pump();
+    if (g0.session) { g0.session.tick(); }
+    if (g1.session) { g1.session.tick(); }
+    pump();
+    clk.v = clk.v + 33;
+    loops = loops + 1;
+    if (g0.session && g0.session.status() === 'playing') { guest0Playing = true; }
+    if (g1.session && g1.session.status() === 'playing') { guest1Playing = true; }
+    if (sess.state.ended && !hostEnded) { hostEnded = true; endedExtra = 0; }
+    if (hostEnded) {
+      endedExtra = endedExtra + 1;
+      if (endedExtra >= 5) { break; }
+    }
+  }
+  check(loops < maxLoops, 'L-5 timedOut にならない (loops=' + loops + ')');
+  check(guest0Playing === true, 'L-5 ゲスト0 playing ステップが存在');
+  check(guest1Playing === true, 'L-5 ゲスト1 playing ステップが存在');
+  check(g0.session.view() !== null && g0.session.view().ended === true, 'L-5 ゲスト0 view().ended===true');
+  check(g1.session.view() !== null && g1.session.view().ended === true, 'L-5 ゲスト1 view().ended===true');
+  check(sess.state.winner !== null, 'L-5 ホスト winner !== null (実際=' + JSON.stringify(sess.state.winner ? sess.state.winner.id : null) + ')');
+  check(g0.session.client().winnerId === sess.state.winner.id, 'L-5 ゲスト0 winnerId===' + (sess.state.winner ? sess.state.winner.id : null) + ' (実際=' + g0.session.client().winnerId + ')');
+  check(g1.session.client().winnerId === sess.state.winner.id, 'L-5 ゲスト1 winnerId===' + (sess.state.winner ? sess.state.winner.id : null) + ' (実際=' + g1.session.client().winnerId + ')');
+
+  check(g0.session.view() !== null, 'L-5 ゲスト0 view 非 null (実際=' + String(g0.session.view()) + ')');
+  var v = g0.session.view();
+  check(JSON.stringify(g0.session.client().yourIds) === JSON.stringify([1]), 'L-5 ゲスト0 yourIds=[1] (実際=' + JSON.stringify(g0.session.client().yourIds) + ')');
+  check(JSON.stringify(g1.session.client().yourIds) === JSON.stringify([2]), 'L-5 ゲスト1 yourIds=[2] (実際=' + JSON.stringify(g1.session.client().yourIds) + ')');
+  check(v.players[1].name === 'g0', 'L-5 view.players[1].name===\"g0\" (実際=' + String(v.players[1].name) + ')');
+  check(v.players[2].name === 'g1', 'L-5 view.players[2].name===\"g1\" (実際=' + String(v.players[2].name) + ')');
+  check(v.players[0].name === 'CPU-1', 'L-5 view.players[0].name===\"CPU-1\" (実際=' + String(v.players[0].name) + ')');
+  check(v.players[1].isHuman === true, 'L-5 view.players[1].isHuman===true (実際=' + v.players[1].isHuman + ')');
+  check(v.players[2].isHuman === true, 'L-5 view.players[2].isHuman===true (実際=' + v.players[2].isHuman + ')');
+  check(v.players[0].isHuman === false, 'L-5 view.players[0].isHuman===false (実際=' + v.players[0].isHuman + ')');
+  check(v.players[3].isHuman === false, 'L-5 view.players[3].isHuman===false (実際=' + v.players[3].isHuman + ')');
+  check(v.players[3].name === 'CPU-4', 'L-5 view.players[3].name===\"CPU-4\" (実際=' + String(v.players[3].name) + ')');
+
+  lobby.destroy();
+});
+
+// ============================================================
+// L-6 開始条件
+// ============================================================
+countGroup('L-6 開始条件', function () {
+  var clk = { v: 0 };
+
+  (function () {
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    check(lobby.state().status === 'open', 'L-6a status=open (実際=' + lobby.state().status + ')');
+    var sess = lobby.start(makeSettings(4));
+    check(sess === null, 'L-6a start null (ゲスト0 人)');
+    check(lobby.state().error === 'no-guests', 'L-6a error=no-guests (実際=' + String(lobby.state().error) + ')');
+    check(lobby.state().status === 'open', 'L-6a status は open のまま (実際=' + lobby.state().status + ')');
+    lobby.destroy();
+  })();
+
+  (function () {
+    var clk2 = { v: 0 };
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk2.v; },
+      random: function () { return 0.04; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var g0 = connectGuest(lobby.state().roomId, clk2, 'g0');
+    var g1 = connectGuest(lobby.state().roomId, clk2, 'g1');
+    stepJoinPhase(lobby, [g0, g1], clk2, 200);
+    check(lobby.state().guests.length === 2, 'L-6b guests 2件');
+    var sess = lobby.start(makeSettings(2));
+    check(sess === null, 'L-6b start null (count=2 ゲスト2人)');
+    check(lobby.state().error === 'too-many-guests', 'L-6b error=too-many-guests (実際=' + String(lobby.state().error) + ')');
+    check(lobby.state().status === 'open', 'L-6b status は open のまま (実際=' + lobby.state().status + ')');
+    lobby.destroy();
+  })();
+
+  (function () {
+    var clk3 = { v: 0 };
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk3.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    lobby.destroy();
+    var sess = lobby.start(makeSettings(4));
+    check(sess === null, 'L-6c start null (destroy 後)');
+    check(lobby.state().error === 'closed', 'L-6c error=closed (実際=' + String(lobby.state().error) + ')');
+  })();
+
+  (function () {
+    var clk4 = { v: 0 };
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk4.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var g0 = connectGuest(lobby.state().roomId, clk4, 'g0');
+    stepJoinPhase(lobby, [g0], clk4, 200);
+    check(lobby.state().guests.length === 1, 'L-6d ゲスト0 後 guests 1件');
+
+    LTS.rng.setSource(mulberry32(2));
+    var sess = lobby.start(makeSettings(3));
+    check(sess !== null, 'L-6d start 成功');
+    check(lobby.state().status === 'playing', 'L-6d status=playing');
+
+    // peerT.lock() 後なので新規接続は拒否される（onOpen が呼ばれず guestConn が null のまま）
+    var gNewConn = null;
+    var gNewErr = null;
+    LTS.peerlink.connect({
+      hostId: lobby.state().roomId,
+      Peer: FakePeer,
+      onOpen: function (conn) { gNewConn = conn; },
+      onError: function (e) { gNewErr = e; }
+    });
+    var wait = 0;
+    while (gNewConn === null && gNewErr === null && wait < 50) {
+      pump();
+      wait = wait + 1;
+    }
+    // guests は 1 件のまま（新しいゲストは受理されない）
+    check(lobby.state().guests.length === 1, 'L-6d lock 後 guests は 1 件のまま (実際=' + lobby.state().guests.length + ')');
+    check(gNewConn === null, 'L-6d 新規接続 onOpen 未呼出 (gNewConn===' + String(gNewConn === null) + ')');
+    check(gNewErr !== null && gNewErr.type === 'closed', 'L-6d 新規接続 onError type=closed (実際=' + JSON.stringify(gNewErr) + ')');
+
+    lobby.destroy();
+  })();
+
+  (function () {
+    var clk5 = { v: 0 };
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk5.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    check(lobby.state().status === 'open', 'L-6e status=open (実際=' + lobby.state().status + ')');
+
+    // ゲスト0人で start → error 'no-guests'
+    var sess = lobby.start(makeSettings(4));
+    check(sess === null, 'L-6e start null (ゲスト0 人)');
+    check(lobby.state().error === 'no-guests', 'L-6e error=no-guests (実際=' + String(lobby.state().error) + ')');
+
+    // g0 が join → state().error===null（status 'open'）
+    var g0 = connectGuest(lobby.state().roomId, clk5, 'g0');
+    var steps = stepJoinPhase(lobby, [g0], clk5, 200);
+    check(g0.results.length === 1 && g0.results[0].ok === true, 'L-6e g0 join 成功');
+    check(lobby.state().error === null, 'L-6e join 後 error=null (実際=' + String(lobby.state().error) + ')');
+    check(lobby.state().status === 'open', 'L-6e join 後 status=open');
+
+    // start(makeSettings(3)) が成功 → status 'playing' かつ state().error===null
+    LTS.rng.setSource(mulberry32(5));
+    var sess2 = lobby.start(makeSettings(3));
+    check(sess2 !== null, 'L-6e start 成功');
+    check(lobby.state().status === 'playing', 'L-6e status=playing (実際=' + lobby.state().status + ')');
+    check(lobby.state().error === null, 'L-6e start 後 error=null (実際=' + String(lobby.state().error) + ')');
+
+    lobby.destroy();
+  })();
+
+  (function () {
+    var clk6 = { v: 0 };
+    var changeCount = 0;
+    var lastArg = null;
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk6.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function (s) { changeCount = changeCount + 1; lastArg = s; }
+    });
+    pump(); pump();
+    check(lobby.state().status === 'open', 'L-6f status=open (実際=' + lobby.state().status + ')');
+
+    // ゲスト0人で start → onChange が 1 回増え、最後の引数の error==='no-guests'
+    var countBefore = changeCount;
+    lobby.start(makeSettings(4));
+    check(changeCount === countBefore + 1, 'L-6f start 失敗で onChange 1回増 (前=' + countBefore + ' 後=' + changeCount + ')');
+    check(lastArg.error === 'no-guests', 'L-6f start 失敗時 error=no-guests (実際=' + String(lastArg.error) + ')');
+
+    // g0 が join した後で start 成功 → onChange が増え、最後の引数の status==='playing'
+    var g0 = connectGuest(lobby.state().roomId, clk6, 'g0');
+    stepJoinPhase(lobby, [g0], clk6, 200);
+    check(lobby.state().guests.length === 1, 'L-6f g0 後 guests 1件');
+
+    LTS.rng.setSource(mulberry32(6));
+    var sess = lobby.start(makeSettings(3));
+    check(sess !== null, 'L-6f start 成功');
+    check(lobby.state().status === 'playing', 'L-6f status=playing (実際=' + lobby.state().status + ')');
+    check(changeCount > countBefore + 1, 'L-6f start 成功で onChange 増 (回数=' + changeCount + ')');
+    check(lastArg.status === 'playing', 'L-6f start 成功時 status=playing (実際=' + lastArg.status + ')');
+
+    // destroy 後に start を呼んでも、onChange の件数が増えない（emitChange の destroyed ガード）
+    lobby.destroy();
+    var countAtDestroy = changeCount;
+    lobby.start(makeSettings(3));
+    check(changeCount === countAtDestroy, 'L-6f destroy 後 start でも onChange 件数不変 (回数=' + changeCount + ')');
+
+    lobby.destroy();
+  })();
+});
+
+// ============================================================
+// L-6g 設定変更後の再 start（ゲスト一覧不変）
+// ============================================================
+countGroup('L-6g 設定変更後の再 start', function () {
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'L-6g status=open (実際=' + lobby.state().status + ')');
+
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = connectGuest(lobby.state().roomId, clk, 'g1');
+  var steps = stepJoinPhase(lobby, [g0, g1], clk, 200);
+  check(lobby.state().guests.length === 2, 'L-6g guests 2件');
+
+  var sess = lobby.start(makeSettings(2));
+  check(sess === null, 'L-6g start null (makeSettings(2) ゲスト2人)');
+  check(lobby.state().error === 'too-many-guests', 'L-6g error=too-many-guests (実際=' + String(lobby.state().error) + ')');
+  check(lobby.state().status === 'open', 'L-6g status は open のまま (実際=' + lobby.state().status + ')');
+
+  LTS.rng.setSource(mulberry32(7));
+  var sess2 = lobby.start(makeSettings(4));
+  check(sess2 !== null, 'L-6g start 成功');
+  check(lobby.state().status === 'playing', 'L-6g status=playing (実際=' + lobby.state().status + ')');
+  check(lobby.state().error === null, 'L-6g start 後 error=null (実際=' + String(lobby.state().error) + ')');
+
+  lobby.destroy();
+});
+
+// ============================================================
+// L-6h not-open
+// ============================================================
+countGroup('L-6h not-open', function () {
+  var clkA = { v: 0 };
+  var lobbyA = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clkA.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  check(lobbyA.state().status === 'opening', 'L-6h(a) status=opening (実際=' + lobbyA.state().status + ')');
+  var sessA = lobbyA.start(makeSettings(4));
+  check(sessA === null, 'L-6h(a) start null (opening)');
+  check(lobbyA.state().error === 'not-open', 'L-6h(a) error=not-open (実際=' + String(lobbyA.state().error) + ')');
+  check(lobbyA.state().status === 'opening', 'L-6h(a) status は opening のまま (実際=' + lobbyA.state().status + ')');
+  lobbyA.destroy();
+
+  var clkB = { v: 0 };
+  var lobbyB = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clkB.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = connectGuest(lobbyB.state().roomId, clkB, 'g0');
+  var steps = stepJoinPhase(lobbyB, [g0], clkB, 200);
+  LTS.rng.setSource(mulberry32(8));
+  var sessB = lobbyB.start(makeSettings(4));
+  check(sessB !== null, 'L-6h(b) 1 回目 start 成功');
+  check(lobbyB.state().status === 'playing', 'L-6h(b) status=playing (実際=' + lobbyB.state().status + ')');
+
+  var sessB2 = lobbyB.start(makeSettings(4));
+  check(sessB2 === null, 'L-6h(b) 2 回目 start null (playing)');
+  check(lobbyB.state().error === 'not-open', 'L-6h(b) error=not-open (実際=' + String(lobbyB.state().error) + ')');
+  check(lobbyB.state().status === 'playing', 'L-6h(b) status は playing のまま (実際=' + lobbyB.state().status + ')');
+
+  lobbyB.destroy();
+});
+
+// ============================================================
+// L-6i tick の合間にゲストが抜けた後の start
+// ============================================================
+countGroup('L-6i tick の合間にゲストが抜けた後の start', function () {
+  var clkA = { v: 0 };
+  var lobbyA = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clkA.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = connectGuest(lobbyA.state().roomId, clkA, 'g0');
+  var g1 = connectGuest(lobbyA.state().roomId, clkA, 'g1');
+  var steps = stepJoinPhase(lobbyA, [g0, g1], clkA, 200);
+  check(lobbyA.state().guests.length === 2, 'L-6i(a) guests 2件');
+
+  g0.conn.close();
+  pump();
+
+  LTS.rng.setSource(mulberry32(9));
+  var sessA = lobbyA.start(makeSettings(3));
+  check(sessA !== null, 'L-6i(a) start 成功');
+  check(lobbyA.state().status === 'playing', 'L-6i(a) status=playing (実際=' + lobbyA.state().status + ')');
+  check(lobbyA.state().guests.length === 1, 'L-6i(a) guests 1件 (実際=' + lobbyA.state().guests.length + ')');
+  check(lobbyA.state().guests[0].name === 'g1', 'L-6i(a) guests[0].name===g1 (実際=' + String(lobbyA.state().guests[0].name) + ')');
+  check(sessA.state.players[1].name === 'g1', 'L-6i(a) players[1].name===g1 (実際=' + String(sessA.state.players[1].name) + ')');
+  check(sessA.state.players[2].name === 'CPU-3', 'L-6i(a) players[2].name===CPU-3 (実際=' + String(sessA.state.players[2].name) + ')');
+
+  lobbyA.destroy();
+
+  var clkB = { v: 0 };
+  var lobbyB = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clkB.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0b = connectGuest(lobbyB.state().roomId, clkB, 'g0');
+  steps = stepJoinPhase(lobbyB, [g0b], clkB, 200);
+  check(lobbyB.state().guests.length === 1, 'L-6i(b) guests 1件');
+
+  g0b.conn.close();
+  pump();
+
+  var sessB = lobbyB.start(makeSettings(3));
+  check(sessB === null, 'L-6i(b) start null');
+  check(lobbyB.state().error === 'no-guests', 'L-6i(b) error=no-guests (実際=' + String(lobbyB.state().error) + ')');
+  check(lobbyB.state().status === 'open', 'L-6i(b) status は open のまま (実際=' + lobbyB.state().status + ')');
+
+  lobbyB.destroy();
+});
+
+// ============================================================
+// L-7 destroy
+// ============================================================
+countGroup('L-7 destroy', function () {
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'L-7 status=open (実際=' + lobby.state().status + ')');
+
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  var guestCloseCount = 0;
+  g0.conn.onClose(function () { guestCloseCount = guestCloseCount + 1; });
+  stepJoinPhase(lobby, [g0], clk, 200);
+  check(lobby.state().guests.length === 1, 'L-7 参加後 guests 1件');
+
+  lobby.destroy();
+  check(lobby.state().status === 'closed', 'L-7 destroy 後 status=closed (実際=' + lobby.state().status + ')');
+  pump();
+  check(guestCloseCount === 1, 'L-7 ゲスト conn onClose 1回 (実際=' + guestCloseCount + ')');
+
+  var ex = null;
+  try { lobby.destroy(); } catch (e) { ex = e; }
+  check(ex === null, 'L-7 2 回目の destroy 例外なし');
+});
+
+// ============================================================
+// L-8 エラー
+// ============================================================
+countGroup('L-8 エラー', function () {
+  var clk = { v: 0 };
+
+  (function () {
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    check(lobby.state().status === 'open', 'L-8a status=open (実際=' + lobby.state().status + ')');
+
+    var hostPeer = fakepeer.net.peers[lobby.state().roomId];
+    check(hostPeer !== undefined, 'L-8a hostPeer 非 undefined (roomId=' + String(lobby.state().roomId) + ')');
+    hostPeer._emit('disconnected');
+    pump();
+    check(lobby.state().status === 'failed', 'L-8a 切断後 status=failed (実際=' + lobby.state().status + ')');
+    check(lobby.state().error === 'signaling-disconnected', 'L-8a error=signaling-disconnected (実際=' + String(lobby.state().error) + ')');
+    lobby.destroy();
+  })();
+
+  (function () {
+    var clk2 = { v: 0 };
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk2.v; },
+      random: function () { return 0.04; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var g0 = connectGuest(lobby.state().roomId, clk2, 'g0');
+    var g1 = connectGuest(lobby.state().roomId, clk2, 'g1');
+    stepJoinPhase(lobby, [g0, g1], clk2, 200);
+    check(lobby.state().guests.length === 2, 'L-8b guests 2件');
+
+    LTS.rng.setSource(mulberry32(3));
+    var sess = lobby.start(makeSettings(3));
+    check(sess !== null, 'L-8b start 成功');
+    check(lobby.state().status === 'playing', 'L-8b status=playing');
+
+    var hostPeer2 = fakepeer.net.peers[lobby.state().roomId];
+    check(hostPeer2 !== undefined, 'L-8b hostPeer 非 undefined (roomId=' + String(lobby.state().roomId) + ')');
+    hostPeer2._emit('disconnected');
+    pump();
+    check(lobby.state().status === 'playing', 'L-8b playing 中切断後も status=playing (実際=' + lobby.state().status + ')');
+
+    sess.destroy();
+    lobby.destroy();
+  })();
+
+  // L-8c: 開設中（pump 前）のネットワークエラー
+  (function () {
+    var clk8c = { v: 0 };
+    var keysBefore = Object.keys(fakepeer.net.peers);
+    var lobby8c = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk8c.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    var keysAfter = Object.keys(fakepeer.net.peers);
+    var newKey = null;
+    var k = 0;
+    while (k < keysAfter.length) {
+      if (keysBefore.indexOf(keysAfter[k]) === -1) { newKey = keysAfter[k]; break; }
+      k = k + 1;
+    }
+    check(newKey !== null, 'L-8c 新規ピアを特定 (鍵数 前=' + keysBefore.length + ' 後=' + keysAfter.length + ')');
+    var hostPeer8c = fakepeer.net.peers[newKey];
+    check(hostPeer8c !== undefined, 'L-8c hostPeer 非 undefined');
+    // pump 前（status==='opening' のうち）にネットワークエラーを送る
+    hostPeer8c._emit('error', { type: 'network', message: 'x' });
+    pump();
+    check(lobby8c.state().status === 'failed', 'L-8c ネットワークエラー後 status=failed (実際=' + lobby8c.state().status + ')');
+    check(lobby8c.state().error === 'network', 'L-8c error=network (実際=' + String(lobby8c.state().error) + ')');
+    lobby8c.destroy();
+  })();
+});
+
+// ============================================================
+// L-9 hello タイムアウト
+// ============================================================
+countGroup('L-9 hello タイムアウト', function () {
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'L-9 status=open (実際=' + lobby.state().status + ')');
+
+  // hello を送らないクライアントを接続（netsession.createGuest を呼ばない）
+  var guestConn = null;
+  var guestCloseCount = 0;
+  LTS.peerlink.connect({
+    hostId: lobby.state().roomId,
+    Peer: FakePeer,
+    onOpen: function (conn) { guestConn = conn; conn.onClose(function () { guestCloseCount = guestCloseCount + 1; }); },
+    onError: function (e) {}
+  });
+  // 接続確立まで pump を繰り返す
+  var wait = 0;
+  while (guestConn === null && wait < 50) {
+    pump();
+    wait = wait + 1;
+  }
+  lobby.tick();
+  pump();
+
+  var helloTimeoutMs = C.JOIN_HELLO_TIMEOUT_SEC * 1000;
+  // 4 秒経過時点では hello タイムアウト前なので onClose はまだ呼ばれていない
+  var steps4 = Math.ceil(4000 / 33);
+  var i = 0;
+  while (i < steps4) {
+    pump();
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    i = i + 1;
+  }
+  check(guestCloseCount === 0, 'L-9 4 秒経過で onClose 未呼出 (回数=' + guestCloseCount + ')');
+
+  // 5 秒+余裕 経過後は onClose が 1 回呼ばれる
+  var steps5 = Math.ceil(helloTimeoutMs / 33) + 10;
+  while (i < steps5) {
+    pump();
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    i = i + 1;
+  }
+  check(guestCloseCount === 1, 'L-9 5 秒後 onClose 1回 (回数=' + guestCloseCount + ')');
+
+  check(lobby.state().guests.length === 0, 'L-9 hello 未送信 guests 0 のまま (実際=' + lobby.state().guests.length + ')');
+
+  lobby.destroy();
+});
+
+// ============================================================
+// サマリー
+// ============================================================
+console.log('検証項目数=' + checked + ' 違反=' + violations);
+if (violations === 0) {
+  console.log('✔ netlobby OK');
+} else {
+  console.log('✘ 違反あり');
+  process.exit(1);
+}

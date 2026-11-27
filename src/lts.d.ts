@@ -26,6 +26,7 @@ interface Window {
     peertransport?: PeerTransportModule;
     peerlink?: PeerLinkModule;
     netjoin?: NetjoinModule;
+    netlobby?: NetLobbyModule;
     netmux?: NetmuxModule;
     netsession?: NetsessionModule;
     match?: MatchModule;
@@ -681,6 +682,32 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
   }
   interface NetsessionModule { createHost(opts: NetHostSessionOptions): NetHostSession; createGuest(opts: NetGuestSessionOptions): NetGuestSession; }
 
+  // ホスト側ロビー管理（段階5-10b-2a）
+  interface NetHostLobbyOptions {
+    maxGuests: number;                  // 1〜5
+    version?: string;                   // 既定 LTS.config.GAME_VERSION
+    Peer?: any;                         // テスト用（peerlink にそのまま渡す）
+    peerOptions?: any;                  // peerlink にそのまま渡す
+    random?: () => number;              // 既定 Math.random。部屋 ID 生成用。LTS.rng は使わない
+    now?: () => number;                 // 既定 Date.now。netjoin と netsession に渡す
+    onChange?: (s: NetHostLobbyState) => void;
+  }
+  interface NetHostLobbyState {
+    status: 'opening' | 'open' | 'starting' | 'playing' | 'failed' | 'closed';
+    roomId: string | null;
+    guests: { peerId: number; name: string }[];
+    error: string | null;
+  }
+  interface NetHostLobby {
+    state(): NetHostLobbyState;
+    tick(): void;
+    start(settings: any): NetHostSession | null;
+    destroy(): void;
+  }
+  interface NetLobbyModule {
+    createHostLobby(opts: NetHostLobbyOptions): NetHostLobby;
+  }
+
   // マッチハンドル（段階5-9a）
   type MatchKind = 'local' | 'guest' | 'host';
   interface MatchResult { aborted: boolean; winnerName: string | null; }
@@ -788,6 +815,7 @@ declare var LTS: {
   peertransport?: PeerTransportModule;
   peerlink?: PeerLinkModule;
   netjoin?: NetjoinModule;
+  netlobby?: NetLobbyModule;
   netmux?: NetmuxModule;
   netsession?: NetsessionModule;
   match?: MatchModule;
