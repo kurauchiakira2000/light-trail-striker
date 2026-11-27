@@ -724,6 +724,9 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
   interface NetGuestLobby {
     state(): NetGuestLobbyState;
     tick(): void;
+    // 試合ハンドルを受け取り、以後のゲストセッション駆動を MatchHandle に委譲する。
+    // 取得後は lobby.tick() は guest.tick() を呼ばず、taken が true の間は二重 tick を防ぐ。
+    takeMatch(readInput: () => LTS.RelInput): MatchHandle | null;
     destroy(): void;
   }
   interface NetLobbyModule {

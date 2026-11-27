@@ -1,6 +1,6 @@
 // tools/check-netguestlobby.js — src/netlobby.ts createGuestLobby（段階5-10b-2b-1）の契約テスト（偽 PeerJS ネットワーク上）
 // 使い方: node tools/check-netguestlobby.js
-// src / js / index.html / 他の tools は変更しない。tools/check-netguestlobby.js のみ新規作成。
+// src / js / index.html / 他の tools は変更しない。tools/check-netguestlobby.js のみ。GL-9 は match.js と観測ラッパー（netsession.createGuest の差し替え）を使用。
 'use strict';
 
 const path = require('path');
@@ -12,6 +12,7 @@ require(path.join(__dirname, '..', 'js', 'netjoin.js'));
 require(path.join(__dirname, '..', 'js', 'netmux.js'));
 require(path.join(__dirname, '..', 'js', 'netsession.js'));
 require(path.join(__dirname, '..', 'js', 'netlobby.js'));
+require(path.join(__dirname, '..', 'js', 'match.js'));
 const fakepeer = require('./fakepeer');
 const { mulberry32 } = netsim;
 
@@ -945,6 +946,455 @@ countGroup('GL-8 試合開始', function () {
   sess.destroy();
   hostLobby.destroy();
   gl.lobby.destroy();
+});
+
+// ============================================================
+// GL-9 takeMatch（段階5-10b-2b-2a）
+// ============================================================
+countGroup('GL-9 takeMatch', function () {
+  // 観測用ラッパー：LTS.netsession.createGuest を一時的に差し替え、元の関数を呼んで得た guest の
+  // tick / destroy をラップして回数を数える（戻り値のその他のメソッドはそのまま）。
+  // 理由：takeMatch 後の二重 tick 防止（GL-9c）と、destroy の二重呼出し安全性（GL-9d）を、
+  // ロビー外部から観測可能にするため。グループの最後に必ず元に戻す（差し替えたままにしない）。
+  var origCreateGuest = LTS.netsession.createGuest;
+  var guestTickCount = 0;
+  var guestDestroyCount = 0;
+  LTS.netsession.createGuest = function (opts) {
+    var guest = origCreateGuest(opts);
+    var origTick = guest.tick;
+    var origDestroy = guest.destroy;
+    guest.tick = function () {
+      guestTickCount = guestTickCount + 1;
+      origTick();
+    };
+    guest.destroy = function () {
+      guestDestroyCount = guestDestroyCount + 1;
+      origDestroy();
+    };
+    return guest;
+  };
+
+  try {
+    // ----- GL-9a 状態ごとの拒否 -----
+    countGroup('GL-9a 状態ごとの拒否', function () {
+
+      // (a) 'connecting'（作成直後）
+      (function () {
+        var clk = { v: 0 };
+        var gl = createGuestLobby('LTS-AAAA', clk, 'g0');
+        var s0 = gl.lobby.state();
+        check(s0.status === 'connecting', 'GL-9a connecting 作成直後 status=connecting (実際=' + s0.status + ')');
+        var onChangeBefore = gl.results.length;
+        var h = gl.lobby.takeMatch(function () { return 0; });
+        check(h === null, 'GL-9a connecting takeMatch null');
+        check(gl.lobby.state().status === 'connecting', 'GL-9a connecting 状態不変 (実際=' + gl.lobby.state().status + ')');
+        check(gl.results.length === onChangeBefore, 'GL-9a connecting onChange 件数不変');
+        gl.lobby.destroy();
+      })();
+
+      // (b) 'joining'（step() で止める）
+      (function () {
+        var clk = { v: 0 };
+        var hostLobby = LTS.netlobby.createHostLobby({
+          maxGuests: 2,
+          now: function () { return clk.v; },
+          random: function () { return 0; },
+          Peer: FakePeer,
+          onChange: function () {}
+        });
+        pump(); pump();
+        var roomId = hostLobby.state().roomId;
+        check(roomId !== null, 'GL-9a joining host roomId 非 null');
+
+        var gl = createGuestLobby(roomId, clk, 'g0');
+        var reachedJoining = false;
+        for (var s = 0; s < 10; s++) {
+          step();
+          if (gl.lobby.state().status === 'joining') { reachedJoining = true; break; }
+        }
+        check(reachedJoining, 'GL-9a joining ゲスト joining (実際=' + gl.lobby.state().status + ')');
+        var onChangeBefore = gl.results.length;
+        var h = gl.lobby.takeMatch(function () { return 0; });
+        check(h === null, 'GL-9a joining takeMatch null');
+        check(gl.lobby.state().status === 'joining', 'GL-9a joining 状態不変 (実際=' + gl.lobby.state().status + ')');
+        check(gl.results.length === onChangeBefore, 'GL-9a joining onChange 件数不変');
+
+        hostLobby.destroy();
+        gl.lobby.destroy();
+      })();
+
+      // (c) 'waiting'
+      (function () {
+        var clk = { v: 0 };
+        var hostLobby = LTS.netlobby.createHostLobby({
+          maxGuests: 2,
+          now: function () { return clk.v; },
+          random: function () { return 0; },
+          Peer: FakePeer,
+          onChange: function () {}
+        });
+        pump(); pump();
+        var roomId = hostLobby.state().roomId;
+
+        var gl = createGuestLobby(roomId, clk, 'g0');
+        waitUntilWaiting(hostLobby, gl.lobby, clk, 200);
+        check(gl.lobby.state().status === 'waiting', 'GL-9a waiting ゲスト waiting (実際=' + gl.lobby.state().status + ')');
+        var onChangeBefore = gl.results.length;
+        var h = gl.lobby.takeMatch(function () { return 0; });
+        check(h === null, 'GL-9a waiting takeMatch null');
+        check(gl.lobby.state().status === 'waiting', 'GL-9a waiting 状態不変');
+        check(gl.results.length === onChangeBefore, 'GL-9a waiting onChange 件数不変');
+
+        hostLobby.destroy();
+        gl.lobby.destroy();
+      })();
+
+      // (d) 'failed'（存在しない部屋）
+      (function () {
+        var clk = { v: 0 };
+        var gl = createGuestLobby('LTS-AAAC', clk, 'g0'); // 存在しない部屋
+        var waited = 0;
+        while (gl.lobby.state().status !== 'failed' && waited < 100) {
+          pump();
+          gl.lobby.tick();
+          pump();
+          clk.v = clk.v + 33;
+          waited = waited + 1;
+        }
+        check(gl.lobby.state().status === 'failed', 'GL-9a failed 存在しない部屋 status=failed (実際=' + gl.lobby.state().status + ')');
+        var onChangeBefore = gl.results.length;
+        var h = gl.lobby.takeMatch(function () { return 0; });
+        check(h === null, 'GL-9a failed takeMatch null');
+        check(gl.lobby.state().status === 'failed', 'GL-9a failed 状態不変');
+        check(gl.results.length === onChangeBefore, 'GL-9a failed onChange 件数不変');
+        gl.lobby.destroy();
+      })();
+
+      // (e) 'closed'（destroy 後）
+      (function () {
+        var clk = { v: 0 };
+        var hostLobby = LTS.netlobby.createHostLobby({
+          maxGuests: 2,
+          now: function () { return clk.v; },
+          random: function () { return 0; },
+          Peer: FakePeer,
+          onChange: function () {}
+        });
+        pump(); pump();
+        var roomId = hostLobby.state().roomId;
+
+        var gl = createGuestLobby(roomId, clk, 'g0');
+        gl.lobby.destroy();
+        check(gl.lobby.state().status === 'closed', 'GL-9a closed destroy 後 status=closed (実際=' + gl.lobby.state().status + ')');
+        var h = gl.lobby.takeMatch(function () { return 0; });
+        check(h === null, 'GL-9a closed takeMatch null');
+        check(gl.lobby.state().status === 'closed', 'GL-9a closed 状態不変');
+
+        hostLobby.destroy();
+      })();
+
+    });
+    // ----- GL-9b 成功 -----
+    countGroup('GL-9b 成功', function () {
+      LTS.rng.setSource(mulberry32(3));
+      var clk = { v: 0 };
+      var hostLobby = LTS.netlobby.createHostLobby({
+        maxGuests: 2,
+        now: function () { return clk.v; },
+        random: function () { return 0; },
+        Peer: FakePeer,
+        onChange: function () {}
+      });
+      pump(); pump();
+      var roomId = hostLobby.state().roomId;
+
+      var gl = createGuestLobby(roomId, clk, 'g0');
+      waitUntilWaiting(hostLobby, gl.lobby, clk, 200);
+      check(gl.lobby.state().status === 'waiting', 'GL-9b ゲスト waiting');
+
+      var sess = hostLobby.start(makeSettings(3));
+      check(sess !== null, 'GL-9b host start 成功');
+      check(hostLobby.state().status === 'playing', 'GL-9b host status=playing');
+
+      var played = false;
+      var i = 0;
+      while (i < 200 && !played) {
+        pump();
+        hostLobby.tick();
+        pump();
+        sess.tick();
+        pump();
+        gl.lobby.tick();
+        pump();
+        clk.v = clk.v + 33;
+        i = i + 1;
+        if (gl.lobby.state().status === 'playing') { played = true; }
+      }
+      check(played === true, 'GL-9b ゲスト status=playing (実際=' + gl.lobby.state().status + ')');
+
+      var handle = gl.lobby.takeMatch(function () { return 0; });
+      check(handle !== null, 'GL-9b takeMatch 非 null');
+      check(handle !== null && handle.kind === 'guest', 'GL-9b handle.kind=guest (実際=' + String(handle === null ? null : handle.kind) + ')');
+      check(handle !== null && gl.lobby.state().status === 'playing', 'GL-9b lobby status=playing のまま (実際=' + gl.lobby.state().status + ')');
+      check(handle !== null && gl.lobby.state().error === null, 'GL-9b lobby error=null (実際=' + String(gl.lobby.state().error) + ')');
+      var h2 = gl.lobby.takeMatch(function () { return 0; });
+      check(h2 === null, 'GL-9b 2 回目 takeMatch null');
+
+      sess.destroy();
+      hostLobby.destroy();
+      gl.lobby.destroy();
+    });
+
+    // ----- GL-9c 二重 tick の防止 -----
+    countGroup('GL-9c 二重 tick の防止', function () {
+      var clk = { v: 0 };
+      var hostLobby = LTS.netlobby.createHostLobby({
+        maxGuests: 2,
+        now: function () { return clk.v; },
+        random: function () { return 0; },
+        Peer: FakePeer,
+        onChange: function () {}
+      });
+      pump(); pump();
+      var roomId = hostLobby.state().roomId;
+
+      var gl = createGuestLobby(roomId, clk, 'g0');
+      waitUntilWaiting(hostLobby, gl.lobby, clk, 200);
+
+      var sess = hostLobby.start(makeSettings(3));
+      check(sess !== null, 'GL-9c host start 成功');
+
+      var played = false;
+      var i = 0;
+      while (i < 200 && !played) {
+        pump();
+        hostLobby.tick();
+        pump();
+        sess.tick();
+        pump();
+        gl.lobby.tick();
+        pump();
+        clk.v = clk.v + 33;
+        i = i + 1;
+        if (gl.lobby.state().status === 'playing') { played = true; }
+      }
+      check(played === true, 'GL-9c ゲスト status=playing (実際=' + gl.lobby.state().status + ')');
+
+      var tickBefore = guestTickCount;
+      pump();
+      gl.lobby.tick();
+      pump();
+      check(guestTickCount === tickBefore + 1,
+        'GL-9c takeMatch 前 lobby.tick() で guest.tick +1 (前=' + tickBefore + ' 後=' + guestTickCount + ')');
+
+      var handle = gl.lobby.takeMatch(function () { return 0; });
+      check(handle !== null, 'GL-9c takeMatch 非 null');
+
+      tickBefore = guestTickCount;
+      var j = 0;
+      while (j < 10) {
+        pump();
+        gl.lobby.tick();
+        pump();
+        clk.v = clk.v + 33;
+        j = j + 1;
+      }
+      check(guestTickCount === tickBefore,
+        'GL-9c takeMatch 後 lobby.tick() x10 で guest.tick 増加なし (前=' + tickBefore + ' 後=' + guestTickCount + ')');
+
+      sess.destroy();
+      hostLobby.destroy();
+      gl.lobby.destroy();
+    });
+
+    // ----- GL-9d 破棄 -----
+    countGroup('GL-9d 破棄', function () {
+
+      // 順序1: handle.destroy() → lobby.destroy()
+      (function () {
+        var clk = { v: 0 };
+        var hostLobby = LTS.netlobby.createHostLobby({
+          maxGuests: 2,
+          now: function () { return clk.v; },
+          random: function () { return 0; },
+          Peer: FakePeer,
+          onChange: function () {}
+        });
+        pump(); pump();
+        var roomId = hostLobby.state().roomId;
+
+        var instancesBefore = net.instances.length;
+        var gl = createGuestLobby(roomId, clk, 'g0');
+        check(net.instances.length === instancesBefore + 1, 'GL-9d-1 ゲスト Peer 作成（instances +1）');
+        waitUntilWaiting(hostLobby, gl.lobby, clk, 200);
+        var sess = hostLobby.start(makeSettings(3));
+        var played = false;
+        var i = 0;
+        while (i < 200 && !played) {
+          pump();
+          hostLobby.tick();
+          pump();
+          sess.tick();
+          pump();
+          gl.lobby.tick();
+          pump();
+          clk.v = clk.v + 33;
+          i = i + 1;
+          if (gl.lobby.state().status === 'playing') { played = true; }
+        }
+        var handle = gl.lobby.takeMatch(function () { return 0; });
+        check(handle !== null, 'GL-9d-1 takeMatch 非 null');
+
+        // ゲスト セッションの destroy は handle.destroy()（match.ts）と lobby.destroy()（releaseResources）の
+        // 両方で 1 回ずつ呼ばれるはず（計 2 回）。取得後も lobby.destroy が接続を解放することを見る目的。
+        guestDestroyCount = 0;
+        var ex = null;
+        try { handle.destroy(); } catch (e) { ex = e; }
+        check(ex === null, 'GL-9d-1 handle.destroy() 例外なし');
+        ex = null;
+        try { gl.lobby.destroy(); } catch (e) { ex = e; }
+        check(ex === null, 'GL-9d-1 lobby.destroy() 例外なし');
+        check(gl.lobby.state().status === 'closed', 'GL-9d-1 lobby.destroy 後 status=closed');
+        var gp = latestGuestPeer();
+        check(gp !== undefined && gp.destroyed === true, 'GL-9d-1 取得後も lobby.destroy でゲスト Peer destroyed===true (destroyed=' + String(gp && gp.destroyed) + ')');
+        check(guestDestroyCount === 2, 'GL-9d-1 guestDestroyCount=2 (実際=' + guestDestroyCount + ')');
+
+        // playing 中の hostLobby.tick() は syncGuests() を呼ばない（status !== 'open' で早期 return、
+        // src/netlobby.ts 行210-211）ため、ここで guests が 0 になることは期待しない。
+        // 既存仕様（L-8b でも playing 中切断後も status=playing のまま）。
+
+        sess.destroy();
+        hostLobby.destroy();
+      })();
+
+      // 順序2: lobby.destroy() → handle.destroy()
+      (function () {
+        var clk = { v: 0 };
+        var hostLobby = LTS.netlobby.createHostLobby({
+          maxGuests: 2,
+          now: function () { return clk.v; },
+          random: function () { return 0; },
+          Peer: FakePeer,
+          onChange: function () {}
+        });
+        pump(); pump();
+        var roomId = hostLobby.state().roomId;
+
+        var instancesBefore = net.instances.length;
+        var gl = createGuestLobby(roomId, clk, 'g0');
+        check(net.instances.length === instancesBefore + 1, 'GL-9d-2 ゲスト Peer 作成（instances +1）');
+        waitUntilWaiting(hostLobby, gl.lobby, clk, 200);
+        var sess = hostLobby.start(makeSettings(3));
+        var played = false;
+        var i = 0;
+        while (i < 200 && !played) {
+          pump();
+          hostLobby.tick();
+          pump();
+          sess.tick();
+          pump();
+          gl.lobby.tick();
+          pump();
+          clk.v = clk.v + 33;
+          i = i + 1;
+          if (gl.lobby.state().status === 'playing') { played = true; }
+        }
+        var handle = gl.lobby.takeMatch(function () { return 0; });
+        check(handle !== null, 'GL-9d-2 takeMatch 非 null');
+
+        guestDestroyCount = 0;
+        var ex = null;
+        try { gl.lobby.destroy(); } catch (e) { ex = e; }
+        check(ex === null, 'GL-9d-2 lobby.destroy() 例外なし');
+        ex = null;
+        try { handle.destroy(); } catch (e) { ex = e; }
+        check(ex === null, 'GL-9d-2 handle.destroy() 例外なし');
+        check(gl.lobby.state().status === 'closed', 'GL-9d-2 lobby.destroy 後 status=closed');
+        var gp = latestGuestPeer();
+        check(gp !== undefined && gp.destroyed === true, 'GL-9d-2 取得後も lobby.destroy でゲスト Peer destroyed===true (destroyed=' + String(gp && gp.destroyed) + ')');
+        check(guestDestroyCount === 2, 'GL-9d-2 guestDestroyCount=2 (実際=' + guestDestroyCount + ')');
+
+        // playing 中の hostLobby.tick() は syncGuests() を呼ばない（status !== 'open' で早期 return、
+        // src/netlobby.ts 行210-211）ため、ここで guests が 0 になることは期待しない。
+        // 既存仕様（L-8b でも playing 中切断後も status=playing のまま）。
+
+        sess.destroy();
+        hostLobby.destroy();
+      })();
+
+    });
+
+    // ----- GL-9e 試合が進むこと -----
+    countGroup('GL-9e 試合が進むこと', function () {
+      LTS.rng.setSource(mulberry32(4));
+      var clk = { v: 0 };
+      var hostLobby = LTS.netlobby.createHostLobby({
+        maxGuests: 2,
+        now: function () { return clk.v; },
+        random: function () { return 0; },
+        Peer: FakePeer,
+        onChange: function () {}
+      });
+      pump(); pump();
+      var roomId = hostLobby.state().roomId;
+
+      var eventCount = 0;
+      var gl = createGuestLobby(roomId, clk, 'g0', undefined, undefined, function (ev, frame) {
+        eventCount = eventCount + 1;
+      });
+      waitUntilWaiting(hostLobby, gl.lobby, clk, 200);
+      var sess = hostLobby.start(makeSettings(3));
+      check(sess !== null, 'GL-9e host start 成功');
+
+      var played = false;
+      var i = 0;
+      while (i < 200 && !played) {
+        pump();
+        hostLobby.tick();
+        pump();
+        sess.tick();
+        pump();
+        gl.lobby.tick();
+        pump();
+        clk.v = clk.v + 33;
+        i = i + 1;
+        if (gl.lobby.state().status === 'playing') { played = true; }
+      }
+      check(played === true, 'GL-9e ゲスト status=playing (実際=' + gl.lobby.state().status + ')');
+
+      var handle = gl.lobby.takeMatch(function () { return 0; });
+      check(handle !== null, 'GL-9e takeMatch 非 null');
+
+      var eventBefore = eventCount;
+      var v0 = handle.view();
+      var frameBefore = v0 !== null ? v0.frame : 0;
+      var loops = 0;
+      while (loops < 200 && eventCount === eventBefore) {
+        pump();
+        hostLobby.tick();
+        pump();
+        sess.tick();
+        pump();
+        handle.tick();
+        pump();
+        clk.v = clk.v + 33;
+        loops = loops + 1;
+      }
+      check(eventCount > eventBefore, 'GL-9e takeMatch 後に onEvent 呼び出しあり (before=' + eventBefore + ' after=' + eventCount + ')');
+      var v = handle.view();
+      check(v !== null && v.frame > frameBefore, 'GL-9e takeMatch 後に view.frame 増加 (before=' + frameBefore + ' after=' + String(v === null ? null : v.frame) + ')');
+
+      sess.destroy();
+      hostLobby.destroy();
+      gl.lobby.destroy();
+    });
+
+  } finally {
+    // ラッパーを必ず元に戻す（差し替えたままにしない）
+    LTS.netsession.createGuest = origCreateGuest;
+    guestTickCount = 0;
+    guestDestroyCount = 0;
+  }
 });
 
 // ============================================================

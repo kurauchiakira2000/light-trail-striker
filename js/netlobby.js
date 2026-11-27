@@ -363,6 +363,7 @@ LTS.netlobby = (function () {
         var linkHandle = null;
         var guest = null;
         var destroyed = false;
+        var taken = false; // takeMatch 後に true。true の間は lobby.tick() が guest.tick() を呼ばず、MatchHandle が駆動する。
         var currentState = {
             status: status,
             roomId: roomId,
@@ -488,6 +489,11 @@ LTS.netlobby = (function () {
                 if (destroyed) {
                     return;
                 }
+                // takeMatch 後は MatchHandle がゲストセッションを駆動するため、ロビーは tick しない（二重 tick 防止）。
+                // ホスト消失の判定も MatchHandle 側（linkState === 'hostDead'）で行う（5-10b-3）。
+                if (taken) {
+                    return;
+                }
                 if (status === 'failed' || status === 'closed') {
                     return;
                 }
@@ -524,6 +530,27 @@ LTS.netlobby = (function () {
                         emitChange();
                     }
                 }
+            },
+            // ゲストセッションを MatchHandle に引き渡す。取得後は lobby.tick() が guest.tick() を呼ばず、
+            // 以後の駆動は MatchHandle が行う（二重 tick 防止）。host-lost は MatchHandle 側（linkState === 'hostDead'）
+            // で検出する（5-10b-3）。
+            // match.createGuest は throw しない（src/match.ts 行57-102 に throw 文なし）ため try/catch は入れない。
+            takeMatch: function (readInput) {
+                if (destroyed) {
+                    return null;
+                }
+                if (status !== 'playing') {
+                    return null;
+                }
+                if (guest === null) {
+                    return null;
+                }
+                if (taken) {
+                    return null;
+                }
+                var handle = LTS.match.createGuest(guest, { readInput: readInput });
+                taken = true;
+                return handle;
             },
             destroy: function () {
                 if (destroyed) {
