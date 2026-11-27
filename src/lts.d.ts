@@ -704,8 +704,31 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     start(settings: any): NetHostSession | null;
     destroy(): void;
   }
+  // ゲスト側ロビー管理（段階5-10b-2b-1）
+  interface NetGuestLobbyOptions {
+    roomCode: string;                  // 利用者が入力した部屋コード。normalizeRoomCode で正規化する
+    name: string;                      // checkName で検査する
+    version?: string;                  // 既定 LTS.config.GAME_VERSION
+    Peer?: any;                        // テスト用（peerlink にそのまま渡す）
+    peerOptions?: any;                 // peerlink にそのまま渡す
+    now?: () => number;                // 既定 netsession.createGuest と同じ（performance.now があればそれ、無ければ Date.now）
+    connectTimeoutSec?: number;        // 既定 20（NET_CONNECT_TIMEOUT_SEC）
+    onChange?: (s: NetGuestLobbyState) => void;
+    onEvent?: (ev: GameEvent, frame: number) => void;   // netsession.createGuest にそのまま渡す
+  }
+  interface NetGuestLobbyState {
+    status: 'connecting' | 'joining' | 'waiting' | 'playing' | 'failed' | 'closed';
+    roomId: string | null;
+    error: string | null;
+  }
+  interface NetGuestLobby {
+    state(): NetGuestLobbyState;
+    tick(): void;
+    destroy(): void;
+  }
   interface NetLobbyModule {
     createHostLobby(opts: NetHostLobbyOptions): NetHostLobby;
+    createGuestLobby(opts: NetGuestLobbyOptions): NetGuestLobby;
   }
 
   // マッチハンドル（段階5-9a）

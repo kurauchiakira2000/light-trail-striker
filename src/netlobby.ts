@@ -320,5 +320,185 @@ LTS.netlobby = (function () {
     return lobby;
   }
 
-  return { createHostLobby: createHostLobby };
+  // ゲスト側ロビー管理（段階5-10b-2b-1）
+  // peerlink に接続タイムアウトが無く、ICE が止まったままになりうるため、モジュール内定数でタイムアウトを持つ
+  var NET_CONNECT_TIMEOUT_SEC: number = 20;
+
+  function createGuestLobby(opts: LTS.NetGuestLobbyOptions): LTS.NetGuestLobby {
+    var roomCodeInput: string = opts.roomCode;
+    var name: string = opts.name;
+    var version: string = (opts.version !== undefined) ? opts.version : C.GAME_VERSION;
+    var Peer: any = opts.Peer; // TODO(type): peerlink 経由で注入される任意のコンストラクタ（PeerJS 非依存のため any）
+    var peerOptions: any = opts.peerOptions; // TODO(type): peerlink へそのまま渡す任意のオプション（PeerJS 非依存のため any）
+    var now: () => number = (opts.now !== undefined) ? opts.now : (function (): number { return typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now(); });
+    var connectTimeoutSec: number = (opts.connectTimeoutSec !== undefined) ? opts.connectTimeoutSec : NET_CONNECT_TIMEOUT_SEC;
+    var onChange: ((s: LTS.NetGuestLobbyState) => void) | undefined = opts.onChange;
+    var onEvent: ((ev: LTS.GameEvent, frame: number) => void) | undefined = opts.onEvent;
+
+    var status: LTS.NetGuestLobbyState['status'] = 'connecting';
+    var roomId: string | null = null;
+    var error: string | null = null;
+    var startedAt: number | null = null;
+
+    var linkHandle: LTS.PeerLinkClientHandle | null = null;
+    var guest: LTS.NetGuestSession | null = null;
+
+    var destroyed: boolean = false;
+
+    var currentState: LTS.NetGuestLobbyState = {
+      status: status,
+      roomId: roomId,
+      error: error
+    };
+
+    function emitChange(): void {
+      if (destroyed) { return; }
+      if (onChange) {
+        try { onChange(currentState); } catch (e) {}
+      }
+    }
+
+    function refreshState(): void {
+      currentState = {
+        status: status,
+        roomId: roomId,
+        error: error
+      };
+    }
+
+    // 接続ハンドルとゲストセッションを解放する。冪等。
+    function releaseResources(): void {
+      if (linkHandle) {
+        try { linkHandle.destroy(); } catch (e) {}
+        linkHandle = null;
+      }
+      if (guest) {
+        try { guest.destroy(); } catch (e) {}
+        guest = null;
+      }
+    }
+
+    function setFailed(err: string): void {
+      status = 'failed';
+      error = err;
+      refreshState();
+      releaseResources();
+      emitChange();
+    }
+
+    function onLinkOpen(conn: LTS.PeerLinkConn): void {
+      if (destroyed) { return; }
+      if (status !== 'connecting') { return; }
+      var transport = LTS.peertransport.createClientTransport({ conn: conn });
+      guest = LTS.netsession.createGuest({
+        transport: transport,
+        name: name,
+        version: version,
+        now: now,
+        onJoinResult: function (r: LTS.JoinResult): void {
+          if (destroyed) { return; }
+          if (!r.ok) {
+            setFailed(r.reason);
+            return;
+          }
+          // ok: true → guest.status() に合わせる（通常 'waiting'）。
+          // guest は onLinkOpen で代入済み。onJoinResult は netsession 側で joinReported により1回だけ呼ばれるため、
+          // この時点で guest は非 null（releaseResources は setFailed 経由でしか呼ばれず、ok:true の時点では未呼出し）
+          status = (guest !== null) ? (guest.status() as LTS.NetGuestLobbyState['status']) : 'waiting';
+          refreshState();
+          emitChange();
+        },
+        onEvent: onEvent
+      });
+      status = 'joining';
+      refreshState();
+      emitChange();
+    }
+
+    function onLinkError(e: LTS.PeerLinkError): void {
+      if (destroyed) { return; }
+      if (status !== 'connecting') { return; }
+      setFailed(e.type);
+    }
+
+    // 作成時の検証：接続しない失敗では onChange を呼ばない（戻り値を返す前のため state() で確認できる）
+    var normalized: string | null = LTS.netutil.normalizeRoomCode(roomCodeInput);
+    if (normalized === null) {
+      status = 'failed';
+      error = 'invalid-room';
+      refreshState();
+    } else {
+      var nameCheck: LTS.NameCheck = LTS.netutil.checkName(name);
+      if (!nameCheck.ok) {
+        status = 'failed';
+        error = 'invalid-name';
+        refreshState();
+      } else {
+        roomId = normalized;
+        startedAt = now();
+        linkHandle = LTS.peerlink.connect({
+          hostId: roomId,
+          Peer: Peer,
+          peerOptions: peerOptions,
+          onOpen: onLinkOpen,
+          onError: onLinkError
+        });
+        refreshState();
+      }
+    }
+
+    var lobby: LTS.NetGuestLobby = {
+      state: function (): LTS.NetGuestLobbyState {
+        return currentState;
+      },
+      tick: function (): void {
+        if (destroyed) { return; }
+        if (status === 'failed' || status === 'closed') { return; }
+        if (status === 'connecting') {
+          if (startedAt !== null && now() - startedAt >= connectTimeoutSec * 1000) {
+            setFailed('connect-timeout');
+            return;
+          }
+        }
+        if (guest !== null) {
+          guest.tick();
+          // guest.tick() 内で onJoinResult(!ok) → setFailed → releaseResources で guest が null になることがある
+          if (guest === null) { return; }
+          var gst: LTS.GuestSessionStatus = guest.status();
+          if (gst === 'failed') {
+            // 到達不能の防御コード（onJoinResult(!ok) で setFailed→releaseResources で guest=null になるため）。
+            // 万一到達した場合は error を null にせず資源も解放する setFailed を使用する。
+            setFailed('join-failed');
+            return;
+          }
+          // waiting/playing でホスト消失（client().linkState === 'hostDead'）
+          if (gst === 'waiting' || gst === 'playing') {
+            var cl: LTS.GameClient | null = guest.client();
+            if (cl !== null && cl.linkState === 'hostDead') {
+              setFailed('host-lost');
+              return;
+            }
+          }
+          if (status !== gst && (gst === 'joining' || gst === 'waiting' || gst === 'playing')) {
+            status = gst;
+            refreshState();
+            emitChange();
+          }
+        }
+      },
+      destroy: function (): void {
+        if (destroyed) { return; }
+        destroyed = true;
+        releaseResources();
+        // failed のあとでも error は消さない（status のみ closed にする）
+        status = 'closed';
+        refreshState();
+        // destroy 後は onChange を呼ばない
+      }
+    };
+
+    return lobby;
+  }
+
+  return { createHostLobby: createHostLobby, createGuestLobby: createGuestLobby };
 })();
