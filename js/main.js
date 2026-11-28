@@ -29,26 +29,34 @@ LTS.main = (function () {
             match.destroy();
         match = null;
         console.clear(); // ゲームスタート時にコンソールをクリア
-        // 個性の抽選・初期位置のランダム決定は createGame 内（リトライ時も再抽選）
-        // ホスト端末は毎frame sync のクライアントを介して描画する。ゲーム状態は host が所有する。
-        var localSession = LTS.session.create({ settings: s, onEvent: onGameEvent });
-        var m = LTS.match.createLocal(localSession);
-        // s から表示設定を組み立て、共通入口 startMatch へ委譲する。
-        // playerIds は [0..s.count-1]、humanControls は isHuman なプレイヤーの playerId → control。
-        var d = {
-            playerIds: [],
-            humanControls: {},
-            showPersonality: s.showPersonality
-        };
-        for (var i = 0; i < s.count; i++) {
-            d.playerIds.push(i);
-        }
-        for (var k = 0; k < s.players.length; k++) {
-            if (s.players[k].isHuman) {
-                d.humanControls[k] = s.players[k].control;
+        var m = null;
+        try {
+            // 個性の抽選・初期位置のランダム決定は createGame 内（リトライ時も再抽選）
+            // ホスト端末は毎frame sync のクライアントを介して描画する。ゲーム状態は host が所有する。
+            var localSession = LTS.session.create({ settings: s, onEvent: onGameEvent });
+            m = LTS.match.createLocal(localSession);
+            // s から表示設定を組み立て、共通入口 startMatch へ委譲する。
+            // playerIds は [0..s.count-1]、humanControls は isHuman なプレイヤーの playerId → control。
+            var d = {
+                playerIds: [],
+                humanControls: {},
+                showPersonality: s.showPersonality
+            };
+            for (var i = 0; i < s.count; i++) {
+                d.playerIds.push(i);
             }
+            for (var k = 0; k < s.players.length; k++) {
+                if (s.players[k].isHuman) {
+                    d.humanControls[k] = s.players[k].control;
+                }
+            }
+            // m は try 内の createLocal で必ず代入済みのため非 null（startMatch は非 null の MatchHandle を要求）
+            startMatch(m, d);
         }
-        startMatch(m, d);
+        catch (e) {
+            abortMatchStart(m);
+            console.error(e);
+        }
     }
     /* ---------------- 試合開始（共通入口）--------------- */
     // handle で渡された試合を表示設定 d とともに開始する。startGame（ローカル）からのみ呼ばれるが、
@@ -90,6 +98,26 @@ LTS.main = (function () {
         acc = 0;
         last = performance.now();
         running = true;
+    }
+    // startMatch が途中で例外を投げた時の共通ロールバック。冪等。
+    // match / display / viewports / running / paused を初期状態に戻し、
+    // handle が渡されていれば destroy してからロビー（控室）へ戻る。
+    // stop() は呼ばない（stop は ui.backBtn から呼ばれ、showLobby は呼び出し側で行う経路のため）。
+    function abortMatchStart(handle) {
+        running = false;
+        paused = false;
+        if (handle !== null) {
+            try {
+                handle.destroy();
+            }
+            catch (e) { }
+        }
+        match = null;
+        display = null;
+        viewports = [];
+        LTS.ui.clearNotices();
+        shownLink = 'ok';
+        LTS.ui.showLobby();
     }
     /* ---------------- ホスト（部屋を開く） ---------------- */
     // ホスト側ロビー。開設中〜試合開始まで保持し、disposeHost / closeHost で破棄する。
@@ -147,6 +175,7 @@ LTS.main = (function () {
             startMatch(handle, d);
         }
         catch (e) {
+            abortMatchStart(handle);
             disposeHost();
             console.error(e);
         }
@@ -243,6 +272,7 @@ LTS.main = (function () {
             startMatch(handle, d);
         }
         catch (e) {
+            abortMatchStart(handle);
             disposeGuest();
             console.error(e);
         }
