@@ -3,7 +3,8 @@
 ## プロジェクト構成
 - ソースは src/*.ts（編集対象）。js/*.js は tsc の生成物なので直接編集しない
 - 型定義は src/lts.d.ts に集約する（LTS.Player / LTS.GameState / LTS.Config など）
-- index.html は <script src="js/xxx.js"> の読み込み順に依存する（config → rules → rng → audio → input → ai → game → driver → protocol → validate → snapshot → transport → extrapolate → client → host → roomlink → session → render → ui → main）。順序を変える変更・スクリプト追加は事前に相談する。index.html は Cline に編集させず、人が手で編集する（?v= の更新も同様）
+- index.html は <script src="js/xxx.js"> の読み込み順に依存する
+（config → rules → rng → audio → input → ai → game → driver → protocol → netutil → validate → snapshot → transport → peertransport → netmux → extrapolate → client → host → roomlink → session → netjoin → netsession → (lib/peerjs.min.js) → peerlink → netlobby → render → ui → match → main）。順序を変える変更・スクリプト追加は事前に相談する。index.html は Cline に編集させず、人が手で編集する（?v= の更新も同様）
 
 ## 言語・方式
 - グローバル名前空間 window.LTS に登録する IIFE 方式を維持する。import / export は使わない（トップレベルに書かない）
