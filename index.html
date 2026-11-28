@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>ライトサイクルバトル</title>
-<link rel="stylesheet" href="css/style.css?v=3">
+<link rel="stylesheet" href="css/style.css?v=4">
 </head>
 <body>
 <div id="app">
@@ -43,6 +43,8 @@
 
       <button id="onlineHostBtn" class="neon-btn secondary" type="button">オンライン対戦（ホストになる）</button>
 
+      <button id="onlineGuestBtn" class="neon-btn secondary" type="button">オンライン対戦（ゲストで参加）</button>
+
       <div id="hostPanel" class="host-panel hidden">
         <h2 class="host-title">オンライン対戦（ホスト）</h2>
         <div class="lobby-row host-code-row">
@@ -58,6 +60,24 @@
         <div class="lobby-row">
           <button id="hostStartBtn" class="neon-btn" type="button" disabled>オンライン対戦を開始</button>
           <button id="hostCloseBtn" class="neon-btn secondary" type="button">開設をやめる</button>
+        </div>
+      </div>
+      <div id="guestPanel" class="guest-panel hidden">
+        <h2 class="guest-title">オンライン対戦（ゲスト）</h2>
+        <div class="lobby-row guest-code-row">
+          <input id="guestRoomCode" class="guest-code" type="text" maxlength="32" autocomplete="off" placeholder="部屋コード（LTS-XXXX または XXXX）">
+        </div>
+        <div class="lobby-row guest-name-row">
+          <input id="guestName" class="guest-name" type="text" maxlength="12" autocomplete="off" placeholder="名前（全角は6文字まで）">
+        </div>
+        <div class="lobby-row guest-control-row">
+          <select id="guestControl" class="guest-control"></select>
+        </div>
+        <p id="guestStatus" class="guest-status"></p>
+        <p id="guestError" class="guest-error"></p>
+        <div class="lobby-row">
+          <button id="guestJoinBtn" class="neon-btn" type="button">参加する</button>
+          <button id="guestCloseBtn" class="neon-btn secondary" type="button">参加をやめる</button>
         </div>
       </div>
     </div>
@@ -105,7 +125,7 @@
 <script src="js/peerlink.js?v=1"></script>
 <script src="js/netlobby.js?v=3"></script>
 <script src="js/render.js?v=19"></script>
-<script src="js/ui.js?v=5"></script>
+<script src="js/ui.js?v=6"></script>
 <script src="js/match.js?v=2"></script>
 <script src="js/main.js?v=9"></script>
 </body>

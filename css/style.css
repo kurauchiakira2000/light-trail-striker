@@ -204,6 +204,21 @@ select:focus, input[type="text"]:focus { border-color: var(--neon-cyan); box-sha
   color: var(--neon-red);
 }
 
+/* ゲスト控室パネル（ホストパネルと同じ見た目） */
+.guest-panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 20px 20px 16px;
+  margin-top: 24px;
+}
+
+.guest-error {
+  margin: 0 0 12px;
+  font-size: 14px;
+  color: var(--neon-red);
+}
+
 .host-guests {
   margin: 0 0 12px;
   padding: 0;
@@ -297,4 +312,6 @@ select:focus, input[type="text"]:focus { border-color: var(--neon-cyan); box-sha
   /* ホスト控室パネル：はみ出し防止 */
   .host-panel { padding: 14px 12px 12px; margin-top: 16px; }
   .host-code { width: 140px; font-size: 16px; }
+  /* ゲスト控室パネル：はみ出し防止 */
+  .guest-panel { padding: 14px 12px 12px; margin-top: 16px; }
 }
