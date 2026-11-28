@@ -306,6 +306,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     stop(): void;
     getSession(): LTS.GameSession | null;  // デバッグ・手動確認用
     getHostLobby(): LTS.NetHostLobby | null;  // デバッグ・手動確認用
+    getGuestLobby(): LTS.NetGuestLobby | null;  // デバッグ・手動確認用。ゲスト側ロビー（未参加時は null）
   }
 
   // ui.js rowData: スロット毎のプレイヤー設定

@@ -14,6 +14,10 @@ LTS.main = (function () {
   var display: MatchDisplay | null = null;    // 現在の試合の表示設定。試合間のみ保持。
   var viewports: LTS.Viewport[] = [];
   var hostLobby: LTS.NetHostLobby | null = null;   // ホスト側ロビー（部屋を開いた間のみ非 null）
+  var guestLobby: LTS.NetGuestLobby | null = null; // ゲスト側ロビー（参加中〜試合引き渡しまで非 null）
+  var guestControl: string = 'arrows';               // ゲスト側の操作タイプ（arrows / swipe / dpad 等）
+  var guestTaken: boolean = false;                   // takeMatch 後の無限リトライ防止フラグ
+  var guestPanelOpen: boolean = false;               // ゲストパネル表示中か
 
   // 試合表示設定。main.ts 内のローカル型（lts.d.ts にはグローバル型を足さない）。
   type MatchDisplay = {
@@ -30,6 +34,7 @@ LTS.main = (function () {
   /* ---------------- ゲーム開始 ---------------- */
   function startGame(s: { count: number; showPersonality: boolean; players: LTS.PlayerRowData[] }): void {
     disposeHost();  // ホストパネルを開いたままローカル開始した場合の破棄
+    disposeGuest(); // ゲストパネルを開いたままローカル開始した場合の破棄
     if (match) match.destroy();
     match = null;
     console.clear();  // ゲームスタート時にコンソールをクリア
@@ -102,7 +107,9 @@ LTS.main = (function () {
   // 宣言はファイル先頭（var hostLobby）にあるため、ここでは代入のみ行う。
 
   // 控室から「オンライン対戦を開く」が押された時。二重開設・試合中は無視。
+  // ゲストパネルが開いている場合も開設しない（ゲスト参加と排他）。
   function openHost(): void {
+    if (guestPanelOpen) return;          // ゲストパネル開中は開設しない
     if (hostLobby !== null) return;      // 既に開設済み
     if (match !== null) return;          // 試合中は開設しない
     var lobby: LTS.NetHostLobby = LTS.netlobby.createHostLobby({
@@ -163,6 +170,102 @@ LTS.main = (function () {
     disposeHost();
   }
 
+  /* ---------------- ゲスト参加 ---------------- */
+
+  // 「オンライン対戦に参加する」が押された時。ホスト開設中・試合中・パネル開中は無視。
+  // パネルだけ開き、部屋コード・名前は入力後に joinGuest で必要になるため、ここではロビーを作らない。
+  function openGuest(): void {
+    if (hostLobby !== null) return;      // ホスト用ロビーが開いている場合は参加しない
+    if (match !== null) return;          // 試合中は参加しない
+    if (guestPanelOpen) return;          // パネルが既に開いている場合は何もしない
+    LTS.ui.showGuestPanel();
+    guestPanelOpen = true;
+  }
+
+  // ゲストパネルの「参加」から呼ばれる。パネル閉中・試合中は無視。
+  // 既に connecting / joining / waiting / playing のロビーを持つ場合は二重参加防止で何もしない。
+  // failed / closed のロビーは破棄してからやり直す（パネルは閉じない）。
+  function joinGuest(roomCode: string, name: string, control: string): void {
+    if (!guestPanelOpen) return;         // パネルが閉じていれば参加しない
+    if (match !== null) return;          // 試合中は参加しない
+    if (guestLobby !== null) {
+      var st: LTS.NetGuestLobbyState = guestLobby.state();
+      if (st.status === 'connecting' || st.status === 'joining' || st.status === 'waiting' || st.status === 'playing') {
+        return;                          // 二重参加防止
+      }
+      guestLobby.destroy();              // failed / closed のロビーを破棄してからやり直す
+      guestLobby = null;
+    }
+    guestControl = control;
+    guestTaken = false;
+    var created: LTS.NetGuestLobby = LTS.netlobby.createGuestLobby({
+      roomCode: roomCode,
+      name: name,
+      onChange: function (s: LTS.NetGuestLobbyState): void { LTS.ui.updateGuestPanel(s); },
+      onEvent: onGameEvent
+    });
+    guestLobby = created;
+    // invalid-room / invalid-name は作成時に失敗し onChange が呼ばれないため、必ず state() を通知する
+    LTS.ui.updateGuestPanel(guestLobby.state());
+  }
+
+  // ゲストの試合を開始する。guestLobby が playing で未取得・未試合のときだけ進める。
+  // loop の毎フレーム呼ばれるため、条件を満たさない間は何もしない。
+  function tryStartGuestMatch(): void {
+    if (guestLobby === null) return;
+    if (guestTaken) return;              // 無限リトライ防止：取得済みなら何もしない
+    if (match !== null) return;          // 試合中は開始しない
+    var st: LTS.NetGuestLobbyState = guestLobby.state();
+    if (st.status !== 'playing') return; // まだ試合開始していない
+    var ids: number[] = guestLobby.yourIds();
+    if (ids.length === 0) {
+      // 到達しないはず（status==='playing' なら inited かつ yourIds は非空）。
+      // 次のフレームの loop で再試行される。
+      return;
+    }
+    guestTaken = true;                   // 無限リトライ防止：先に立てる
+    var handle: LTS.MatchHandle | null = guestLobby.takeMatch(guestLobby.makeReadInput(guestControl));
+    if (handle === null) {
+      console.error('takeMatch returned null');
+      disposeGuest();
+      return;
+    }
+    // 同じ関数の中で続けて startMatch を呼ぶ（間にフレームを挟まず）。
+    var d: MatchDisplay = {
+      playerIds: [ids[0]],
+      humanControls: {},
+      showPersonality: true
+    };
+    // humanControls の計算プロパティは TS の ES5 ターゲットで通らないため、
+    // オブジェクト生成後に代入する書き方にする（{ [ids[0]]: guestControl } に相当）。
+    d.humanControls[ids[0]] = guestControl;
+    // showPersonality は、ホストの設定をゲストに送る仕組みがまだ無いため true 固定とする。
+    try {
+      startMatch(handle, d);
+    } catch (e) {
+      disposeGuest();
+      console.error(e);
+    }
+  }
+
+  // ゲスト側ロビーを破棄してパネルを閉じる。冪等。
+  function disposeGuest(): void {
+    if (guestLobby !== null) {
+      guestLobby.destroy();
+      guestLobby = null;
+    }
+    guestTaken = false;
+    if (guestPanelOpen) {
+      guestPanelOpen = false;
+      LTS.ui.hideGuestPanel();
+    }
+  }
+
+  // 「ゲストパネルを閉じる」から呼ばれる。disposeGuest と同じ。
+  function closeGuest(): void {
+    disposeGuest();
+  }
+
   function layout(): void {
     if (!viewports.length) return;
     var stage: HTMLElement = document.getElementById('stage')!;
@@ -209,6 +312,7 @@ LTS.main = (function () {
   function loop(now: number): void {
     requestAnimationFrame(loop);
     if (hostLobby !== null) { hostLobby.tick(); }  // 試合中の status==='playing' では内部で早期 return する
+    if (guestLobby !== null) { guestLobby.tick(); tryStartGuestMatch(); }  // ゲストロビーの tick と試合引き渡し
 
     // [ESC] で一時停止/再開をトグル
     if (running && match && match.canPause && LTS.input && typeof LTS.input.samplePause === 'function') {
@@ -265,7 +369,7 @@ LTS.main = (function () {
   /* ---------------- 起動 ---------------- */
   function boot(): void {
     LTS.input.init();
-    LTS.ui.init({ onStart: startGame, onHostOpen: openHost, onHostStart: startHostMatch, onHostClose: closeHost });
+    LTS.ui.init({ onStart: startGame, onHostOpen: openHost, onHostStart: startHostMatch, onHostClose: closeHost, onGuestOpen: openGuest, onGuestJoin: joinGuest, onGuestClose: closeGuest });
 
     window.addEventListener('resize', function () { layout(); });
     window.addEventListener('orientationchange', function () { setTimeout(layout, 100); });
@@ -283,6 +387,7 @@ LTS.main = (function () {
     LTS.ui.clearNotices();  // 控室へ戻る際に通知を消去
     shownLink = 'ok';       // リンク通知状態をリセット
     disposeHost();          // ホスト側ロビーも破棄（match.destroy の後）
+    disposeGuest();         // ゲスト側ロビーも破棄（match.destroy の後。guestLobby.destroy が linkHandle を閉じる）
   }
 
   if (document.readyState === 'loading') {
@@ -301,5 +406,10 @@ LTS.main = (function () {
     return hostLobby;
   }
 
-  return { startGame: startGame, startMatch: startMatch, stop: stop, getSession: getSession, getHostLobby: getHostLobby };
+  // デバッグ・手動確認用。現在のゲスト側ロビーを返す（未参加時は null）。
+  function getGuestLobby(): LTS.NetGuestLobby | null {
+    return guestLobby;
+  }
+
+  return { startGame: startGame, startMatch: startMatch, stop: stop, getSession: getSession, getHostLobby: getHostLobby, getGuestLobby: getGuestLobby };
 })();
