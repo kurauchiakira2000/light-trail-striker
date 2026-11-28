@@ -727,6 +727,9 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     // 試合ハンドルを受け取り、以後のゲストセッション駆動を MatchHandle に委譲する。
     // 取得後は lobby.tick() は guest.tick() を呼ばず、taken が true の間は二重 tick を防ぐ。
     takeMatch(readInput: () => LTS.RelInput): MatchHandle | null;
+    // control をそのまま LTS.input.sample に渡して相対入力を作る関数を返す。
+    // ゲストは 1 人 1 プレイヤー（netlobby.start が yourIds=[k+1] 固定）のため yourIds[0] のみ扱う。
+    makeReadInput(control: string): () => LTS.RelInput;
     destroy(): void;
   }
   interface NetLobbyModule {

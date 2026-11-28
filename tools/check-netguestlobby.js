@@ -1366,7 +1366,7 @@ countGroup('GL-9 takeMatch', function () {
       check(handle !== null, 'GL-9e takeMatch 非 null');
 
       var eventBefore = eventCount;
-      var v0 = handle.view();
+      var v0 = handle !== null ? handle.view() : null;
       var frameBefore = v0 !== null ? v0.frame : 0;
       var loops = 0;
       while (loops < 200 && eventCount === eventBefore) {
@@ -1375,13 +1375,13 @@ countGroup('GL-9 takeMatch', function () {
         pump();
         sess.tick();
         pump();
-        handle.tick();
+        if (handle !== null) { handle.tick(); }
         pump();
         clk.v = clk.v + 33;
         loops = loops + 1;
       }
       check(eventCount > eventBefore, 'GL-9e takeMatch 後に onEvent 呼び出しあり (before=' + eventBefore + ' after=' + eventCount + ')');
-      var v = handle.view();
+      var v = handle !== null ? handle.view() : null;
       check(v !== null && v.frame > frameBefore, 'GL-9e takeMatch 後に view.frame 増加 (before=' + frameBefore + ' after=' + String(v === null ? null : v.frame) + ')');
 
       sess.destroy();
@@ -1396,6 +1396,342 @@ countGroup('GL-9 takeMatch', function () {
     guestDestroyCount = 0;
   }
 });
+
+// ============================================================
+// GL-10 makeReadInput（段階5-10b-2b-2b）
+// LTS.input をテスト用に差し替える（netsim.js の loadLTS では input.js を読み込まないため LTS.input は undefined）。
+// 差し替えた sample は引数 (playerId, control) を記録し、sampleResult で指定した {dir, turn} を返す。
+// グループの最後に必ず元に戻す。
+// ============================================================
+(function () {
+  var origInput = LTS.input;
+  var sampleCalls = [];
+  var sampleResult = { dir: 0, turn: 0 };
+  // 'result': sampleResult を毎回返す（GL-10b/10d用）。'script': sampleScript を1回だけ返し以後は {dir:-1, turn:0}（GL-10c用）。
+  var sampleMode = 'result';
+  var sampleScript = { dir: -1, turn: 0 };
+  var scriptUsed = false;
+  var scriptActive = false;
+  LTS.input = {
+    sample: function (playerId, control) {
+      sampleCalls.push({ playerId: playerId, control: control });
+      if (sampleMode === 'script' && scriptActive && !scriptUsed) {
+        scriptUsed = true;
+        return { dir: sampleScript.dir, turn: sampleScript.turn };
+      }
+      return { dir: sampleResult.dir, turn: sampleResult.turn };
+    }
+  };
+
+  try {
+    // ----- GL-10a 使えない状態 -----
+    countGroup('GL-10a 使えない状態', function () {
+
+      // (i) 'waiting'（init 前：guest.client() は非 null だが inited === false）
+      (function () {
+        var clk = { v: 0 };
+        var hostLobby = LTS.netlobby.createHostLobby({
+          maxGuests: 2, now: function () { return clk.v; }, random: function () { return 0; },
+          Peer: FakePeer, onChange: function () {}
+        });
+        pump(); pump();
+        var roomId = hostLobby.state().roomId;
+        var gl = createGuestLobby(roomId, clk, 'g0');
+        waitUntilWaiting(hostLobby, gl.lobby, clk, 200);
+        check(gl.lobby.state().status === 'waiting', 'GL-10a waiting ゲスト waiting (実際=' + gl.lobby.state().status + ')');
+        sampleCalls.length = 0;
+        var fn = gl.lobby.makeReadInput('arrows');
+        var r = fn();
+        check(r === 0, 'GL-10a waiting makeReadInput() === 0 (実際=' + r + ')');
+        check(sampleCalls.length === 0, 'GL-10a waiting sample 呼び出し回数=0 (実際=' + sampleCalls.length + ')');
+        hostLobby.destroy();
+        gl.lobby.destroy();
+      })();
+
+      // (i-b) 'joining'（guest は非 null、guest.client() は null）
+      (function () {
+        var clk = { v: 0 };
+        var hostLobby = LTS.netlobby.createHostLobby({
+          maxGuests: 2, now: function () { return clk.v; }, random: function () { return 0; },
+          Peer: FakePeer, onChange: function () {}
+        });
+        pump(); pump();
+        var roomId = hostLobby.state().roomId;
+        var gl = createGuestLobby(roomId, clk, 'g0');
+        // step() で 1イベントずつ処理して 'joining' を観測（pump だと welcome まで届いてしまう）
+        var reachedJoining = false;
+        for (var s = 0; s < 10; s++) {
+          step();
+          if (gl.lobby.state().status === 'joining') { reachedJoining = true; break; }
+        }
+        check(reachedJoining, 'GL-10a joining ゲスト joining (実際=' + gl.lobby.state().status + ')');
+        sampleCalls.length = 0;
+        var fn = gl.lobby.makeReadInput('arrows');
+        var r = fn();
+        check(r === 0, 'GL-10a joining makeReadInput() === 0 (実際=' + r + ')');
+        check(sampleCalls.length === 0, 'GL-10a joining sample 呼び出し回数=0 (実際=' + sampleCalls.length + ')');
+        hostLobby.destroy();
+        gl.lobby.destroy();
+      })();
+
+      // (ii) 'connecting'（作成直後：guest === null）
+      (function () {
+        var clk = { v: 0 };
+        var gl = createGuestLobby('LTS-AAAA', clk, 'g0');
+        check(gl.lobby.state().status === 'connecting', 'GL-10a connecting 作成直後 status=connecting (実際=' + gl.lobby.state().status + ')');
+        sampleCalls.length = 0;
+        var fn = gl.lobby.makeReadInput('arrows');
+        var r = fn();
+        check(r === 0, 'GL-10a connecting makeReadInput() === 0 (実際=' + r + ')');
+        check(sampleCalls.length === 0, 'GL-10a connecting sample 呼び出し回数=0 (実際=' + sampleCalls.length + ')');
+        gl.lobby.destroy();
+      })();
+
+      // (ii-b) 'failed'（存在しない部屋）
+      (function () {
+        var clk = { v: 0 };
+        var gl = createGuestLobby('LTS-AAAC', clk, 'g0');
+        var waited = 0;
+        while (gl.lobby.state().status !== 'failed' && waited < 100) {
+          pump(); gl.lobby.tick(); pump(); clk.v = clk.v + 33; waited = waited + 1;
+        }
+        check(gl.lobby.state().status === 'failed', 'GL-10a failed status=failed (実際=' + gl.lobby.state().status + ')');
+        sampleCalls.length = 0;
+        var fn = gl.lobby.makeReadInput('arrows');
+        var r = fn();
+        check(r === 0, 'GL-10a failed makeReadInput() === 0 (実際=' + r + ')');
+        check(sampleCalls.length === 0, 'GL-10a failed sample 呼び出し回数=0 (実際=' + sampleCalls.length + ')');
+        gl.lobby.destroy();
+      })();
+
+      // (iii) destroy 後
+      (function () {
+        var clk = { v: 0 };
+        var hostLobby = LTS.netlobby.createHostLobby({
+          maxGuests: 2, now: function () { return clk.v; }, random: function () { return 0; },
+          Peer: FakePeer, onChange: function () {}
+        });
+        pump(); pump();
+        var roomId = hostLobby.state().roomId;
+        var gl = createGuestLobby(roomId, clk, 'g0');
+        waitUntilWaiting(hostLobby, gl.lobby, clk, 200);
+        gl.lobby.destroy();
+        check(gl.lobby.state().status === 'closed', 'GL-10a destroy 後 status=closed (実際=' + gl.lobby.state().status + ')');
+        sampleCalls.length = 0;
+        var fn = gl.lobby.makeReadInput('arrows');
+        var r = fn();
+        check(r === 0, 'GL-10a destroy 後 makeReadInput() === 0 (実際=' + r + ')');
+        check(sampleCalls.length === 0, 'GL-10a destroy 後 sample 呼び出し回数=0 (実際=' + sampleCalls.length + ')');
+        hostLobby.destroy();
+      })();
+    });
+
+    // ----- GL-10b 変換の確認 -----
+    countGroup('GL-10b 変換の確認', function () {
+      LTS.rng.setSource(mulberry32(11));
+      var clk = { v: 0 };
+      var hostLobby = LTS.netlobby.createHostLobby({
+        maxGuests: 2, now: function () { return clk.v; }, random: function () { return 0; },
+        Peer: FakePeer, onChange: function () {}
+      });
+      pump(); pump();
+      var roomId = hostLobby.state().roomId;
+      var gl = createGuestLobby(roomId, clk, 'g0');
+      waitUntilWaiting(hostLobby, gl.lobby, clk, 200);
+      var sess = hostLobby.start(makeSettings(3));
+      check(sess !== null, 'GL-10b host start 成功');
+      var played = false;
+      var i = 0;
+      while (i < 200 && !played) {
+        pump(); hostLobby.tick(); pump(); sess.tick(); pump(); gl.lobby.tick(); pump(); clk.v = clk.v + 33;
+        i = i + 1;
+        if (gl.lobby.state().status === 'playing') { played = true; }
+      }
+      check(played === true, 'GL-10b ゲスト status=playing (実際=' + gl.lobby.state().status + ')');
+
+      var h = gl.lobby.takeMatch(function () { return 0; });
+      check(h !== null, 'GL-10b takeMatch 非 null');
+      var v0 = h !== null ? h.view() : null;
+      check(v0 !== null, 'GL-10b handle.view() 非 null');
+      var curDir = v0 !== null ? v0.players[1].dir : -1;
+      check(curDir >= 0 && curDir <= 3, 'GL-10b curDir=players[1].dir は 0..3 (実際=' + curDir + ')');
+
+      // 絶対方向の経路（cmd.dir が 0..3）と旋回の経路（dir=-1）を、curDir によらないリテラルの期待値で検査する。
+      // 「なし」（同じ向きと同一入力）は重複のため削除。
+      var cases = [
+        { label: '左', cmd: { dir: (curDir + 3) % 4, turn: 0 }, want: -1 },
+        { label: '右', cmd: { dir: (curDir + 1) % 4, turn: 0 }, want: 1 },
+        { label: '逆向き', cmd: { dir: (curDir + 2) % 4, turn: 0 }, want: 0 },
+        { label: '同じ向き', cmd: { dir: curDir, turn: 0 }, want: 0 },
+        { label: '左旋回', cmd: { dir: -1, turn: -1 }, want: -1 },
+        { label: '右旋回', cmd: { dir: -1, turn: 1 }, want: 1 },
+        { label: '旋回なし', cmd: { dir: -1, turn: 0 }, want: 0 }
+      ];
+      var c = 0;
+      while (c < cases.length) {
+        var caseItem = cases[c];
+        sampleResult = { dir: caseItem.cmd.dir, turn: caseItem.cmd.turn };
+        sampleCalls.length = 0;
+        var fn = gl.lobby.makeReadInput('arrows');
+        var got = fn();
+        var want = caseItem.want;
+        check(got === want, 'GL-10b ' + caseItem.label + '(curDir=' + curDir + ') 期待=' + want + ' 実際=' + got);
+        check(sampleCalls.length === 1, 'GL-10b ' + caseItem.label + ' sample 呼び出し回数=1 (実際=' + sampleCalls.length + ')');
+        check(sampleCalls.length >= 1 && sampleCalls[sampleCalls.length - 1].playerId === 1,
+          'GL-10b ' + caseItem.label + ' sample playerId=1 (実際=' + String(sampleCalls.length >= 1 ? sampleCalls[sampleCalls.length - 1].playerId : null) + ')');
+        check(sampleCalls.length >= 1 && sampleCalls[sampleCalls.length - 1].control === 'arrows',
+          'GL-10b ' + caseItem.label + ' sample control=arrows (実際=' + String(sampleCalls.length >= 1 ? sampleCalls[sampleCalls.length - 1].control : null) + ')');
+        c = c + 1;
+      }
+      h !== null ? h.destroy() : null;
+      sess.destroy();
+      hostLobby.destroy();
+      gl.lobby.destroy();
+    });
+
+    // ----- GL-10c エンドツーエンド -----
+    countGroup('GL-10c エンドツーエンド', function () {
+      // sample モック：ワンショット。scriptActive かつ scriptUsed===false のとき sampleScript を1回だけ返し、
+      // それ以降は {dir:-1, turn:0} を返す（input.ts の pendingTurn ワンショット仕様を再現）。
+      // trigger：loops===10 の時点で右旋回（turn:1）または左旋回（turn:-1）を「予約」する。
+      var STRAIGHT_LOOPS = 100;
+
+      function trigger(turn) {
+        sampleScript = { dir: -1, turn: turn };
+        scriptUsed = false;
+        scriptActive = true;
+      }
+
+      // runScenario：turnMode は 'right' | 'left' | 'straight'。
+      // 直進の場合は script を発火させず、固定ループ数（STRAIGHT_LOOPS）で dir 不変を確認する。
+      function runScenario(turnMode) {
+        sampleMode = 'script';
+        scriptActive = false;
+        scriptUsed = false;
+        LTS.rng.setSource(mulberry32(21));
+        var clk = { v: 0 };
+        var hostLobby = LTS.netlobby.createHostLobby({
+          maxGuests: 2, now: function () { return clk.v; }, random: function () { return 0; },
+          Peer: FakePeer, onChange: function () {}
+        });
+        pump(); pump();
+        var roomId = hostLobby.state().roomId;
+        var gl = createGuestLobby(roomId, clk, 'g0');
+        waitUntilWaiting(hostLobby, gl.lobby, clk, 200);
+        var sess = hostLobby.start(makeSettings(3));
+        check(sess !== null, 'GL-10c ' + turnMode + ' host start 成功');
+        var played = false;
+        var i = 0;
+        while (i < 300 && !played) {
+          pump(); hostLobby.tick(); pump(); sess.tick(); pump(); gl.lobby.tick(); pump(); clk.v = clk.v + 33;
+          i = i + 1;
+          if (gl.lobby.state().status === 'playing') { played = true; }
+        }
+        check(played === true, 'GL-10c ' + turnMode + ' ゲスト status=playing (実際=' + gl.lobby.state().status + ')');
+
+        var handle = gl.lobby.takeMatch(gl.lobby.makeReadInput('arrows'));
+        check(handle !== null, 'GL-10c ' + turnMode + ' takeMatch 非 null');
+
+        var vStart = handle !== null ? handle.view() : null;
+        var startDir = vStart !== null ? vStart.players[1].dir : -1;
+        check(startDir >= 0 && startDir <= 3, 'GL-10c ' + turnMode + ' startDir=players[1].dir は 0..3 (実際=' + startDir + ')');
+
+        var turned = false;
+        var loops = 0;
+        var maxLoops = turnMode === 'straight' ? STRAIGHT_LOOPS : 300;
+        while (loops < maxLoops && !turned) {
+          pump(); hostLobby.tick(); pump(); sess.tick(); pump(); handle.tick(); pump(); clk.v = clk.v + 33;
+          loops = loops + 1;
+          if (loops === 10 && turnMode !== 'straight') {
+            trigger(turnMode === 'right' ? 1 : -1);
+          }
+          if (sess.state.players[1].dir !== startDir) { turned = true; }
+        }
+
+        var result = {
+          loops: loops,
+          turned: turned,
+          finalDir: sess.state.players[1].dir,
+          startDir: startDir
+        };
+
+        handle !== null ? handle.destroy() : null;
+        sess.destroy();
+        hostLobby.destroy();
+        gl.lobby.destroy();
+
+        sampleMode = 'result';
+
+        return result;
+      }
+
+      // 右旋回：players[1].dir が (startDir + 1) % 4 に等しくなること
+      var right = runScenario('right');
+      check(right.turned === true, 'GL-10c 右旋回 旋回検出 (loops=' + right.loops + ' startDir=' + right.startDir + ' finalDir=' + right.finalDir + ')');
+      check(right.finalDir === (right.startDir + 1) % 4, 'GL-10c 右旋回 players[1].dir=(startDir+1)%4 (startDir=' + right.startDir + ' finalDir=' + right.finalDir + ')');
+
+      // 左旋回：同じ seed・同じ進め方で turn:-1 を予約し、players[1].dir が (startDir + 3) % 4 に等しくなること
+      var left = runScenario('left');
+      check(left.turned === true, 'GL-10c 左旋回 旋回検出 (loops=' + left.loops + ' startDir=' + left.startDir + ' finalDir=' + left.finalDir + ')');
+      check(left.finalDir === (left.startDir + 3) % 4, 'GL-10c 左旋回 players[1].dir=(startDir+3)%4 (startDir=' + left.startDir + ' finalDir=' + left.finalDir + ')');
+
+      // 対照（常に直進）：同じ seed・固定ループ数で dir 不変
+      var straight = runScenario('straight');
+      check(straight.finalDir === straight.startDir, 'GL-10c 対照 常に直進なら dir 不変 (startDir=' + straight.startDir + ' finalDir=' + straight.finalDir + ' loops=' + straight.loops + ')');
+    });
+
+    // ----- GL-10d takeMatch が readInput を実際に使う -----
+    countGroup('GL-10d takeMatch が readInput を実際に使う', function () {
+      LTS.rng.setSource(mulberry32(31));
+      var clk = { v: 0 };
+      var hostLobby = LTS.netlobby.createHostLobby({
+        maxGuests: 2, now: function () { return clk.v; }, random: function () { return 0; },
+        Peer: FakePeer, onChange: function () {}
+      });
+      pump(); pump();
+      var roomId = hostLobby.state().roomId;
+      var gl = createGuestLobby(roomId, clk, 'g0');
+      waitUntilWaiting(hostLobby, gl.lobby, clk, 200);
+      var sess = hostLobby.start(makeSettings(3));
+      check(sess !== null, 'GL-10d host start 成功');
+      var played = false;
+      var i = 0;
+      while (i < 300 && !played) {
+        pump(); hostLobby.tick(); pump(); sess.tick(); pump(); gl.lobby.tick(); pump(); clk.v = clk.v + 33;
+        i = i + 1;
+        if (gl.lobby.state().status === 'playing') { played = true; }
+      }
+      check(played === true, 'GL-10d ゲスト status=playing (実際=' + gl.lobby.state().status + ')');
+
+      var handle = gl.lobby.takeMatch(gl.lobby.makeReadInput('arrows'));
+      check(handle !== null, 'GL-10d takeMatch 非 null');
+      var vStart = handle !== null ? handle.view() : null;
+      var startDir = vStart !== null ? vStart.players[1].dir : -1;
+      check(startDir >= 0 && startDir <= 3, 'GL-10d startDir=players[1].dir は 0..3 (実際=' + startDir + ')');
+      sampleResult = { dir: startDir, turn: 0 };
+
+      sampleCalls.length = 0;
+      var sampleBefore = sampleCalls.length;
+      var j = 0;
+      while (j < 10) {
+        pump(); hostLobby.tick(); pump(); sess.tick(); pump(); handle.tick(); pump(); clk.v = clk.v + 33;
+        j = j + 1;
+      }
+      var sampleAfter = sampleCalls.length;
+      check(sampleAfter - sampleBefore === 10,
+        'GL-10d handle.tick() x10 で sample 呼び出し回数 +10 (before=' + sampleBefore + ' after=' + sampleAfter + ')');
+
+      handle !== null ? handle.destroy() : null;
+      sess.destroy();
+      hostLobby.destroy();
+      gl.lobby.destroy();
+    });
+
+  } finally {
+    LTS.input = origInput;
+    sampleCalls = [];
+  }
+})();
 
 // ============================================================
 // サマリー

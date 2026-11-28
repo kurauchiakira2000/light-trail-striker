@@ -552,6 +552,44 @@ LTS.netlobby = (function () {
                 taken = true;
                 return handle;
             },
+            // control をそのまま LTS.input.sample に渡して相対入力を作る関数を返す。
+            // 評価順: destroyed または guest===null → 0 / client===null または !inited または yourIds.length===0 → 0 /
+            // yourIds[0] のプレイヤーが view に見つからない → 0 / それ以外は toRelInput(sample(id, control), そのプレイヤーの dir)
+            // ゲストは 1 人 1 プレイヤー、netlobby.start が yourIds=[k+1] 固定（src/netlobby.ts 行274 付近）のため、
+            // 複数の担当プレイヤー（yourIds が 2 以上）は今は扱わず yourIds[0] のみ使用する。
+            // sample / toRelInput は例外を投げない実装（input.ts sample は全分岐で {dir,turn} を返し、netutil.toRelInput は typeof チェックで guard する）
+            // ため try/catch は入れず、LTS.input が未定義などの異常時は呼び出し側で差し替え／確保する前提とする。
+            makeReadInput: function (control) {
+                return function () {
+                    if (destroyed) {
+                        return 0;
+                    }
+                    if (guest === null) {
+                        return 0;
+                    }
+                    var cl = guest.client();
+                    if (cl === null) {
+                        return 0;
+                    }
+                    if (!cl.inited) {
+                        return 0;
+                    }
+                    if (cl.yourIds.length === 0) {
+                        return 0;
+                    }
+                    var id = cl.yourIds[0];
+                    var view = guest.view();
+                    if (view === null) {
+                        return 0;
+                    }
+                    var p = view.players[id];
+                    if (p === undefined) {
+                        return 0;
+                    }
+                    var cmd = LTS.input.sample(id, control);
+                    return LTS.netutil.toRelInput(cmd, p.dir);
+                };
+            },
             destroy: function () {
                 if (destroyed) {
                     return;
