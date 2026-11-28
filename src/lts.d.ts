@@ -301,6 +301,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     startMatch(handle: MatchHandle, d: { playerIds: number[]; humanControls: { [playerId: number]: string; }; showPersonality: boolean; }): void;
     stop(): void;
     getSession(): LTS.GameSession | null;  // デバッグ・手動確認用
+    getHostLobby(): LTS.NetHostLobby | null;  // デバッグ・手動確認用
   }
 
   // ui.js rowData: スロット毎のプレイヤー設定
