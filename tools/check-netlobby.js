@@ -1127,6 +1127,127 @@ countGroup('L-9 hello タイムアウト', function () {
 });
 
 // ============================================================
+// L-10 人間枠の整理（段階5-10b-3-3b）
+// ============================================================
+countGroup('L-10 人間枠の整理', function () {
+  // makeSettings は全プレイヤー isHuman=false なので、全員 true にするヘルパ
+  function makeAllHuman(count) {
+    var s = makeSettings(count);
+    var i = 0;
+    while (i < s.players.length) {
+      s.players[i].isHuman = true;
+      i = i + 1;
+    }
+    return s;
+  }
+
+  // ホストロビーを開き、guestCount 人のゲストを join させる（start 前の共通セットアップ）
+  function setup(guestCount, maxGuests, seed) {
+    LTS.rng.setSource(mulberry32(seed));
+    var clk = { v: 0 };
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: maxGuests,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var guests = [];
+    var gi = 0;
+    while (gi < guestCount) {
+      guests.push(connectGuest(lobby.state().roomId, clk, 'guest' + gi));
+      gi = gi + 1;
+    }
+    stepJoinPhase(lobby, guests, clk, 200);
+    check(lobby.state().guests.length === guestCount, 'setup guests=' + guestCount + ' (実際=' + lobby.state().guests.length + ')');
+    return { lobby: lobby, clk: clk };
+  }
+
+  // ケース a) ゲスト 2 人、全 6 行 true：players[0]=true, [1..2]=true(ゲスト), [3..5]=false(CPU)
+  (function () {
+    var env = setup(2, 3, 201);
+    var settings = makeAllHuman(6);
+    var settingsJsonBefore = JSON.stringify(settings);
+    var sess = env.lobby.start(settings);
+    check(sess !== null, 'a start 非 null');
+    if (sess === null) { return; }
+    check(sess.state.players[0].isHuman === true, 'a players[0].isHuman===true (実際=' + String(sess.state.players[0].isHuman) + ')');
+    check(sess.state.players[1].isHuman === true, 'a players[1].isHuman===true (ゲスト0) (実際=' + String(sess.state.players[1].isHuman) + ')');
+    check(sess.state.players[2].isHuman === true, 'a players[2].isHuman===true (ゲスト1) (実際=' + String(sess.state.players[2].isHuman) + ')');
+    check(sess.state.players[3].isHuman === false, 'a players[3].isHuman===false (CPU) (実際=' + String(sess.state.players[3].isHuman) + ')');
+    check(sess.state.players[4].isHuman === false, 'a players[4].isHuman===false (CPU) (実際=' + String(sess.state.players[4].isHuman) + ')');
+    check(sess.state.players[5].isHuman === false, 'a players[5].isHuman===false (CPU) (実際=' + String(sess.state.players[5].isHuman) + ')');
+    check(sess.state.players[1].name === 'guest0', 'a players[1].name===guest0 (実際=' + String(sess.state.players[1].name) + ')');
+    check(sess.state.players[2].name === 'guest1', 'a players[2].name===guest1 (実際=' + String(sess.state.players[2].name) + ')');
+    check(JSON.stringify(settings) === settingsJsonBefore, 'a settings 未変更 (呼び出し前後の JSON 一致)');
+    env.lobby.destroy();
+  })();
+
+  // ケース b) ゲスト 1 人、全 6 行 true：players[0]=true, [1]=true(ゲスト), [2..5]=false(CPU)
+  (function () {
+    var env = setup(1, 3, 202);
+    var settings = makeAllHuman(6);
+    var sess = env.lobby.start(settings);
+    check(sess !== null, 'b start 非 null');
+    if (sess === null) { return; }
+    check(sess.state.players[0].isHuman === true, 'b players[0].isHuman===true (実際=' + String(sess.state.players[0].isHuman) + ')');
+    check(sess.state.players[1].isHuman === true, 'b players[1].isHuman===true (ゲスト0) (実際=' + String(sess.state.players[1].isHuman) + ')');
+    check(sess.state.players[2].isHuman === false, 'b players[2].isHuman===false (CPU) (実際=' + String(sess.state.players[2].isHuman) + ')');
+    check(sess.state.players[3].isHuman === false, 'b players[3].isHuman===false (CPU) (実際=' + String(sess.state.players[3].isHuman) + ')');
+    check(sess.state.players[4].isHuman === false, 'b players[4].isHuman===false (CPU) (実際=' + String(sess.state.players[4].isHuman) + ')');
+    check(sess.state.players[5].isHuman === false, 'b players[5].isHuman===false (CPU) (実際=' + String(sess.state.players[5].isHuman) + ')');
+    env.lobby.destroy();
+  })();
+
+  // ケース c) ゲスト 3 人、全 6 行 true（境界）：players[0..3]=true, [4..5]=false(CPU)
+  (function () {
+    var env = setup(3, 3, 203);
+    var settings = makeAllHuman(6);
+    var sess = env.lobby.start(settings);
+    check(sess !== null, 'c start 非 null');
+    if (sess === null) { return; }
+    check(sess.state.players[0].isHuman === true, 'c players[0].isHuman===true (実際=' + String(sess.state.players[0].isHuman) + ')');
+    check(sess.state.players[1].isHuman === true, 'c players[1].isHuman===true (ゲスト0) (実際=' + String(sess.state.players[1].isHuman) + ')');
+    check(sess.state.players[2].isHuman === true, 'c players[2].isHuman===true (ゲスト1) (実際=' + String(sess.state.players[2].isHuman) + ')');
+    check(sess.state.players[3].isHuman === true, 'c players[3].isHuman===true (ゲスト2) (実際=' + String(sess.state.players[3].isHuman) + ')');
+    check(sess.state.players[4].isHuman === false, 'c players[4].isHuman===false (CPU) (実際=' + String(sess.state.players[4].isHuman) + ')');
+    check(sess.state.players[5].isHuman === false, 'c players[5].isHuman===false (CPU) (実際=' + String(sess.state.players[5].isHuman) + ')');
+    env.lobby.destroy();
+  })();
+
+  // ケース d) プレイヤー 0 が false（ホストが CPU）、ゲスト 2 人：players[0]=false のまま
+  (function () {
+    var env = setup(2, 3, 204);
+    var settings = makeAllHuman(6);
+    settings.players[0].isHuman = false;
+    var sess = env.lobby.start(settings);
+    check(sess !== null, 'd start 非 null');
+    if (sess === null) { return; }
+    check(sess.state.players[0].isHuman === false, 'd players[0].isHuman===false のまま (実際=' + String(sess.state.players[0].isHuman) + ')');
+    check(sess.state.players[1].isHuman === true, 'd players[1].isHuman===true (ゲスト0) (実際=' + String(sess.state.players[1].isHuman) + ')');
+    check(sess.state.players[2].isHuman === true, 'd players[2].isHuman===true (ゲスト1) (実際=' + String(sess.state.players[2].isHuman) + ')');
+    check(sess.state.players[3].isHuman === false, 'd players[3].isHuman===false (CPU) (実際=' + String(sess.state.players[3].isHuman) + ')');
+    check(sess.state.players[4].isHuman === false, 'd players[4].isHuman===false (CPU) (実際=' + String(sess.state.players[4].isHuman) + ')');
+    check(sess.state.players[5].isHuman === false, 'd players[5].isHuman===false (CPU) (実際=' + String(sess.state.players[5].isHuman) + ')');
+    env.lobby.destroy();
+  })();
+
+  // ケース g) players の長さが guests.length+1 より短い（count=3 / players 3 行、ゲスト 2 人）でも例外にならず
+  (function () {
+    var env = setup(2, 3, 205);
+    var settings = makeAllHuman(3);
+    var sess = env.lobby.start(settings);
+    check(sess !== null, 'g start 非 null');
+    if (sess === null) { return; }
+    check(sess.state.players[0].isHuman === true, 'g players[0].isHuman===true (実際=' + String(sess.state.players[0].isHuman) + ')');
+    check(sess.state.players[1].isHuman === true, 'g players[1].isHuman===true (ゲスト0) (実際=' + String(sess.state.players[1].isHuman) + ')');
+    check(sess.state.players[2].isHuman === true, 'g players[2].isHuman===true (ゲスト1) (実際=' + String(sess.state.players[2].isHuman) + ')');
+    env.lobby.destroy();
+  })();
+});
+
+// ============================================================
 // サマリー
 // ============================================================
 console.log('検証項目数=' + checked + ' 違反=' + violations);

@@ -268,6 +268,17 @@ LTS.netlobby = (function () {
             k = k + 1;
           }
         }
+        // ホスト端末の driver は isHuman かつリモート操作でない行のローカル入力を読むため、
+        // ゲスト枠とプレイヤー0以外の人間枠は CPU にする
+        if (players) {
+          var q = guests.length + 1;
+          while (q < players.length) {
+            if (players[q]) {
+              players[q].isHuman = false;
+            }
+            q = q + 1;
+          }
+        }
         var sessionGuests: { peerId: number; yourIds: number[] }[] = [];
         k = 0;
         while (k < guests.length) {
