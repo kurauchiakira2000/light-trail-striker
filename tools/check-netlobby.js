@@ -1248,6 +1248,172 @@ countGroup('L-10 人間枠の整理', function () {
 });
 
 // ============================================================
+// L-11 onEvent / onKick の受け渡し
+// ============================================================
+countGroup('L-11 onEvent / onKick の受け渡し', function () {
+
+  // ---- 共通セットアップ: ゲスト1人、start まで ----
+  function setupWithGuest(opts) {
+    LTS.rng.setSource(mulberry32(1));
+    var clk = { v: 0 };
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {},
+      onEvent: opts.onEvent,
+      onKick: opts.onKick
+    });
+    pump(); pump();
+    var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+    var steps = stepJoinPhase(lobby, [g0], clk, 200);
+    check(g0.results.length === 1 && g0.results[0].ok === true, 'L-11 ゲスト join 成功 (steps=' + steps + ')');
+    check(lobby.state().guests.length === 1, 'L-11 guests 1件');
+    return { lobby: lobby, clk: clk, g0: g0 };
+  }
+
+  // ---- a) onEvent: 1回以上呼ばれ、ev.type は文字列、frame は数値 >= 0 ----
+  (function () {
+    var events = [];
+    var env = setupWithGuest({
+      onEvent: function (ev, frame) { events.push({ ev: ev, frame: frame }); },
+      onKick: undefined
+    });
+    var sess = env.lobby.start(makeSettings(4));
+    check(sess !== null, 'L-11a start 非 null');
+    if (sess === null) { return; }
+    check(env.lobby.state().status === 'playing', 'L-11a status=playing');
+
+    pump();
+    var maxLoops = 300;
+    var loops = 0;
+    while (loops < maxLoops) {
+      pump();
+      sess.tick();
+      pump();
+      if (env.g0.session) { env.g0.session.tick(); }
+      pump();
+      env.clk.v = env.clk.v + 33;
+      loops = loops + 1;
+      if (sess.state.ended) { break; }
+    }
+    check(events.length >= 1, 'L-11a onEvent 1回以上呼ばれた (回数=' + events.length + ')');
+    var i = 0;
+    var allTypesOk = true;
+    var allFramesOk = true;
+    while (i < events.length) {
+      if (typeof events[i].ev.type !== 'string') { allTypesOk = false; }
+      if (typeof events[i].frame !== 'number' || events[i].frame < 0) { allFramesOk = false; }
+      i = i + 1;
+    }
+    check(allTypesOk, 'L-11a onEvent の ev.type はすべて文字列');
+    check(allFramesOk, 'L-11a onEvent の frame はすべて数値 >= 0');
+    var hasBeep = false;
+    var k = 0;
+    while (k < events.length) {
+      if (events[k].ev.type === 'beep') { hasBeep = true; break; }
+      k = k + 1;
+    }
+    check(hasBeep, 'L-11a onEvent に type==="beep" が含まれる');
+    env.lobby.destroy();
+  })();
+
+  // ---- b) onEvent 未指定: 例外にならず、start が非 null ----
+  (function () {
+    var env = setupWithGuest({
+      onEvent: undefined,
+      onKick: undefined
+    });
+    var sess = env.lobby.start(makeSettings(4));
+    check(sess !== null, 'L-11b start 非 null (onEvent 未指定)');
+    if (sess === null) { return; }
+    check(env.lobby.state().status === 'playing', 'L-11b status=playing');
+    // 数フレーム進めても例外にならない
+    var loops = 0;
+    while (loops < 30) {
+      pump();
+      sess.tick();
+      pump();
+      if (env.g0.session) { env.g0.session.tick(); }
+      pump();
+      env.clk.v = env.clk.v + 33;
+      loops = loops + 1;
+    }
+    // 30フレーム進行後、ホストの試合フレーム（sess.state.frame）は 0 より大きい
+    check(sess.state.frame > 0, 'L-11b 30フレーム後 frame>0 (実際=' + sess.state.frame + ')');
+    env.lobby.destroy();
+  })();
+
+  // ---- c) onKick: ゲストを tick しない（ack なし）、KICK_SEC 超で onKick(100, [1]) ----
+  (function () {
+    var kickCalls = [];
+    var env = setupWithGuest({
+      onEvent: undefined,
+      onKick: function (peerId, ids) { kickCalls.push({ peerId: peerId, ids: ids }); }
+    });
+    var sess = env.lobby.start(makeSettings(3));
+    check(sess !== null, 'L-11c start 非 null');
+    if (sess === null) { return; }
+    check(env.lobby.state().status === 'playing', 'L-11c status=playing');
+
+    // ゲストを tick させない（ack なし）。host 側のみ sess.tick() を進める。
+    // カウントダウン（COUNT_START_PLAY=90frame）中はキック判定が行わないため、
+    // カウントダウン＋KICK_SEC*FPS＋余裕で上限を設定する（キック検知後+60フレーム分を含む）。
+    var kickFrames = C.COUNT_START_PLAY + C.KICK_SEC * C.FPS + 90; // 上限つき
+    var loops = 0;
+    var kickAt = kickFrames; // 未検知時は上限値のまま、検知時はそのループ番号
+    while (loops < kickFrames) {
+      pump();
+      sess.tick();
+      pump();
+      env.clk.v = env.clk.v + 33;
+      loops = loops + 1;
+      if (kickAt === kickFrames && kickCalls.length >= 1) {
+        kickAt = loops;
+      }
+      if (kickAt !== kickFrames && loops >= kickAt + 60) {
+        break;
+      }
+    }
+    check(kickAt < kickFrames, 'L-11c kickFrames 上限に到達せずキック検知 (kickAt=' + kickAt + ')');
+    check(kickCalls.length === 1, 'L-11c onKick 1回呼ばれた (回数=' + kickCalls.length + ')');
+    check(kickCalls.length >= 1 && kickCalls[0].peerId === 100, 'L-11c onKick peerId===100 (呼ばれた回数=' + kickCalls.length + ')');
+    check(kickCalls.length >= 1 && JSON.stringify(kickCalls[0].ids) === JSON.stringify([1]), 'L-11c onKick ids===[1] (呼ばれた回数=' + kickCalls.length + ')');
+    env.lobby.destroy();
+  })();
+
+  // ---- d) onKick 未指定でも c と同じ進め方で例外にならない ----
+  (function () {
+    var kickEvents = [];
+    var env = setupWithGuest({
+      onEvent: function (ev, frame) {
+        if (ev.type === 'kick') { kickEvents.push(ev); }
+      },
+      onKick: undefined
+    });
+    var sess = env.lobby.start(makeSettings(3));
+    check(sess !== null, 'L-11d start 非 null (onKick 未指定)');
+    if (sess === null) { return; }
+    check(env.lobby.state().status === 'playing', 'L-11d status=playing');
+
+    // ゲストを tick させない。host 側のみ sess.tick() を進める（c と同じフレーム数）。
+    var kickFrames = C.COUNT_START_PLAY + C.KICK_SEC * C.FPS + 90;
+    var loops = 0;
+    while (loops < kickFrames) {
+      pump();
+      sess.tick();
+      pump();
+      env.clk.v = env.clk.v + 33;
+      loops = loops + 1;
+    }
+    check(kickEvents.length === 1, 'L-11d kick イベント 1回 (回数=' + kickEvents.length + ')');
+    check(kickEvents.length >= 1 && kickEvents[0].id === 1, 'L-11d kick イベント id===1 (受け取り回数=' + kickEvents.length + ')');
+    env.lobby.destroy();
+  })();
+});
+
+// ============================================================
 // サマリー
 // ============================================================
 console.log('検証項目数=' + checked + ' 違反=' + violations);

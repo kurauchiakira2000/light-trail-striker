@@ -33,6 +33,8 @@ LTS.netlobby = (function () {
         var random = (opts.random !== undefined) ? opts.random : Math.random;
         var now = (opts.now !== undefined) ? opts.now : Date.now;
         var onChange = opts.onChange;
+        var onEvent = opts.onEvent; // 5-10b-3-3d-1: netsession.createHost にそのまま渡す
+        var onKick = opts.onKick || function () { }; // 5-10b-3-3d-1: 未指定時は空関数（挙動を変えない）
         var Peer = opts.Peer; // TODO(type): peerlink 経由で注入される任意のコンストラクタ（PeerJS 非依存のため any）
         var peerOptions = opts.peerOptions; // TODO(type): peerlink へそのまま渡す任意のオプション（PeerJS 非依存のため any）
         var status = 'opening';
@@ -309,11 +311,11 @@ LTS.netlobby = (function () {
                         peerTransport: peerT, // non-null: onLinkOpen で代入済み
                         guests: sessionGuests,
                         now: now,
-                        onEvent: function () { },
-                        onKick: function () { },
+                        onEvent: onEvent !== undefined ? onEvent : function () { },
+                        onKick: onKick,
                         syncMode: 'strict'
                     });
-                    // onEvent/onKick は 5-10b-3 で配線する（ここでは空関数）
+                    // onEvent/onKick は createHostLobby の opts から受け取り、netsession.createHost へそのまま渡す（5-10b-3-3d-1）
                     status = 'playing';
                     refreshState();
                     emitChange();

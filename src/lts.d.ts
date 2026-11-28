@@ -696,6 +696,8 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     random?: () => number;              // 既定 Math.random。部屋 ID 生成用。LTS.rng は使わない
     now?: () => number;                 // 既定 Date.now。netjoin と netsession に渡す
     onChange?: (s: NetHostLobbyState) => void;
+    onEvent?: (ev: GameEvent, frame: number) => void;   // netsession.createHost にそのまま渡す（5-10b-3-3d-1）
+    onKick?: (peerId: number, ids: number[]) => void;   // netsession.createHost にそのまま渡す（5-10b-3-3d-1）
   }
   interface NetHostLobbyState {
     status: 'opening' | 'open' | 'starting' | 'playing' | 'failed' | 'closed';
