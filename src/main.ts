@@ -11,8 +11,15 @@ LTS.main = (function () {
   var DT_MS: number = 1000 / C.FPS;   // 約33.33ms
 
   var match: LTS.MatchHandle | null = null;   // 試合ハンドル。ローカルでは GameSession を包む。
-  var settings: { count: number; showPersonality: boolean; players: LTS.PlayerRowData[] } | null = null;
+  var display: MatchDisplay | null = null;    // 現在の試合の表示設定。試合間のみ保持。
   var viewports: LTS.Viewport[] = [];
+
+  // 試合表示設定。main.ts 内のローカル型（lts.d.ts にはグローバル型を足さない）。
+  type MatchDisplay = {
+    playerIds: number[];                 // ビューポートを作る対象のプレイヤー ID（この並びで createViewports(count, container, playerIds) に渡す）
+    humanControls: { [playerId: number]: string };  // 入力を貼る（swipe/dpad の attach をする）プレイヤーの playerId → control
+    showPersonality: boolean;            // 個性を表示するか
+  };
   var running: boolean = false;
   var paused: boolean = false;   // 一時停止状態（[ESC] でトグル）
   var acc: number = 0;
@@ -22,35 +29,64 @@ LTS.main = (function () {
   /* ---------------- ゲーム開始 ---------------- */
   function startGame(s: { count: number; showPersonality: boolean; players: LTS.PlayerRowData[] }): void {
     if (match) match.destroy();
+    match = null;
     console.clear();  // ゲームスタート時にコンソールをクリア
-    LTS.ui.clearNotices();  // 通知をクリア
-    shownLink = 'ok';       // リンク通知状態をリセット
-    settings = s;
-
-    // Web Audio はユーザー操作（スタート押下）で初期化
-    if (LTS.audio) { LTS.audio.init(); LTS.audio.resume(); }
-    if (LTS.input) LTS.input.reset();
 
     // 個性の抽選・初期位置のランダム決定は createGame 内（リトライ時も再抽選）
     // ホスト端末は毎frame sync のクライアントを介して描画する。ゲーム状態は host が所有する。
-    var localSession = LTS.session.create({ settings: settings, onEvent: onGameEvent });
-    match = LTS.match.createLocal(localSession);
+    var localSession = LTS.session.create({ settings: s, onEvent: onGameEvent });
+    var m = LTS.match.createLocal(localSession);
+
+    // s から表示設定を組み立て、共通入口 startMatch へ委譲する。
+    // playerIds は [0..s.count-1]、humanControls は isHuman なプレイヤーの playerId → control。
+    var d: MatchDisplay = {
+      playerIds: [],
+      humanControls: {},
+      showPersonality: s.showPersonality
+    };
+    for (var i = 0; i < s.count; i++) {
+      d.playerIds.push(i);
+    }
+    for (var k = 0; k < s.players.length; k++) {
+      if (s.players[k].isHuman) {
+        d.humanControls[k] = s.players[k].control;
+      }
+    }
+    startMatch(m, d);
+  }
+
+  /* ---------------- 試合開始（共通入口）--------------- */
+  // handle で渡された試合を表示設定 d とともに開始する。startGame（ローカル）からのみ呼ばれるが、
+  // match/display をこの関数で保持するため、将来のネットワーク経路からも共通して使える。
+  function startMatch(handle: LTS.MatchHandle, d: MatchDisplay): void {
+    // 既存の match があり、かつ handle と別のオブジェクトなら破棄する
+    if (match !== null && match !== handle) match.destroy();
+
+    match = handle;
+    display = d;
+
+    // 試合開始の前処理（startGame から集約）
+    LTS.ui.clearNotices();  // 通知をクリア
+    shownLink = 'ok';       // リンク通知状態をリセット
+    // Web Audio はユーザー操作（スタート押下→startGame→startMatch）で初期化
+    if (LTS.audio) { LTS.audio.init(); LTS.audio.resume(); }
+    if (LTS.input) LTS.input.reset();
 
     var container: HTMLElement = document.getElementById('viewports')!;
     container.innerHTML = '';
-    viewports = LTS.render.createViewports(settings.count, container);
+    viewports = LTS.render.createViewports(d.playerIds.length, container, d.playerIds);
 
-    // スマホ操作（タイプA=スワイプ / タイプB=仮想十字ボタン）を自機ビューポートへ
+    // スマホ操作（タイプA=スワイプ / タイプB=仮想十字ボタン）を人間プレイヤーのビューポートへ
     viewports.forEach(function (vp) {
-      var ps = settings!.players[vp.playerId];  // startGame 後の running 中のみ参照
-      if (!ps.isHuman) return;
-      if (ps.control === 'swipe') LTS.input.attachSwipe(vp.playerId, vp.canvas);
-      else if (ps.control === 'dpad') LTS.input.attachDpad(vp.playerId, vp.el);
+      var control = d.humanControls[vp.playerId];
+      if (control === undefined) return;
+      if (control === 'swipe') LTS.input.attachSwipe(vp.playerId, vp.canvas);
+      else if (control === 'dpad') LTS.input.attachDpad(vp.playerId, vp.el);
     });
 
     LTS.ui.showStage();
     LTS.ui.hideResult();
-    LTS.ui.setRetryVisible(match!.canRetry);  // startGame の直上で createLocal により match は非 null
+    LTS.ui.setRetryVisible(match!.canRetry);  // match = handle 直前なので match は非 null
     layout();
     LTS.render.resetView();
     acc = 0;
@@ -83,7 +119,8 @@ LTS.main = (function () {
   // turn は audio が無くても処理。それ以外は audio が無ければスキップ。
   function onGameEvent(ev: LTS.GameEvent, frame: number): void {
     if (ev.type === 'kick') {
-      var kp = settings ? settings.players[ev.id] : undefined;
+      var mv = match !== null ? match.view() : null;
+      var kp = mv !== null ? mv.players[ev.id] : undefined;
       LTS.ui.showVanishNotice(kp ? kp.name : ('プレイヤー' + (ev.id + 1)));
       return;  // kick はここで処理を終了（engineStop は別 case で音を停止）
     }
@@ -147,8 +184,8 @@ LTS.main = (function () {
       // 描画はロジックと独立に毎フレーム実行（一時停止中も描画継続）
       // 描画は session.view(ViewState)から。ゲーム状態は host が所有。
       var mv = match.view();
-      if (mv !== null && mv.frame > 0) {
-        LTS.render.draw(mv, viewports, { showPersonality: settings!.showPersonality });
+      if (display !== null && mv !== null && mv.frame > 0) {
+        LTS.render.draw(mv, viewports, { showPersonality: display.showPersonality });
       }
     } else {
       last = now;
@@ -171,6 +208,7 @@ LTS.main = (function () {
     running = false;
     if (match) match.destroy();
     match = null;
+    display = null;
     viewports = [];
     LTS.ui.clearNotices();  // 控室へ戻る際に通知を消去
     shownLink = 'ok';       // リンク通知状態をリセット
@@ -187,5 +225,5 @@ LTS.main = (function () {
     return match ? match.session : null;
   }
 
-  return { startGame: startGame, stop: stop, getSession: getSession };
+  return { startGame: startGame, startMatch: startMatch, stop: stop, getSession: getSession };
 })();

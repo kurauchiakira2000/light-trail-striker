@@ -294,6 +294,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
   // main.js: 起動 / ゲームループ / 画面遷移
   interface Main {
     startGame(s: { count: number; showPersonality: boolean; players: PlayerRowData[] }): void;
+    startMatch(handle: MatchHandle, d: { playerIds: number[]; humanControls: { [playerId: number]: string; }; showPersonality: boolean; }): void;
     stop(): void;
     getSession(): LTS.GameSession | null;  // デバッグ・手動確認用
   }
