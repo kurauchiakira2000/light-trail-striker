@@ -160,6 +160,60 @@ select:focus, input[type="text"]:focus { border-color: var(--neon-cyan); box-sha
   box-shadow: 0 0 10px rgba(0, 153, 255, 0.35);
 }
 
+.neon-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+/* ---------------- ホスト控室パネル ---------------- */
+.host-panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 20px 20px 16px;
+  margin-top: 24px;
+}
+
+.host-title {
+  margin: 0 0 16px;
+  font-size: clamp(20px, 4vw, 28px);
+  letter-spacing: 0.14em;
+  color: #ffffff;
+  text-shadow: 0 0 6px var(--neon-cyan), 0 0 18px rgba(0, 255, 255, 0.7);
+}
+
+.host-code {
+  font-family: 'Courier New', Courier, monospace;
+  font-size: 18px;
+  letter-spacing: 0.25em;
+  user-select: text;
+  -webkit-user-select: text;
+  width: 180px;
+}
+
+.host-status {
+  margin: 10px 0 6px;
+  font-size: 15px;
+  color: #bfe6ff;
+}
+
+.host-error {
+  margin: 0 0 12px;
+  font-size: 14px;
+  color: var(--neon-red);
+}
+
+.host-guests {
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+.host-guests li {
+  margin: 4px 0;
+  font-size: 14px;
+  color: #cfeaff;
+}
 
 /* ---------------- ゲーム画面 ---------------- */
 #stage { background: #000; }
@@ -240,4 +294,7 @@ select:focus, input[type="text"]:focus { border-color: var(--neon-cyan); box-sha
   }
   .player-row .row-color, .player-row .row-type, .player-row .row-wins { grid-column: span 1; }
   .result-panel { padding: 22px 24px; }
+  /* ホスト控室パネル：はみ出し防止 */
+  .host-panel { padding: 14px 12px 12px; margin-top: 16px; }
+  .host-code { width: 140px; font-size: 16px; }
 }

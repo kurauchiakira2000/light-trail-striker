@@ -276,7 +276,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
 
   // ui.js: 控室（ロビー）/ 結果画面 / 戦績管理
   interface UI {
-    init(opts: { onStart: (settings: any) => void }): void;
+    init(opts: { onStart: (settings: any) => void; onHostOpen?: () => void; onHostStart?: (settings: any) => void; onHostClose?: () => void }): void;
     getSettings(): { count: number; showPersonality: boolean; players: PlayerRowData[] };
     showLobby(): void;
     showStage(): void;
@@ -289,6 +289,10 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     showLinkNotice(state: 'lost' | 'kicked' | 'hostDead'): void;
     hideLinkNotice(): void;
     clearNotices(): void;
+    // ホスト控室パネル（段階5-10b-3-3c：UI 表示のみ。ロジックは持たない）
+    showHostPanel(): void;
+    hideHostPanel(): void;
+    updateHostPanel(state: LTS.NetHostLobbyState): void;
   }
 
   // main.js: 起動 / ゲームループ / 画面遷移

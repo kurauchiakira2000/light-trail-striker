@@ -23,9 +23,22 @@ LTS.ui = (function () {
     resultText: HTMLElement;
     retryBtn: HTMLButtonElement;
     backBtn: HTMLButtonElement;
+    /* ホスト控室パネル（段階5-10b-3-3c） */
+    onlineHostBtn: HTMLButtonElement;
+    hostPanel: HTMLElement;
+    hostRoomCode: HTMLInputElement;
+    hostCopyBtn: HTMLButtonElement;
+    hostStatus: HTMLElement;
+    hostError: HTMLElement;
+    hostGuestList: HTMLUListElement;
+    hostStartBtn: HTMLButtonElement;
+    hostCloseBtn: HTMLButtonElement;
   };
   var rowData: LTS.PlayerRowData[] = [];      // スロット毎の設定（人数変更時も保持）
   var onStartCb: ((settings: any) => void) | null = null;
+  var onHostOpenCb: (() => void) | null = null;    // #onlineHostBtn クリック
+  var onHostStartCb: ((settings: any) => void) | null = null;  // #hostStartBtn クリック
+  var onHostCloseCb: (() => void) | null = null;   // #hostCloseBtn クリック
 
   /* ---------------- 通知表示（消失通知 / リンク通知：遅延DOM生成）--------------- */
   var noticeBox: HTMLElement | null = null;       // 「{name}消失」行の積み重ねコンテナ
@@ -106,6 +119,11 @@ LTS.ui = (function () {
     });
   }
 
+  // スロット（プレイヤー行）のラベル。i は 0 始まりの添字を受け取り、1 始まりの表示番号を返す
+  function slotLabel(i: number): string {
+    return 'プレイヤー' + (i + 1);
+  }
+
   function buildRows(count: number): void {
     els.rows.innerHTML = '';
     for (var i = 0; i < count; i++) {
@@ -115,7 +133,7 @@ LTS.ui = (function () {
       row.className = 'player-row';
       row.style.setProperty('--row-color', C.NEON[d.colorIdx]);
       row.innerHTML =
-        '<span class="slot-label">プレイヤー' + (i + 1) + '</span>' +
+        '<span class="slot-label">' + slotLabel(i) + '</span>' +
         '<input type="text" class="row-name" maxlength="12" value="' + escapeHtml(d.name) + '">' +
         '<select class="row-control">' + controlOptions(d.control) + '</select>' +
         '<select class="row-color">' + colorOptions(d.colorIdx) + '</select>' +
@@ -222,8 +240,11 @@ LTS.ui = (function () {
   }
 
   /* ---------------- 初期化 ---------------- */
-  function init(opts: { onStart: (settings: any) => void }): void {
+  function init(opts: { onStart: (settings: any) => void; onHostOpen?: () => void; onHostStart?: (settings: any) => void; onHostClose?: () => void }): void {
     onStartCb = opts.onStart;
+    onHostOpenCb = opts.onHostOpen || null;
+    onHostStartCb = opts.onHostStart || null;
+    onHostCloseCb = opts.onHostClose || null;
     els = {
       lobby: document.getElementById('lobby')!,
       stage: document.getElementById('stage')!,
@@ -235,7 +256,17 @@ LTS.ui = (function () {
       result: document.getElementById('resultOverlay')!,
       resultText: document.getElementById('resultText')!,
       retryBtn: document.getElementById('retryBtn') as HTMLButtonElement,
-      backBtn: document.getElementById('backLobbyBtn') as HTMLButtonElement
+      backBtn: document.getElementById('backLobbyBtn') as HTMLButtonElement,
+      /* ホスト控室パネルの要素（index.html に #lobby 内で定義済み） */
+      onlineHostBtn: document.getElementById('onlineHostBtn') as HTMLButtonElement,  // index.html に存在
+      hostPanel: document.getElementById('hostPanel')!,  // index.html に存在
+      hostRoomCode: document.getElementById('hostRoomCode') as HTMLInputElement,  // index.html に存在
+      hostCopyBtn: document.getElementById('hostCopyBtn') as HTMLButtonElement,  // index.html に存在
+      hostStatus: document.getElementById('hostStatus')!,  // index.html に存在
+      hostError: document.getElementById('hostError')!,  // index.html に存在
+      hostGuestList: document.getElementById('hostGuestList') as HTMLUListElement,  // index.html に存在
+      hostStartBtn: document.getElementById('hostStartBtn') as HTMLButtonElement,  // index.html に存在
+      hostCloseBtn: document.getElementById('hostCloseBtn') as HTMLButtonElement  // index.html に存在
     };
 
     els.count.addEventListener('change', function () {
@@ -250,6 +281,19 @@ LTS.ui = (function () {
     els.backBtn.addEventListener('click', function () {
       showLobby();
       if (LTS.main && LTS.main.stop) LTS.main.stop();
+    });
+    // ホスト控室パネルのイベント（ロジックは持たせず、コールバックを呼ぶだけ）
+    els.onlineHostBtn.addEventListener('click', function () {
+      if (onHostOpenCb) onHostOpenCb();
+    });
+    els.hostStartBtn.addEventListener('click', function () {
+      if (onHostStartCb) onHostStartCb(getSettings());
+    });
+    els.hostCloseBtn.addEventListener('click', function () {
+      if (onHostCloseCb) onHostCloseCb();
+    });
+    els.hostCopyBtn.addEventListener('click', function () {
+      copyHostRoomCode();
     });
 
     buildRows(parseInt(els.count.value, 10));
@@ -355,6 +399,135 @@ LTS.ui = (function () {
     hideLinkNotice();
   }
 
+  /* ---------------- ホスト控室パネル：エラー文言 ---------------- */
+  // netlobby.ts / peerlink.ts が出しうる error 文字列に対応する表示文言（ui.ts 内非公開関数）
+  function hostErrorText(code: string): string {
+    switch (code) {
+      case 'closed': return '控室は既に閉じています';
+      case 'not-open': return '控室の準備ができていません';
+      case 'no-guests': return 'ゲストが参加していません';
+      case 'too-many-guests': return '参加人数の設定が、ゲストの人数より少ないです。人数を増やしてください';
+      case 'unavailable-id': return '部屋コードが重複しました。もう一度お試しください';
+      case 'signaling-disconnected': return '通信サーバーとの接続が切れました。開設をやめて、もう一度お試しください';
+      case 'disconnected': return '通信が切断されました';
+      case 'network': return 'ネットワークエラーが発生しました';
+      default: return '通信エラーが発生しました（「' + code + '」）';
+    }
+  }
+
+  /* ---------------- ホスト控室パネル：クリップボードコピー ---------------- */
+  // コピーボタンの既定テキスト（#hostCopyBtn の初期テキストと index.html で「コピー」）
+  var COPY_BTN_TEXT: string = 'コピー';
+  // コピーボタン一時表示のタイマー ID（連打対策で保持し、hideHostPanel でも破棄する）
+  var copyBtnTimer: number | null = null;
+
+  function setCopyBtnText(text: string): void {
+    // 直前のタイマーを破棄してから新しいタイマーを張る（連打対策）
+    if (copyBtnTimer !== null) {
+      clearTimeout(copyBtnTimer);
+      copyBtnTimer = null;
+    }
+    els.hostCopyBtn.textContent = text;
+    copyBtnTimer = setTimeout(function () {
+      els.hostCopyBtn.textContent = COPY_BTN_TEXT;
+      copyBtnTimer = null;
+    }, 1500);
+  }
+
+  function copyHostRoomCode(): void {
+    var code = els.hostRoomCode.value;
+    if (!code) return;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(code).then(function () {
+        setCopyBtnText('コピーしました');
+      }, function () {
+        // clipboard.writeText が失敗した → フォールバック
+        tryCopyFallback();
+      });
+    } else {
+      tryCopyFallback();
+    }
+    function tryCopyFallback(): void {
+      els.hostRoomCode.select();
+      try {
+        if (document.execCommand('copy')) {
+          setCopyBtnText('コピーしました');
+        } else {
+          setCopyBtnText('Ctrl+C でコピー');
+        }
+      } catch (e) {
+        setCopyBtnText('Ctrl+C でコピー');
+      }
+    }
+  }
+
+  /* ---------------- ホスト控室パネル：表示制御 ---------------- */
+  function showHostPanel(): void {
+    els.hostPanel.classList.remove('hidden');
+    els.startBtn.classList.add('hidden');
+    els.onlineHostBtn.classList.add('hidden');
+  }
+
+  function hideHostPanel(): void {
+    // コピー表示のタイマーが残っていれば破棄し、ボタン文字を既定に戻す
+    if (copyBtnTimer !== null) {
+      clearTimeout(copyBtnTimer);
+      copyBtnTimer = null;
+    }
+    els.hostCopyBtn.textContent = COPY_BTN_TEXT;
+    els.hostPanel.classList.add('hidden');
+    els.startBtn.classList.remove('hidden');
+    els.onlineHostBtn.classList.remove('hidden');
+    els.hostRoomCode.value = '';
+    els.hostStatus.textContent = '';
+    els.hostError.textContent = '';
+    els.hostGuestList.innerHTML = '';
+    els.hostStartBtn.disabled = true;
+  }
+
+  function updateHostPanel(state: LTS.NetHostLobbyState): void {
+    // a) 部屋コード
+    els.hostRoomCode.value = state.roomId !== null ? state.roomId : '';
+
+    // b) 状態文言（NetHostLobbyState['status'] の全6値を列挙して網羅）
+    var statusText: string;
+    if (state.status === 'opening') {
+      statusText = '部屋を開設しています…';
+    } else if (state.status === 'open') {
+      if (state.guests.length === 0) {
+        statusText = 'ゲストの参加を待っています';
+      } else {
+        statusText = 'ゲスト ' + state.guests.length + ' 人が参加中。オンライン対戦を開始できます';
+      }
+    } else if (state.status === 'starting') {
+      statusText = '試合を開始しています…';
+    } else if (state.status === 'playing') {
+      statusText = '試合中です';
+    } else if (state.status === 'failed') {
+      statusText = '部屋を開設できませんでした';
+    } else if (state.status === 'closed') {
+      statusText = '閉じました';
+    } else {
+      statusText = '';
+    }
+    els.hostStatus.textContent = statusText;
+
+    // c) エラー文言
+    els.hostError.textContent = state.error !== null ? hostErrorText(state.error) : '';
+
+    // d) ゲスト一覧（li を作り直し、表示は「スロット名: ゲスト名」。ゲスト名は textContent で設定）
+    els.hostGuestList.innerHTML = '';
+    state.guests.forEach(function (guest, k) {
+      var li = document.createElement('li');
+      // ゲスト k は players[k+1] を担当。slotLabel は 0 始まり添字を受け取り、1 始まりの表示番号を返す
+      li.textContent = slotLabel(k + 1) + ': ' + guest.name;  // innerHTML は使わない（XSS 防止）
+      els.hostGuestList.appendChild(li);
+    });
+
+    // e) 開始ボタンの disabled: status==='open' かつ guests.length>=1 のときだけ false
+    els.hostStartBtn.disabled = !(state.status === 'open' && state.guests.length >= 1);
+  }
+
   return {
     init: init,
     getSettings: getSettings,
@@ -368,6 +541,10 @@ LTS.ui = (function () {
     showLinkNotice: showLinkNotice,
     hideLinkNotice: hideLinkNotice,
     clearNotices: clearNotices,
-    setRetryVisible: setRetryVisible
+    setRetryVisible: setRetryVisible,
+    /* ホスト控室パネル（段階5-10b-3-3c） */
+    showHostPanel: showHostPanel,
+    hideHostPanel: hideHostPanel,
+    updateHostPanel: updateHostPanel
   };
 })();
