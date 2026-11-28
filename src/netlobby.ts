@@ -516,6 +516,18 @@ LTS.netlobby = (function () {
         taken = true;
         return handle;
       },
+      // 自分の担当プレイヤーIDのコピーを返す。
+      // destroyed / guest === null / guest.client() === null / !client.inited のときは空配列 [] を返す。
+      // takeMatch 後も destroy 前なら guest を保持し続けるため同じ値を返す（main.ts の startMatch 用 playerIds/humanControls に使用）。
+      // 毎回新しい配列（slice のコピー）を返し、呼び出し側の書き換えで内部を壊さない。例外を投げない。
+      yourIds: function (): number[] {
+        if (destroyed) { return []; }
+        if (guest === null) { return []; }
+        var cl = guest.client();
+        if (cl === null) { return []; }
+        if (!cl.inited) { return []; }
+        return cl.yourIds.slice();
+      },
       // control をそのまま LTS.input.sample に渡して相対入力を作る関数を返す。
       // 評価順: destroyed または guest===null → 0 / client===null または !inited または yourIds.length===0 → 0 /
       // yourIds[0] のプレイヤーが view に見つからない → 0 / それ以外は toRelInput(sample(id, control), そのプレイヤーの dir)

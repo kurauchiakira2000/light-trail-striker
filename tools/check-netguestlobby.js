@@ -1734,8 +1734,211 @@ countGroup('GL-9 takeMatch', function () {
 })();
 
 // ============================================================
-// サマリー
+// L-12 yourIds（段階5-10b-3-4c-1）
+// NetGuestLobby.yourIds(): number[] — 自分の担当プレイヤーIDのコピー。
 // ============================================================
+countGroup('L-12 yourIds', function () {
+
+  // ゲスト1人を作り playing まで進める（maxSteps の tick 上限つき。到達しなければ null）。
+  function setupPlaying1Guest(maxSteps) {
+    var clk = { v: 0 };
+    var hostLobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var roomId = hostLobby.state().roomId;
+    if (roomId === null) { return null; }
+    var gl = createGuestLobby(roomId, clk, 'g0');
+    waitUntilWaiting(hostLobby, gl.lobby, clk, 200);
+    if (gl.lobby.state().status !== 'waiting') { return null; }
+    LTS.rng.setSource(mulberry32(13));
+    var sess = hostLobby.start(makeSettings(3));
+    if (sess === null) { return null; }
+    var steps = 0;
+    var played = false;
+    while (steps < maxSteps) {
+      pump();
+      hostLobby.tick();
+      pump();
+      sess.tick();
+      pump();
+      gl.lobby.tick();
+      pump();
+      clk.v = clk.v + 33;
+      steps = steps + 1;
+      if (gl.lobby.state().status === 'playing') { played = true; break; }
+    }
+    if (!played) { return null; }
+    return { hostLobby: hostLobby, sess: sess, gl: gl, clk: clk, steps: steps };
+  }
+
+  // ----- L-12a connecting/joining/waiting では [] -----
+  countGroup('L-12a connecting/joining/waiting では []', function () {
+    var clk = { v: 0 };
+    var gl = createGuestLobby('LTS-AAAA', clk, 'g0');
+    check(gl.lobby.state().status === 'connecting', 'L-12a 作成直後 status=connecting (実際=' + gl.lobby.state().status + ')');
+    check(gl.lobby.yourIds().length === 0, 'L-12a connecting yourIds().length=0 (実際=' + gl.lobby.yourIds().length + ')');
+
+    var hostLobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2, now: function () { return clk.v; }, random: function () { return 0; },
+      Peer: FakePeer, onChange: function () {}
+    });
+    pump(); pump();
+    var roomId = hostLobby.state().roomId;
+    check(roomId !== null, 'L-12a ホスト roomId 非 null');
+    var gl2 = createGuestLobby(roomId, clk, 'g1');
+    var reachedJoining = false;
+    for (var s = 0; s < 20; s++) {
+      step();
+      if (gl2.lobby.state().status === 'joining') { reachedJoining = true; break; }
+    }
+    check(reachedJoining, 'L-12a joining に到達 (実際=' + gl2.lobby.state().status + ')');
+    check(gl2.lobby.yourIds().length === 0, 'L-12a joining yourIds().length=0 (実際=' + gl2.lobby.yourIds().length + ')');
+
+    var waited = waitUntilWaiting(hostLobby, gl2.lobby, clk, 200);
+    check(gl2.lobby.state().status === 'waiting', 'L-12a waiting に到達 (実際=' + gl2.lobby.state().status + ' steps=' + waited + ')');
+    check(gl2.lobby.yourIds().length === 0, 'L-12a waiting yourIds().length=0 (実際=' + gl2.lobby.yourIds().length + ')');
+
+    hostLobby.destroy();
+    gl.lobby.destroy();
+    gl2.lobby.destroy();
+  });
+
+  // ----- L-12b playing では [1] -----
+  countGroup('L-12b playing では [1]', function () {
+    var r = setupPlaying1Guest(200);
+    check(r !== null, 'L-12b ゲスト1人 playing に到達 (steps=' + (r === null ? 'なし' : r.steps) + ')');
+    if (r !== null) {
+      check(JSON.stringify(r.gl.lobby.yourIds()) === '[1]', 'L-12b yourIds()=[1] (実際=' + JSON.stringify(r.gl.lobby.yourIds()) + ')');
+      r.sess.destroy();
+      r.hostLobby.destroy();
+      r.gl.lobby.destroy();
+    }
+  });
+
+  // 2人目のゲストも作れるか確認（作れれば [2] も確認。作れなければ1人だけでよい）
+  countGroup('L-12b-2 2人目のゲスト yourIds()=[2]', function () {
+    var clk = { v: 0 };
+    var hostLobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var roomId = hostLobby.state().roomId;
+    check(roomId !== null, 'L-12b-2 ホスト roomId 非 null');
+    var gl0 = createGuestLobby(roomId, clk, 'g0');
+    var gl1 = createGuestLobby(roomId, clk, 'g1');
+    waitUntilWaiting(hostLobby, gl0.lobby, clk, 200);
+    waitUntilWaiting(hostLobby, gl1.lobby, clk, 200);
+    check(gl0.lobby.state().status === 'waiting', 'L-12b-2 ゲスト0 waiting (実際=' + gl0.lobby.state().status + ')');
+    check(gl1.lobby.state().status === 'waiting', 'L-12b-2 ゲスト1 waiting (実際=' + gl1.lobby.state().status + ')');
+    LTS.rng.setSource(mulberry32(17));
+    var sess = hostLobby.start(makeSettings(3));
+    check(sess !== null, 'L-12b-2 host start 成功');
+    if (sess !== null) {
+      var steps = 0;
+      var bothPlaying = false;
+      while (steps < 200) {
+        pump();
+        hostLobby.tick();
+        pump();
+        sess.tick();
+        pump();
+        gl0.lobby.tick(); pump();
+        gl1.lobby.tick(); pump();
+        clk.v = clk.v + 33;
+        steps = steps + 1;
+        if (gl0.lobby.state().status === 'playing' && gl1.lobby.state().status === 'playing') {
+          bothPlaying = true; break;
+        }
+      }
+      check(bothPlaying, 'L-12b-2 両ゲスト playing に到達 (実際=' + gl0.lobby.state().status + '/' + gl1.lobby.state().status + ' steps=' + steps + ')');
+      if (bothPlaying) {
+        check(JSON.stringify(gl0.lobby.yourIds()) === '[1]', 'L-12b-2 ゲスト0 yourIds()=[1] (実際=' + JSON.stringify(gl0.lobby.yourIds()) + ')');
+        check(JSON.stringify(gl1.lobby.yourIds()) === '[2]', 'L-12b-2 ゲスト1 yourIds()=[2] (実際=' + JSON.stringify(gl1.lobby.yourIds()) + ')');
+      }
+      sess.destroy();
+      hostLobby.destroy();
+      gl0.lobby.destroy();
+      gl1.lobby.destroy();
+    }
+  });
+
+  // ----- L-12c 返却配列はコピー（呼び出し側の書き換えで内部に影響しない） -----
+  countGroup('L-12c 返却配列はコピー', function () {
+    var r = setupPlaying1Guest(200);
+    check(r !== null, 'L-12c ゲスト1人 playing に到達 (steps=' + (r === null ? 'なし' : r.steps) + ')');
+    if (r !== null) {
+      var arr = r.gl.lobby.yourIds();
+      check(JSON.stringify(arr) === '[1]', 'L-12c 初期 yourIds()=[1] (実際=' + JSON.stringify(arr) + ')');
+      arr.push(999);
+      check(JSON.stringify(r.gl.lobby.yourIds()) === '[1]', 'L-12c 書き換え後も lobby 側は [1] (実際=' + JSON.stringify(r.gl.lobby.yourIds()) + ')');
+      var arr2 = r.gl.lobby.yourIds();
+      check(arr2 !== arr, 'L-12c 2 回目は別の配列インスタンス');
+      check(JSON.stringify(arr2) === '[1]', 'L-12c 2 回目 yourIds()=[1] (実際=' + JSON.stringify(arr2) + ')');
+      r.sess.destroy();
+      r.hostLobby.destroy();
+      r.gl.lobby.destroy();
+    }
+  });
+
+  // ----- L-12d takeMatch 後も同じ値 -----
+  countGroup('L-12d takeMatch 後も同じ値', function () {
+    var r = setupPlaying1Guest(200);
+    check(r !== null, 'L-12d ゲスト1人 playing に到達 (steps=' + (r === null ? 'なし' : r.steps) + ')');
+    if (r !== null) {
+      check(JSON.stringify(r.gl.lobby.yourIds()) === '[1]', 'L-12d takeMatch 前 yourIds()=[1] (実際=' + JSON.stringify(r.gl.lobby.yourIds()) + ')');
+      var handle = r.gl.lobby.takeMatch(function () { return 0; });
+      check(handle !== null, 'L-12d takeMatch 非 null');
+      if (handle !== null) {
+        check(JSON.stringify(r.gl.lobby.yourIds()) === '[1]', 'L-12d takeMatch 後 yourIds()=[1] (実際=' + JSON.stringify(r.gl.lobby.yourIds()) + ')');
+        handle.destroy();
+      }
+      r.sess.destroy();
+      r.hostLobby.destroy();
+      r.gl.lobby.destroy();
+    }
+  });
+
+  // ----- L-12e destroy 後は [] -----
+  countGroup('L-12e destroy 後は []', function () {
+    var r = setupPlaying1Guest(200);
+    check(r !== null, 'L-12e ゲスト1人 playing に到達 (steps=' + (r === null ? 'なし' : r.steps) + ')');
+    if (r !== null) {
+      check(JSON.stringify(r.gl.lobby.yourIds()) === '[1]', 'L-12e destroy 前 yourIds()=[1] (実際=' + JSON.stringify(r.gl.lobby.yourIds()) + ')');
+      r.gl.lobby.destroy();
+      check(r.gl.lobby.state().status === 'closed', 'L-12e destroy 後 status=closed (実際=' + r.gl.lobby.state().status + ')');
+      check(r.gl.lobby.yourIds().length === 0, 'L-12e destroy 後 yourIds().length=0 (実際=' + r.gl.lobby.yourIds().length + ')');
+      r.sess.destroy();
+      r.hostLobby.destroy();
+    }
+  });
+
+  // ----- L-12f invalid-room で failed: [] -----
+  countGroup('L-12f invalid-room は []', function () {
+    var clk = { v: 0 };
+    var instancesBefore = net.instances.length;
+    var gl = createGuestLobby('!!!', clk, 'g0');
+    check(gl.lobby.state().status === 'failed', 'L-12f invalid-room status=failed (実際=' + gl.lobby.state().status + ')');
+    check(gl.lobby.state().error === 'invalid-room', 'L-12f エラー=invalid-room (実際=' + String(gl.lobby.state().error) + ')');
+    check(net.instances.length === instancesBefore, 'L-12f 接続なし (instances 増加なし)');
+    check(gl.lobby.yourIds().length === 0, 'L-12f invalid-room yourIds().length=0 (実際=' + gl.lobby.yourIds().length + ')');
+    gl.lobby.destroy();
+    check(gl.lobby.state().status === 'closed', 'L-12f destroy 後 status=closed (実際=' + gl.lobby.state().status + ')');
+    check(gl.lobby.yourIds().length === 0, 'L-12f destroy 後 yourIds().length=0 (実際=' + gl.lobby.yourIds().length + ')');
+  });
+
+});
+
+// ============================================================
+// サマリー
 console.log('検証項目数=' + checked + ' 違反=' + violations);
 if (violations === 0) {
   console.log('✔ netguestlobby OK');
