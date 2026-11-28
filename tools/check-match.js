@@ -638,6 +638,60 @@ countGroup('M-6d destroy', function () {
   check(ex === null, 'M-6d 2 回目の destroy() 例外なし (実際=' + (ex ? String(ex) : 'なし') + ')');
 });
 
+// ============================================================
+// M-7 ゲスト linkState==='kicked'
+// ============================================================
+countGroup('M-7 ゲスト linkState===\'kicked\'', function () {
+  LTS.rng.setSource(mulberry32(11 * 100 + 3));
+  var env = setupHostSide();
+  addGuest(env, 'g0');
+  addGuest(env, 'g1');
+  stepJoin(env);
+  stepJoin(env);
+  startMatch(env, [[1], [2]]);
+
+  var h0 = env.guests[0].handle;
+  var h1 = env.guests[1].handle;
+
+  // a) キック前：正常な状態
+  check(h0.linkState() === 'ok', 'M-7a キック前 linkState===ok (実際=' + h0.linkState() + ')');
+  check(h0.hasEnded() === false, 'M-7a キック前 hasEnded===false');
+  check(h0.result().aborted === false, 'M-7a キック前 result().aborted===false');
+
+  // ホスト→ゲスト（down）を全廃棄。ゲストは sync/hold を受信しなくなり、
+  // CLIENT_KICKED_SEC(2s) の無音で linkState === 'kicked' になる（hostDead(5s) より先）。
+  env.ml.setDrop(env.guests[0].index, 'down', true);
+
+  var i = 0;
+  var maxLoops = 400; // 約13.2s。kicked は 2s 後には到達するはず
+  while (i < maxLoops && h0.linkState() !== 'kicked') {
+    stepMatch(env);
+    i++;
+  }
+  check(h0.linkState() === 'kicked', 'M-7b kicked に到達 (loops=' + i + ' max=' + maxLoops + ' 実際=' + h0.linkState() + ')');
+
+  if (h0.linkState() === 'kicked') {
+    // b) キック後：終了・中断扱い
+    check(h0.hasEnded() === true, 'M-7b kick後 hasEnded===true');
+    check(h0.result().aborted === true, 'M-7b kick後 result().aborted===true (実際=' + h0.result().aborted + ')');
+    check(h0.result().winnerName === null, 'M-7b kick後 result().winnerName===null (実際=' + JSON.stringify(h0.result().winnerName) + ')');
+
+    // 'ok' には戻らない（数 tick 間 kicked を維持）
+    var k = 0;
+    while (k < 5 && h0.linkState() === 'kicked') {
+      stepMatch(env);
+      k++;
+    }
+    check(h0.linkState() === 'kicked', 'M-7b 数tick後も linkState===kicked (実際=' + h0.linkState() + ')');
+    check(h0.hasEnded() === true, 'M-7b 数tick後 hasEnded===true');
+    check(h0.result().aborted === true, 'M-7b 数tick後 result().aborted===true');
+
+    // c) ホストの試合は継続中：他ゲストは ok のまま、終了していない
+    check(h1.linkState() === 'ok', 'M-7c 他ゲスト linkState===ok (実際=' + h1.linkState() + ')');
+    check(h1.hasEnded() === false, 'M-7c 他ゲスト hasEnded===false');
+  }
+});
+
 console.log('検証項目数=' + checked + ' 違反=' + violations);
 if (violations === 0) {
   console.log('✔ MatchHandle OK');

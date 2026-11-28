@@ -81,11 +81,12 @@ LTS.match = (function () {
         var c = guest.client();
         if (c === null) return false;
         var v = guest.view(); // client !== null なので view は非 null
-        return (v !== null && v.ended) || c.aborted || c.linkState === 'hostDead';
+        // kicked は終端状態。キックされたゲストはホストの試合の継続に関わらず、ここで終了扱いにして控室へ戻れるようにする
+        return (v !== null && v.ended) || c.aborted || c.linkState === 'hostDead' || c.linkState === 'kicked';
       },
       result: function (): LTS.MatchResult {
         var c = guest.client();
-        var aborted = c !== null && (c.aborted || c.linkState === 'hostDead');
+        var aborted = c !== null && (c.aborted || c.linkState === 'hostDead' || c.linkState === 'kicked'); // kicked も終了扱い（hasEnded と同じ）
         var winnerName: string | null = null;
         if (!aborted && c !== null && c.winnerId !== null) {
           var v = guest.view(); // client !== null なので view は非 null
