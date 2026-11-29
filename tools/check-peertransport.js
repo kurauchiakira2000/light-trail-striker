@@ -1055,6 +1055,77 @@ function runPeerSpecific() {
       hsCopy.sent = 999;
       check(p.hostT.stats().sent === 1, prefix + 'C-10 stats() の戻り値を書き換えても再取得時に1のままであること (実際=' + p.hostT.stats().sent + ')');
     });
+// ==== C-11 lock/unlock (段階5-11c-1) ====
+countGroup(prefix + 'C-11 lock/unlock', function () {
+  // A-1 lock 後の新規接続は拒否
+  countGroup(prefix + 'A-1 lock 後の新規接続は拒否', function () {
+    var p = newPeer();
+    p.hostT.onMessage(function (peerId, msg) {});
+    connectClient(p);
+    p.hostT.lock();
+    var c2 = connectClient(p);
+    p.ml.pump();
+    check(p.ml.clientEnd(1).isClosed() === true, prefix + 'A-1 lock 後 2本目は即 close されること');
+    check(p.hostT.peers().length === 1 && p.hostT.peers()[0] === 1, prefix + 'A-1 peers() は [1] のままであること (実際=' + JSON.stringify(p.hostT.peers()) + ')');
+    check(p.hostT.stats().rejectedConn === 1, prefix + 'A-1 rejectedConn===1 であること (実際=' + p.hostT.stats().rejectedConn + ')');
+  });
+  // A-2 lock 後に unlock で受理
+  countGroup(prefix + 'A-2 unlock 後は新規接続を受理', function () {
+    var p = newPeer();
+    p.hostT.onMessage(function (peerId, msg) {});
+    connectClient(p);
+    p.hostT.lock();
+    p.hostT.unlock();
+    var c2 = connectClient(p);
+    p.ml.pump();
+    var peers = p.hostT.peers();
+    check(peers.length === 2 && peers.indexOf(2) >= 0, prefix + 'A-2 unlock 後 2本目が受理され peers() に含まれること (実際=' + JSON.stringify(peers) + ')');
+    check(p.hostT.stats().rejectedConn === 0, prefix + 'A-2 rejectedConn は増えないこと (実際=' + p.hostT.stats().rejectedConn + ')');
+  });
+  // A-3 unlock 後に再 lock で再び拒否
+  countGroup(prefix + 'A-3 再 lock 後は再び拒否', function () {
+    var p = newPeer();
+    p.hostT.onMessage(function (peerId, msg) {});
+    connectClient(p);
+    p.hostT.lock();
+    p.hostT.unlock();
+    p.hostT.lock();
+    var c2 = connectClient(p);
+    p.ml.pump();
+    check(p.ml.clientEnd(1).isClosed() === true, prefix + 'A-3 再 lock 後 2本目は即 close されること');
+    check(p.hostT.peers().length === 1, prefix + 'A-3 peers() は [1] のままであること');
+    check(p.hostT.stats().rejectedConn === 1, prefix + 'A-3 rejectedConn===1 であること (実際=' + p.hostT.stats().rejectedConn + ')');
+  });
+  // A-4 lock/unlock の間も既存接続の送受信は動く
+  countGroup(prefix + 'A-4 lock/unlock の間も既存接続の送受信は動く', function () {
+    var p = newPeer();
+    var hostMsgs = [];
+    var clientMsgs = [];
+    var c = connectClient(p);
+    p.hostT.onMessage(function (peerId, msg) { hostMsgs.push(msg); });
+    c.clientT.onMessage(function (msg) { clientMsgs.push(msg); });
+    p.hostT.lock();
+    p.hostT.unlock();
+    c.conn.send(JSON.stringify({ type: 'keepAlive', seq: 1 }));
+    p.hostT.send(1, { type: 'keepAlive', seq: 2 });
+    p.ml.pump();
+    check(hostMsgs.length === 1 && hostMsgs[0].seq === 1, prefix + 'A-4 クライアントからの送信が届くこと');
+    check(clientMsgs.length === 1 && clientMsgs[0].seq === 2, prefix + 'A-4 ホストからの送信が届くこと');
+    check(p.hostT.stats().rejectedConn === 0, prefix + 'A-4 rejectedConn は増えないこと');
+  });
+  // A-5 未 lock で unlock を呼んでも新規接続は受理されたまま
+  countGroup(prefix + 'A-5 未 lock 状態での unlock も問題なし', function () {
+    var p = newPeer();
+    p.hostT.onMessage(function (peerId, msg) {});
+    p.hostT.unlock();
+    connectClient(p);
+    connectClient(p);
+    p.ml.pump();
+    var peers = p.hostT.peers();
+    check(peers.length === 2, prefix + 'A-5 unlock のみでも新規接続は受理されること (実際=' + JSON.stringify(peers) + ')');
+    check(p.hostT.stats().rejectedConn === 0, prefix + 'A-5 rejectedConn は増えないこと (実際=' + p.hostT.stats().rejectedConn + ')');
+  });
+});
   }
 
 

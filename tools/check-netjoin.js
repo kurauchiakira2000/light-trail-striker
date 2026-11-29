@@ -526,6 +526,211 @@ countGroup('J-9 統合', function () {
   check(g4.results[0].ok === false && g4.results[0].reason === 'started', 'J-9 g4 results[0]={ok:false,reason:"started"} であること');
 });
 
+
+// ============================================================
+// B-1..B-8 reopen（段階5-11c-1。netjoin.createHost の reopen）
+// ============================================================
+
+countGroup('B-1 hello で受理', function () {
+
+  var env = newEnv();
+
+  var gA = connectGuest(env, '1.0.0', 'A');
+
+  step(env, 1);
+
+  check(gA.results.length === 1, 'B-1 results 長が 1 であること (実際=' + gA.results.length + '件)');
+
+  check(gA.results.length > 0 && gA.results[0].ok === true, 'B-1 results[0].ok===true であること');
+
+  var acc = env.join.accepted();
+
+  check(acc.length === 1, 'B-1 accepted() 長が 1 であること (実際=' + acc.length + '件)');
+
+  check(acc.length > 0 && acc[0].peerId === 1 && acc[0].name === 'A', 'B-1 accepted()[0]={peerId:1,name:"A"} であること');
+
+  check(env.join.stats().accepted === 1, 'B-1 stats().accepted===1 であること');
+
+  check(env.join.stats().hello === 1, 'B-1 stats().hello===1 であること');
+
+});
+
+countGroup('B-2 start 後は started で拒否', function () {
+
+  var env = newEnv();
+
+  var gA = connectGuest(env, '1.0.0', 'A');
+
+  step(env, 1);
+
+  env.join.start();
+
+  var gB = connectGuest(env, '1.0.0', 'B');
+
+  step(env, 1);
+
+  check(gB.results.length === 1, 'B-2 results 長が 1 であること (実際=' + gB.results.length + '件)');
+
+  check(gB.results.length > 0 && gB.results[0].ok === false && gB.results[0].reason === 'started', 'B-2 results[0]={ok:false,reason:"started"} であること');
+
+  check(env.join.stats().rejectedStarted === 1, 'B-2 stats().rejectedStarted===1 であること');
+
+});
+
+countGroup('B-3 onMessage 上書き後に reopen で受理復活', function () {
+
+  var env = newEnv();
+
+  var gA = connectGuest(env, '1.0.0', 'A');
+
+  step(env, 1);
+
+  check(env.join.accepted().length === 1, 'B-3 まず A が受理済みであること');
+
+  var captured = [];
+
+  env.hostT.onMessage(function (peerId, msg) { captured.push({ peerId: peerId, type: msg && msg.type }); });
+
+  var gB = connectGuest(env, '1.0.0', 'B');
+
+  step(env, 1);
+
+  check(gB.results.length === 0, 'B-3 上書き中は B の hello が受理されないこと (実際=' + gB.results.length + '件)');
+
+  check(captured.length > 0, 'B-3 上書きハンドラがメッセージを奪っていること (実際=' + captured.length + '件)');
+
+  env.join.reopen();
+
+  var gC = connectGuest(env, '1.0.0', 'C');
+
+  step(env, 1);
+
+  check(gC.results.length === 1, 'B-3 reopen 後 C results 長が 1 であること (実際=' + gC.results.length + '件)');
+
+  check(gC.results.length > 0 && gC.results[0].ok === true, 'B-3 reopen 後 C の hello が受理されること');
+
+});
+
+countGroup('B-4 reopen 後も受理済みゲストは維持', function () {
+
+  var env = newEnv();
+
+  var gA = connectGuest(env, '1.0.0', 'A');
+
+  step(env, 1);
+
+  env.join.reopen();
+
+  var acc = env.join.accepted();
+
+  check(acc.length === 1, 'B-4 accepted() 長が 1 であること (実際=' + acc.length + '件)');
+
+  check(acc.length > 0 && acc[0].peerId === 1 && acc[0].name === 'A', 'B-4 reopen 後も accepted()[0]={peerId:1,name:"A"} であること');
+
+});
+
+countGroup('B-5 reopen 後 hello 以外は ignored だけで閉じない', function () {
+
+  var env = newEnv();
+
+  var gA = connectGuest(env, '1.0.0', 'A');
+
+  step(env, 1);
+
+  env.join.reopen();
+
+  var ignoredBefore = env.join.stats().ignored;
+
+  env.ml.hostEnd(gA.index).emitData(JSON.stringify({ type: 'syncOk', cycle: 1, input: 0 }));
+
+  step(env, 1);
+
+  check(env.join.stats().ignored === ignoredBefore + 1, 'B-5 stats().ignored が 1 増えること (実際=' + env.join.stats().ignored + ')');
+
+  check(env.join.accepted().length === 1, 'B-5 accepted() 長が 1 であること (実際=' + env.join.accepted().length + '件)');
+
+  check(env.join.accepted().length > 0 && env.join.accepted()[0].name === 'A', 'B-5 reopen 後も A が accepted() に残ること');
+
+  check(env.ml.clientEnd(gA.index).isClosed() === false, 'B-5 A の接続が閉じられていないこと');
+
+  check(env.kicks.length === 0, 'B-5 kicks が空であること (実際=' + env.kicks.length + '件)');
+
+});
+
+countGroup('B-6 reopen 後は started=false で hello を受理', function () {
+
+  var env = newEnv();
+
+  var gA = connectGuest(env, '1.0.0', 'A');
+
+  step(env, 1);
+
+  env.join.start();
+
+  env.join.reopen();
+
+  var gC = connectGuest(env, '1.0.0', 'C');
+
+  step(env, 1);
+
+  check(gC.results.length === 1, 'B-6 C results 長が 1 であること (実際=' + gC.results.length + '件)');
+
+  check(gC.results.length > 0 && gC.results[0].ok === true, 'B-6 reopen 後は started 拒否されず C が受理されること');
+
+  check(env.join.stats().rejectedStarted === 0, 'B-6 stats().rejectedStarted が増えないこと');
+
+});
+
+countGroup('B-7 destroy 後に reopen も受理しない', function () {
+
+  var env = newEnv();
+
+  env.join.destroy();
+
+  env.join.reopen();
+
+  var gC = connectGuest(env, '1.0.0', 'C');
+
+  step(env, 1);
+
+  check(gC.results.length === 0, 'B-7 destroy 後は welcome が送られないこと (実際=' + gC.results.length + '件)');
+
+  check(env.join.accepted().length === 0, 'B-7 accepted() が空であること');
+
+});
+
+countGroup('B-8 reopen 連続 2 回でも welcome は 1 通', function () {
+
+  var env = newEnv();
+
+  var welcomeCount = 0;
+
+  var origSend = env.hostT.send;
+
+  env.hostT.send = function (peerId, msg) {
+
+    if (msg && msg.type === 'welcome') welcomeCount++;
+
+    origSend.call(env.hostT, peerId, msg);
+
+  };
+
+  env.join.reopen();
+
+  env.join.reopen();
+
+  var gC = connectGuest(env, '1.0.0', 'C');
+
+  step(env, 1);
+
+  check(welcomeCount === 1, 'B-8 welcome は 1 回だけ送られること (実際=' + welcomeCount + '回)');
+
+  check(gC.results.length === 1, 'B-8 C results 長が 1 であること (実際=' + gC.results.length + '件)');
+
+  check(gC.results.length > 0 && gC.results[0].ok === true, 'B-8 C の hello が受理されること');
+
+});
+
 // ============================================================
 // サマリー
 // ============================================================

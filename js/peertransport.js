@@ -215,6 +215,9 @@ LTS.peertransport = (function () {
             lock: function () {
                 locked = true;
             },
+            unlock: function () {
+                locked = false;
+            },
             onPeerOpen: function (cb) {
                 onOpenCb = cb;
             },

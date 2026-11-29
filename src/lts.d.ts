@@ -635,6 +635,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     tick(): void;
     accepted(): JoinGuestInfo[];             // 受理順のコピー
     start(): void;                           // 以後の hello は 'started' で拒否
+    reopen(): void;                          // 参加受付を再開（destroy 後は無効。table は保持する）
     destroy(): void;                         // 以後の受信は無視（onMessage の占有を手放す）
     stats(): JoinStats;
   }
@@ -797,6 +798,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
   interface PeerHostTransport extends HostTransport {
     closePeer(peerId: number): void;
     lock(): void;                                   // 以降の新規接続を即 close する
+    unlock(): void;                                 // lock を解除し、以降の新規接続を受理する
     onPeerOpen(cb: (peerId: number) => void): void; // 新規接続の受理通知（1つだけ）
     stats(): PeerTransportStats;
   }

@@ -211,6 +211,9 @@ LTS.peertransport = (function () {
       lock: function (): void {
         locked = true;
       },
+      unlock: function (): void {
+        locked = false;
+      },
       onPeerOpen: function (cb: (peerId: number) => void): void {
         onOpenCb = cb;
       },

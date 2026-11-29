@@ -54,7 +54,7 @@ LTS.netjoin = (function () {
       } catch (e) {}
     }
 
-    opts.transport.onMessage(function (peerId: number, msg: unknown): void {
+    function onHostMessage(peerId: number, msg: unknown): void {
       if (destroyed) return;
       var rec = ensure(peerId);
       if (rec === null) return;
@@ -114,7 +114,9 @@ LTS.netjoin = (function () {
       if (opts.onAccept) {
         try { opts.onAccept({ peerId: peerId, name: rec.name }); } catch (e) {}
       }
-    });
+    }
+
+    opts.transport.onMessage(onHostMessage);
 
     function tick(): void {
       if (destroyed) return;
@@ -197,6 +199,11 @@ LTS.netjoin = (function () {
         return result;
       },
       start: function (): void { started = true; },
+      reopen: function (): void {
+        if (destroyed) return;
+        started = false;
+        opts.transport.onMessage(onHostMessage);
+      },
       destroy: function (): void { destroyed = true; },
       stats: function (): LTS.JoinStats {
         return {
