@@ -691,6 +691,204 @@ function makeHandSync(env) {
   }
 }
 
+// ---- (E) ロビーメッセージ（startNotice / roster） ----
+{
+  var eChecks = 0;
+  function eCheck(cond, msg) { check(cond, msg); eChecks++; }
+
+  function makeLobbyClient(onLobbyMsg) {
+    var hub = LTS.transport.createLoopbackHub();
+    var conn = hub.connect();
+    var client = LTS.client.create({
+      transport: conn.transport,
+      sendAck: false,
+      extrapolate: false,
+      onLobbyMessage: onLobbyMsg
+    });
+    client.yourIds = [0];
+    return { hub: hub, conn: conn, client: client };
+  }
+
+  function lobbyStaticPlayers() {
+    return [{ id: 0, name: 'CPU-1', colorIdx: 0, color: '#FF0055', isHuman: false }];
+  }
+
+  {
+    var received = null;
+    var env = makeLobbyClient(function (msg) {
+      if (msg.type === 'roster') received = msg.names;
+    });
+    env.hub.host.send(env.conn.peerId, { type: 'roster', names: ['Alice', 'Bob'] });
+    env.hub.pump();
+    eCheck(received !== null && received[0] === 'Alice' && received[1] === 'Bob', '(E-1) roster names 一致 (実際=' + JSON.stringify(received) + ')');
+    eCheck(env.client.inited === false, '(E-1) inited===false (実際=' + env.client.inited + ')');
+    eCheck(env.client.rejectedMsgs === 0, '(E-1) rejectedMsgs===0 (実際=' + env.client.rejectedMsgs + ')');
+  }
+
+  {
+    var receivedSec = null;
+    var env = makeLobbyClient(function (msg) {
+      if (msg.type === 'startNotice') receivedSec = msg.sec;
+    });
+    env.hub.host.send(env.conn.peerId, { type: 'startNotice', sec: 10 });
+    env.hub.pump();
+    eCheck(receivedSec === 10, '(E-2) startNotice sec 一致 (実際=' + receivedSec + ')');
+    eCheck(env.client.inited === false, '(E-2) inited===false (実際=' + env.client.inited + ')');
+    eCheck(env.client.rejectedMsgs === 0, '(E-2) rejectedMsgs===0 (実際=' + env.client.rejectedMsgs + ')');
+  }
+
+  {
+    var received = null;
+    var env = makeLobbyClient(function (msg) {
+      if (msg.type === 'roster') received = msg.names;
+    });
+    env.hub.host.send(env.conn.peerId, {
+      type: 'init', version: '1.0.0',
+      players: lobbyStaticPlayers(),
+      yourIds: [0], showPersonality: false
+    });
+    env.hub.pump();
+    eCheck(env.client.inited === true, '(E-3) init 後 inited===true');
+    received = null;
+    env.hub.host.send(env.conn.peerId, { type: 'roster', names: ['Guest1'] });
+    env.hub.pump();
+    eCheck(received !== null && received[0] === 'Guest1', '(E-3) init 後 roster 届く (実際=' + JSON.stringify(received) + ')');
+  }
+
+  {
+    var cbCalled = 0;
+    var env = makeLobbyClient(function (msg) {
+      cbCalled++;
+      throw new Error('cb error');
+    });
+    env.hub.host.send(env.conn.peerId, { type: 'roster', names: ['a'] });
+    env.hub.pump();
+    eCheck(cbCalled === 1, '(E-5) コールバック呼ばれた (count=' + cbCalled + ')');
+    eCheck(env.client.rejectedMsgs === 0, '(E-5) rejectedMsgs===0 (実際=' + env.client.rejectedMsgs + ')');
+    env.hub.host.send(env.conn.peerId, {
+      type: 'init', version: '1.0.0',
+      players: lobbyStaticPlayers(),
+      yourIds: [0], showPersonality: false
+    });
+    env.hub.pump();
+    eCheck(env.client.inited === true, '(E-5) 例外後 init inited===true');
+    eCheck(env.client.rejectedMsgs === 0, '(E-5) 例外後 rejectedMsgs===0 (実際=' + env.client.rejectedMsgs + ')');
+  }
+
+  {
+    var hub = LTS.transport.createLoopbackHub();
+    var conn = hub.connect();
+    var client = LTS.client.create({
+      transport: conn.transport,
+      sendAck: false,
+      extrapolate: false
+    });
+    client.yourIds = [0];
+    hub.host.send(conn.peerId, { type: 'roster', names: ['a'] });
+    hub.pump();
+    hub.host.send(conn.peerId, { type: 'startNotice', sec: 5 });
+    hub.pump();
+    eCheck(client.rejectedMsgs === 0, '(E-6) onLobbyMessage未指定 rejectedMsgs===0 (実際=' + client.rejectedMsgs + ')');
+    eCheck(client.inited === false, '(E-6) inited===false (実際=' + client.inited + ')');
+  }
+
+  {
+    var received = null;
+    var env = makeLobbyClient(function (msg) {
+      if (msg.type === 'roster') received = msg.names;
+    });
+    env.client.linkState = 'hostDead';
+    env.hub.host.send(env.conn.peerId, { type: 'roster', names: ['a'] });
+    env.hub.pump();
+    eCheck(received === null, '(E-7) hostDead 後 roster 届かない (実際=' + JSON.stringify(received) + ')');
+    eCheck(env.client.rejectedMsgs === 0, '(E-7) rejectedMsgs===0 (実際=' + env.client.rejectedMsgs + ')');
+  }
+
+  {
+    var env = makeLobbyClient(undefined);
+    eCheck(env.client.initCount === 0, '(E-8) 初期 initCount===0 (実際=' + env.client.initCount + ')');
+    env.hub.host.send(env.conn.peerId, {
+      type: 'init', version: '1.0.0',
+      players: lobbyStaticPlayers(),
+      yourIds: [0], showPersonality: false
+    });
+    env.hub.pump();
+    eCheck(env.client.initCount === 1, '(E-8) 1回目 init 後 initCount===1 (実際=' + env.client.initCount + ')');
+    env.hub.host.send(env.conn.peerId, { type: 'sync', cycle: 1, frame: 0, playFrame: 0, countFrame: 0, phase: 'countdown', ended: false, winnerId: null, full: true, players: [], events: [] });
+    env.hub.pump();
+    env.hub.host.send(env.conn.peerId, { type: 'hold', cycle: 1 });
+    env.hub.pump();
+    env.hub.host.send(env.conn.peerId, { type: 'keepAlive', seq: 1 });
+    env.hub.pump();
+    eCheck(env.client.initCount === 1, '(E-8) sync/hold/keepAlive 後 initCount 変わらず (実際=' + env.client.initCount + ')');
+    env.hub.host.send(env.conn.peerId, { type: 'init', version: 'bad', players: [], yourIds: [0], showPersonality: false });
+    env.hub.pump();
+    eCheck(env.client.initCount === 1, '(E-8) 不正 init 後 initCount 変わらず (実際=' + env.client.initCount + ')');
+    eCheck(env.client.rejectedMsgs === 1, '(E-8) 不正 init rejectedMsgs===1 (実際=' + env.client.rejectedMsgs + ')');
+    env.hub.host.send(env.conn.peerId, {
+      type: 'init', version: '1.0.0',
+      players: lobbyStaticPlayers(),
+      yourIds: [1], showPersonality: false
+    });
+    env.hub.pump();
+    eCheck(env.client.initCount === 2, '(E-8) 2回目 init 後 initCount===2 (実際=' + env.client.initCount + ')');
+  }
+
+  {
+    var clk = { v: 0 };
+    var hubE9 = LTS.transport.createLoopbackHub();
+    var connE9 = hubE9.connect();
+    var clientE9 = LTS.client.create({
+      transport: connE9.transport,
+      sendAck: false,
+      extrapolate: false,
+      now: function () { return clk.v; },
+      onLobbyMessage: function (msg) {}
+    });
+    clientE9.yourIds = [0];
+    // (1) 1回目の init を送る
+    hubE9.host.send(connE9.peerId, {
+      type: 'init', version: '1.0.0',
+      players: lobbyStaticPlayers(),
+      yourIds: [0], showPersonality: false
+    });
+    hubE9.pump();
+    eCheck(clientE9.inited === true, '(E-9) 1試合目 init 後 inited===true');
+
+    // (2) clk.v = 2000 にして client.tick() を呼ぶ。linkState === 'kicked' になっていることを確認する
+    clk.v = 2000;
+    clientE9.tick();
+    hubE9.pump();
+    eCheck(clientE9.linkState === 'kicked', '(E-9) clk=2000 tick 後 linkState===kicked (実際=' + clientE9.linkState + ')');
+
+    // (3) ended: true、aborted: true の sync を送る。view.ended === true、aborted === true を確認する
+    var endedSync = {
+      type: 'sync', cycle: 1, frame: 100, playFrame: 50, countFrame: 0,
+      phase: 'ended', ended: true, winnerId: null,
+      full: true, players: [], events: [], aborted: true
+    };
+    hubE9.host.send(connE9.peerId, endedSync);
+    hubE9.pump();
+    eCheck(clientE9.view.ended === true, '(E-9) view.ended===true');
+    eCheck(clientE9.aborted === true, '(E-9) aborted===true');
+
+    // (4) 2回目の init(yourIds=[1] など、1回目と違う値)を送る。すべて初期化されることを確認する
+    hubE9.host.send(connE9.peerId, {
+      type: 'init', version: '1.0.0',
+      players: [{ id: 1, name: 'CPU-2', colorIdx: 1, color: '#0099FF', isHuman: false }],
+      yourIds: [1], showPersonality: false
+    });
+    hubE9.pump();
+    eCheck(clientE9.inited === true, '(E-9) 2試合目 inited===true');
+    eCheck(clientE9.view.ended === false, '(E-9) view.ended===false (実際=' + clientE9.view.ended + ')');
+    eCheck(clientE9.aborted === false, '(E-9) aborted===false (実際=' + clientE9.aborted + ')');
+    eCheck(clientE9.linkState === 'ok', '(E-9) linkState===ok (実際=' + clientE9.linkState + ')');
+    eCheck(clientE9.cycle === 0, '(E-9) cycle===0 (実際=' + clientE9.cycle + ')');
+    eCheck(deepEqual(clientE9.yourIds, [1]), '(E-9) yourIds=[1] (実際=' + JSON.stringify(clientE9.yourIds) + ')');
+  }
+
+  ok(eChecks > 0, '(E) ロビーメッセージグループで check が呼ばれた (count=' + eChecks + ')');
+}
 // ---- 結果 ----
 console.log('検証項目数=' + checks + ' 違反=' + violations);
 if (violations === 0) {

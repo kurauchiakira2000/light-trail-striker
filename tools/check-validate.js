@@ -190,6 +190,30 @@ var cases = [
   ['(down) sync pings 文字列配列 拒否', function () { checkDownInvalid({ type: 'sync', cycle: 1, frame: 0, playFrame: 0, countFrame: 0, phase: 'countdown', ended: false, winnerId: null, full: true, players: [], events: [], pings: ['a','b'] }, 100, '(down) sync pings 文字列配列 拒否'); }, false],
   ['(down) sync pings 小数 拒否', function () { checkDownInvalid({ type: 'sync', cycle: 1, frame: 0, playFrame: 0, countFrame: 0, phase: 'countdown', ended: false, winnerId: null, full: true, players: [], events: [], pings: [1.5] }, 100, '(down) sync pings 小数 拒否'); }, false],
   ['(down) sync pings 非配列 拒否', function () { checkDownInvalid({ type: 'sync', cycle: 1, frame: 0, playFrame: 0, countFrame: 0, phase: 'countdown', ended: false, winnerId: null, full: true, players: [], events: [], pings: 'notarray' }, 100, '(down) sync pings 非配列 拒否'); }, false],
+
+  // ---- 段階5-11c-2: startNotice / roster (checkDown) ----
+  ['(down) startNotice sec=1 ok', function () { checkDownValid({ type: 'startNotice', sec: 1 }, 100, '(down) startNotice sec=1 ok'); }, true],
+  ['(down) startNotice sec=5 ok', function () { checkDownValid({ type: 'startNotice', sec: 5 }, 100, '(down) startNotice sec=5 ok'); }, true],
+  ['(down) startNotice sec=60 ok', function () { checkDownValid({ type: 'startNotice', sec: 60 }, 100, '(down) startNotice sec=60 ok'); }, true],
+  ['(down) startNotice sec=0 bad_sec', function () { checkDownInvalid({ type: 'startNotice', sec: 0 }, 100, '(down) startNotice sec=0 bad_sec'); }, false],
+  ['(down) startNotice sec=61 bad_sec', function () { checkDownInvalid({ type: 'startNotice', sec: 61 }, 100, '(down) startNotice sec=61 bad_sec'); }, false],
+  ['(down) startNotice sec=1.5 bad_sec', function () { checkDownInvalid({ type: 'startNotice', sec: 1.5 }, 100, '(down) startNotice sec=1.5 bad_sec'); }, false],
+  ['(down) startNotice sec=文字列 bad_sec', function () { checkDownInvalid({ type: 'startNotice', sec: '5' }, 100, '(down) startNotice sec=文字列 bad_sec'); }, false],
+  ['(down) startNotice sec未指定 bad_sec', function () { checkDownInvalid({ type: 'startNotice' }, 100, '(down) startNotice sec未指定 bad_sec'); }, false],
+  ['(down) roster 1名 ok', function () { checkDownValid({ type: 'roster', names: ['Alice'] }, 100, '(down) roster 1名 ok'); }, true],
+  ['(down) roster 6名 ok', function () { checkDownValid({ type: 'roster', names: ['a','b','c','d','e','f'] }, 100, '(down) roster 6名 ok'); }, true],
+  ['(down) roster 0名 bad_roster', function () { checkDownInvalid({ type: 'roster', names: [] }, 100, '(down) roster 0名 bad_roster'); }, false],
+  ['(down) roster 7名 bad_roster', function () { checkDownInvalid({ type: 'roster', names: ['a','b','c','d','e','f','g'] }, 100, '(down) roster 7名 bad_roster'); }, false],
+  ['(down) roster 非配列 bad_roster', function () { checkDownInvalid({ type: 'roster', names: 'notarray' }, 100, '(down) roster 非配列 bad_roster'); }, false],
+  ['(down) roster 要素非文字列 bad_roster', function () { checkDownInvalid({ type: 'roster', names: ['a', 42] }, 100, '(down) roster 要素非文字列 bad_roster'); }, false],
+  ['(down) roster 空文字 bad_roster', function () { checkDownInvalid({ type: 'roster', names: [''] }, 100, '(down) roster 空文字 bad_roster'); }, false],
+  ['(down) roster 制御文字 bad_roster', function () { checkDownInvalid({ type: 'roster', names: ['a\u0001b'] }, 100, '(down) roster 制御文字 bad_roster'); }, false],
+  ['(down) roster 孤立サロゲート bad_roster', function () { checkDownInvalid({ type: 'roster', names: ['a\uD800b'] }, 100, '(down) roster 孤立サロゲート bad_roster'); }, false],
+  ['(down) roster NAME_MAX_RAW_LEN+1 bad_roster', function () { checkDownInvalid({ type: 'roster', names: ['a'.repeat(LTS.config.NAME_MAX_RAW_LEN + 1)] }, 100, '(down) roster NAME_MAX_RAW_LEN+1 bad_roster'); }, false],
+  ['(down) roster 空白入り ok', function () { checkDownValid({ type: 'roster', names: ['a b'] }, 100, '(down) roster 空白入り ok'); }, true],
+  ['(down) roster サイズ超過 too_large', function () { var bigNames = []; for (var k = 0; k < 6; k++) bigNames.push('x'.repeat(500)); checkDownInvalid({ type: 'roster', names: bigNames }, LTS.config.MAX_MSG_BYTES_DOWN + 1, '(down) roster サイズ超過 too_large'); }, false],
+  ['(up) startNotice unknown_type', function () { checkUpInvalid({ type: 'startNotice', sec: 5 }, 100, '(up) startNotice unknown_type'); }, false],
+  ['(up) roster unknown_type', function () { checkUpInvalid({ type: 'roster', names: ['a'] }, 100, '(up) roster unknown_type'); }, false],
 ];
 for (var i = 0; i < cases.length; i++) {
   lastOk = null;  // 各ケース関数が必ず判定ヘルパーを呼ぶことを保証

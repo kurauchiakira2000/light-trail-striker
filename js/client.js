@@ -53,6 +53,7 @@ LTS.client = (function () {
         var client = {
             view: view,
             inited: false,
+            initCount: 0,
             linkState: 'ok',
             yourIds: [],
             showPersonality: false,
@@ -166,6 +167,23 @@ LTS.client = (function () {
                     client.rejectedMsgs++;
                     return;
                 }
+                // ロビーメッセージ（startNotice / roster）：init 前でも届き、リンク状態や時刻には触らない
+                if (msg.type === 'startNotice' || msg.type === 'roster') {
+                    if (opts.onLobbyMessage) {
+                        try {
+                            if (msg.type === 'roster') {
+                                opts.onLobbyMessage({ type: 'roster', names: msg.names.slice() });
+                            }
+                            else {
+                                opts.onLobbyMessage(msg);
+                            }
+                        }
+                        catch (e) {
+                            // コールバック例外は拒否扱いにしない（rejectedMsgs を増やさない）
+                        }
+                    }
+                    return;
+                }
                 if (msg.type === 'init') {
                     // --- init を受信 ---
                     var initMsg = msg;
@@ -196,6 +214,7 @@ LTS.client = (function () {
                         confirmedSpin.push(0);
                     }
                     client.inited = true;
+                    client.initCount++;
                     client.aborted = false;
                     client.pings = [];
                     extrapolatedSinceSync = 0;

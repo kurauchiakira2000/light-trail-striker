@@ -529,53 +529,9 @@ countGroup('J-9 統合', function () {
 
 // ============================================================
 // B-1..B-8 reopen（段階5-11c-1。netjoin.createHost の reopen）
+// B-1, B-2 は J-1, J-4 と重複するため削除（段階5-11c-2）
 // ============================================================
 
-countGroup('B-1 hello で受理', function () {
-
-  var env = newEnv();
-
-  var gA = connectGuest(env, '1.0.0', 'A');
-
-  step(env, 1);
-
-  check(gA.results.length === 1, 'B-1 results 長が 1 であること (実際=' + gA.results.length + '件)');
-
-  check(gA.results.length > 0 && gA.results[0].ok === true, 'B-1 results[0].ok===true であること');
-
-  var acc = env.join.accepted();
-
-  check(acc.length === 1, 'B-1 accepted() 長が 1 であること (実際=' + acc.length + '件)');
-
-  check(acc.length > 0 && acc[0].peerId === 1 && acc[0].name === 'A', 'B-1 accepted()[0]={peerId:1,name:"A"} であること');
-
-  check(env.join.stats().accepted === 1, 'B-1 stats().accepted===1 であること');
-
-  check(env.join.stats().hello === 1, 'B-1 stats().hello===1 であること');
-
-});
-
-countGroup('B-2 start 後は started で拒否', function () {
-
-  var env = newEnv();
-
-  var gA = connectGuest(env, '1.0.0', 'A');
-
-  step(env, 1);
-
-  env.join.start();
-
-  var gB = connectGuest(env, '1.0.0', 'B');
-
-  step(env, 1);
-
-  check(gB.results.length === 1, 'B-2 results 長が 1 であること (実際=' + gB.results.length + '件)');
-
-  check(gB.results.length > 0 && gB.results[0].ok === false && gB.results[0].reason === 'started', 'B-2 results[0]={ok:false,reason:"started"} であること');
-
-  check(env.join.stats().rejectedStarted === 1, 'B-2 stats().rejectedStarted===1 であること');
-
-});
 
 countGroup('B-3 onMessage 上書き後に reopen で受理復活', function () {
 

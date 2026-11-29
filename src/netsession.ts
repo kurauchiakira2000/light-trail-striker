@@ -240,6 +240,7 @@ LTS.netsession = (function () {
         const onLinkChangeCb = opts.onLinkChange;
         const onKickedMatchEndCb = opts.onKickedMatchEnd;
         const onHostLostCb = opts.onHostLost;
+        const onLobbyMessageCb = opts.onLobbyMessage;
 
         var wrappedOnEvent = onEventCb !== undefined
           ? function (ev: LTS.GameEvent, frame: number): void { if (!destroyed) onEventCb(ev, frame); }
@@ -253,8 +254,11 @@ LTS.netsession = (function () {
         var wrappedOnHostLost = onHostLostCb !== undefined
           ? function (): void { if (!destroyed) onHostLostCb(); }
           : undefined;
+        var wrappedOnLobbyMessage = onLobbyMessageCb !== undefined
+          ? function (msg: { type: 'startNotice'; sec: number } | { type: 'roster'; names: string[] }): void { if (!destroyed) onLobbyMessageCb(msg); }
+          : undefined;
 
-        client = LTS.client.create({
+        var clientOpts: LTS.ClientOptions = {
           transport: opts.transport,
           sendAck: true,
           extrapolate: true,
@@ -263,7 +267,11 @@ LTS.netsession = (function () {
           onLinkChange: wrappedOnLinkChange,
           onKickedMatchEnd: wrappedOnKickedMatchEnd,
           onHostLost: wrappedOnHostLost
-        });
+        };
+        if (opts.onLobbyMessage !== undefined) {
+          clientOpts.onLobbyMessage = wrappedOnLobbyMessage;
+        }
+        client = LTS.client.create(clientOpts);
 
         // status は 'waiting'（client 作成済み・init 未受信）
         try { opts.onJoinResult({ ok: true }); } catch (e) {}

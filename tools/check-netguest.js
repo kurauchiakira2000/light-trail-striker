@@ -632,6 +632,98 @@ countGroup('G-7 切断', function () {
 });
 
 // ============================================================
+// N-1 ロビーメッセージ: welcome 後の roster が onLobbyMessage に届く
+// ============================================================
+countGroup('N-1 ロビーメッセージ welcome 後 roster', function () {
+  var ml = createMemLink();
+  var peerT = LTS.peertransport.createHostTransport({ host: ml.host, firstPeerId: 100 });
+  var clk = { v: 0 };
+  var accepted = [];
+  var join = LTS.netjoin.createHost({
+    transport: peerT,
+    version: C.GAME_VERSION,
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    kick: function (peerId) { peerT.closePeer(peerId); },
+    onAccept: function (info) { accepted.push({ peerId: info.peerId, name: info.name }); },
+    onLeave: function () {}
+  });
+  var lobbyMsgs = [];
+  var conn = ml.connect();
+  var transport = LTS.peertransport.createClientTransport({ conn: conn });
+  var guest = LTS.netsession.createGuest({
+    transport: transport,
+    name: 'g0',
+    version: C.GAME_VERSION,
+    now: function () { return clk.v; },
+    onJoinResult: function (r) {},
+    onLobbyMessage: function (msg) { lobbyMsgs.push(msg); },
+    onEvent: function () {}, onLinkChange: function () {}, onHostLost: function () {}
+  });
+  function stepN() {
+    ml.pump();
+    join.tick();
+    guest.tick();
+    ml.pump();
+    clk.v += 33;
+  }
+  for (var i = 0; i < 10; i++) stepN();
+  check(accepted.length === 1, 'N-1 accepted 1人 (実際=' + accepted.length + '人)');
+  check(accepted.length > 0, 'N-1 空振り防止(accepted)');
+  check(guest.status() === 'waiting', 'N-1 status waiting (実際=' + guest.status() + ')');
+  ml.clientEnd(0).emitData(JSON.stringify({ type: 'roster', names: ['Alice', 'Bob'] }));
+  for (var i = 0; i < 5; i++) stepN();
+  check(lobbyMsgs.length === 1, 'N-1 onLobbyMessage 1回 (実際=' + lobbyMsgs.length + '回)');
+  check(lobbyMsgs.length > 0, 'N-1 空振り防止(lobbyMsgs)');
+  check(lobbyMsgs[0].type === 'roster' && JSON.stringify(lobbyMsgs[0].names) === JSON.stringify(['Alice', 'Bob']), 'N-1 roster names 一致 (実際=' + JSON.stringify(lobbyMsgs) + ')');
+  guest.destroy();
+});
+
+// ============================================================
+// N-2 ロビーメッセージ: destroy 後の roster は届かない
+// ============================================================
+countGroup('N-2 ロビーメッセージ destroy 後 roster', function () {
+  var ml = createMemLink();
+  var peerT = LTS.peertransport.createHostTransport({ host: ml.host, firstPeerId: 100 });
+  var clk = { v: 0 };
+  var accepted = [];
+  var join = LTS.netjoin.createHost({
+    transport: peerT,
+    version: C.GAME_VERSION,
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    kick: function (peerId) { peerT.closePeer(peerId); },
+    onAccept: function (info) { accepted.push({ peerId: info.peerId, name: info.name }); },
+    onLeave: function () {}
+  });
+  var lobbyMsgs = [];
+  var conn = ml.connect();
+  var transport = LTS.peertransport.createClientTransport({ conn: conn });
+  var guest = LTS.netsession.createGuest({
+    transport: transport,
+    name: 'g0',
+    version: C.GAME_VERSION,
+    now: function () { return clk.v; },
+    onJoinResult: function (r) {},
+    onLobbyMessage: function (msg) { lobbyMsgs.push(msg); },
+    onEvent: function () {}, onLinkChange: function () {}, onHostLost: function () {}
+  });
+  function stepN() {
+    ml.pump();
+    join.tick();
+    guest.tick();
+    ml.pump();
+    clk.v += 33;
+  }
+  for (var i = 0; i < 10; i++) stepN();
+  guest.destroy();
+  ml.clientEnd(0).emitData(JSON.stringify({ type: 'roster', names: ['Alice', 'Bob'] }));
+  for (var i = 0; i < 5; i++) stepN();
+  check(lobbyMsgs.length === 0, 'N-2 destroy 後 onLobbyMessage 未呼出 (実際=' + lobbyMsgs.length + '回)');
+  check(guest.status() === 'destroyed', 'N-2 status destroyed (実際=' + guest.status() + ')');
+});
+
+// ============================================================
 // サマリー
 // ============================================================
 console.log('検証項目数=' + checked + ' 違反=' + violations);

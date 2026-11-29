@@ -216,7 +216,9 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     | { type: 'keepAlive'; seq: number }
     | { type: 'keepAliveAck'; seq: number }
     | { type: 'hold'; cycle: number }
-    | { type: 'resync' };
+    | { type: 'resync' }
+    | { type: 'startNotice'; sec: number }
+    | { type: 'roster'; names: string[] };
 
   // audio.js: Web Audio API によるサウンド生成
   interface Audio {
@@ -524,6 +526,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     stalled: boolean;                // 補間上限に達して view を止めている間 true。sync 適用で false。
     syncApplied: number;             // sync を view に適用した累計回数（init でリセットしない）
     rejectedMsgs: number;            // チェックで拒否された受信メッセージ累計
+    initCount: number;               // init を受理した累計回数（初期値 0、init ごとに +1）
     linkState: LinkState;            // 通信リンク状態（ok / lost / kicked / hostDead。状態は後戻りしない）
     aborted: boolean;                // 試合中断(sync.aborted を受信したら true。init で false に戻る)
     pings: number[];                 // 最後に受信した sync.pings のコピー(playerId 添字。-1=対象外 / -2=応答なし / 0以上=ms)。init で [] に戻る
@@ -541,6 +544,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     onLinkChange?: (state: LinkState) => void;           // linkState 遷移時通知
     onKickedMatchEnd?: () => void;                       // キック中に ended の sync を受信した際に1回通知
     onHostLost?: () => void;                             // hostDead 遷移時に1回通知
+    onLobbyMessage?: (msg: { type: 'startNotice'; sec: number } | { type: 'roster'; names: string[] }) => void;  // ロビーメッセージ（startNotice / roster）の受信通知
     now?: () => number;                                  // 時計(ms)。省略時は tick 数由来(tickCount*1000/FPS)。ゲスト端末では performance.now を注入する
   }
   interface ClientModule {
@@ -683,6 +687,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     onLinkChange?: (state: LinkState) => void;
     onKickedMatchEnd?: () => void;
     onHostLost?: () => void;
+    onLobbyMessage?: (msg: { type: 'startNotice'; sec: number } | { type: 'roster'; names: string[] }) => void;  // ロビーメッセージ（startNotice / roster）の受信通知
   }
   interface NetGuestSession {
     status(): GuestSessionStatus;                // joining: welcome 待ち / waiting: client 作成済みで init 待ち / playing: init 受信済み / failed: join 失敗 / destroyed

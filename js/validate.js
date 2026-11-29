@@ -342,6 +342,23 @@ LTS.validate = (function () {
                 return { ok: false, reason: 'matchId_long' };
             return { ok: true, reason: '' };
         }
+        if (t === 'startNotice') {
+            if (!isInteger(m.sec) || m.sec < 1 || m.sec > 60)
+                return { ok: false, reason: 'bad_sec' };
+            return { ok: true, reason: '' };
+        }
+        if (t === 'roster') {
+            if (!Array.isArray(m.names))
+                return { ok: false, reason: 'bad_roster' };
+            if (m.names.length < 1 || m.names.length > MAX_PLAYERS)
+                return { ok: false, reason: 'bad_roster' };
+            var names = m.names;
+            for (var i = 0; i < names.length; i++) {
+                if (!isSafeDisplayName(names[i]))
+                    return { ok: false, reason: 'bad_roster' };
+            }
+            return { ok: true, reason: '' };
+        }
         return { ok: false, reason: 'unknown_type' };
     }
     function createRateLimiter(now) {
