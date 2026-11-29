@@ -52,6 +52,7 @@ LTS.netlobby = (function () {
     var destroyed: boolean = false;
     var attempt: number = 0;
     var maxAttempts: number = 3;
+    var roundsPlayed: number = 0;  // 開始した試合の数（returnToRoom 後も継続）
 
     var currentState: LTS.NetHostLobbyState = {
       status: status,
@@ -250,9 +251,9 @@ LTS.netlobby = (function () {
         error = null;
         status = 'starting';
         // peerT は status==='open' のとき onLinkOpen で代入済みのため非 null
+        // join は破棄せず残す（試合後も部屋を維持するため）。start() で以降の hello は 'started' で拒否。
         if (join) {
-          try { join.destroy(); } catch (e) {}
-          join = null;
+          join.start();
         }
         peerT!.lock();
         // 入力は書き換えない：settings のディープコピーを作る
@@ -301,6 +302,7 @@ LTS.netlobby = (function () {
           });
           // onEvent/onKick は createHostLobby の opts から受け取り、netsession.createHost へそのまま渡す（5-10b-3-3d-1）
           status = 'playing';
+          roundsPlayed = roundsPlayed + 1;  // 試合を 1 回開始
           refreshState();
           emitChange();
           return sess;
@@ -311,6 +313,23 @@ LTS.netlobby = (function () {
           emitChange();
           return null;
         }
+      },
+      // 試合後も部屋を維持して再開する（ホストが「開設をやめる」まで同じ部屋コードを使う）。
+      // status==='playing' のときだけ有効。peerT.unlock()/join.reopen() で新規参加を再受付し、
+      // 切断済みゲストを guests から除外する。session / host 自体の破棄は呼び出し側（match/main）が行う。
+      returnToRoom: function (): boolean {
+        if (status !== 'playing') { return false; }
+        if (peerT) { peerT.unlock(); }
+        if (join) { join.reopen(); }
+        status = 'open';
+        error = null;
+        syncGuests();  // 切断したゲストを guests から外す
+        refreshState();
+        emitChange();
+        return true;
+      },
+      roundsPlayed: function (): number {
+        return roundsPlayed;
       },
       destroy: function (): void {
         if (destroyed) { return; }

@@ -721,6 +721,10 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     state(): NetHostLobbyState;
     tick(): void;
     start(settings: any): NetHostSession | null;
+    // 試合後も部屋を維持して再開する（status==='playing' のときだけ有効。成功したら true）。
+    returnToRoom(): boolean;
+    // 開始した試合の数（start() が成功して 'playing' に入るたびに +1）。
+    roundsPlayed(): number;
     destroy(): void;
   }
   // ゲスト側ロビー管理（段階5-10b-2b-1）

@@ -71,16 +71,20 @@ function connectGuest(lobbyRoomId, clk, name, version) {
     pump();
     wait = wait + 1;
   }
-  var transport = LTS.peertransport.createClientTransport({ conn: guestConn });
+  var transport = null;
+  var session = null;
   var results = [];
-  var session = LTS.netsession.createGuest({
-    transport: transport,
-    name: name,
-    version: version !== undefined ? version : C.GAME_VERSION,
-    now: function () { return clk.v; },
-    onJoinResult: function (r) { results.push(r); },
-    onEvent: function () {}
-  });
+  if (guestConn !== null) {
+    transport = LTS.peertransport.createClientTransport({ conn: guestConn });
+    session = LTS.netsession.createGuest({
+      transport: transport,
+      name: name,
+      version: version !== undefined ? version : C.GAME_VERSION,
+      now: function () { return clk.v; },
+      onJoinResult: function (r) { results.push(r); },
+      onEvent: function () {}
+    });
+  }
   return { conn: guestConn, transport: transport, session: session, results: results };
 }
 
@@ -1411,6 +1415,337 @@ countGroup('L-11 onEvent / onKick の受け渡し', function () {
     check(kickEvents.length >= 1 && kickEvents[0].id === 1, 'L-11d kick イベント id===1 (受け取り回数=' + kickEvents.length + ')');
     env.lobby.destroy();
   })();
+});
+
+// ============================================================
+// R-1〜R-8 部屋維持 / returnToRoom（段階5-11d-1）
+// ============================================================
+
+// 共通セットアップ：ゲスト1人 join まで（roomId は random: 0 固定で 'LTS-AAAA'）
+function setup1Guest(clk, seed) {
+  LTS.rng.setSource(mulberry32(seed));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  stepJoinPhase(lobby, [g0], clk, 200);
+  return { lobby: lobby, clk: clk, g0: g0 };
+}
+
+// ----- R-1: start() 後、roundsPlayed===1、status==='playing' -----
+countGroup('R-1 start() 後 roundsPlayed===1 / status===playing', function () {
+  var clk = { v: 0 };
+  var env = setup1Guest(clk, 1);
+  check(env.lobby.state().guests.length === 1, 'R-1 setup guests 1件');
+
+  var sess = env.lobby.start(makeSettings(2));
+  check(sess !== null, 'R-1 start 非 null');
+  check(env.lobby.state().status === 'playing', 'R-1 status=playing (実際=' + env.lobby.state().status + ')');
+  check(env.lobby.roundsPlayed() === 1, 'R-1 roundsPlayed===1 (実際=' + env.lobby.roundsPlayed() + ')');
+
+  sess.destroy();
+  env.lobby.destroy();
+});
+
+// ----- R-2: 'playing' 中に returnToRoom() が true を返し、status==='open'、error===null、peerT が新規接続を受け付ける -----
+countGroup('R-2 playing 中 returnToRoom → true / open / error null / peerT unlock', function () {
+  var clk = { v: 0 };
+  var env = setup1Guest(clk, 2);
+  var sess = env.lobby.start(makeSettings(2));
+  check(sess !== null, 'R-2 start 非 null');
+
+  var ret = env.lobby.returnToRoom();
+  check(ret === true, 'R-2 returnToRoom 戻り値===true (実際=' + ret + ')');
+  check(env.lobby.state().status === 'open', 'R-2 status=open (実際=' + env.lobby.state().status + ')');
+  check(env.lobby.state().error === null, 'R-2 error===null (実際=' + String(env.lobby.state().error) + ')');
+
+  // peerT.unlock により新規接続を受け付ける（onOpen が呼ばれる）
+  var gNewConn = null;
+  LTS.peerlink.connect({
+    hostId: env.lobby.state().roomId,
+    Peer: FakePeer,
+    onOpen: function (conn) { gNewConn = conn; },
+    onError: function (e) {}
+  });
+  var wait = 0;
+  while (gNewConn === null && wait < 50) { pump(); wait = wait + 1; }
+  check(gNewConn !== null, 'R-2 unlock 後 新規接続 onOpen 呼出 (gNewConn===' + String(gNewConn !== null) + ')');
+
+  sess.destroy();
+  env.lobby.destroy();
+});
+
+// ----- R-3: returnToRoom() 後に、別のゲストが参加できる（join.reopen により hello が処理される） -----
+countGroup('R-3 returnToRoom 後 別ゲストが参加できる', function () {
+  var clk = { v: 0 };
+  var env = setup1Guest(clk, 3);
+  var sess = env.lobby.start(makeSettings(2));
+  check(sess !== null, 'R-3 start 非 null');
+
+  check(env.lobby.returnToRoom() === true, 'R-3 returnToRoom true');
+
+  var g1 = connectGuest(env.lobby.state().roomId, clk, 'g1');
+  var steps = stepJoinPhase(env.lobby, [env.g0, g1], clk, 200);
+  check(g1.results.length === 1 && g1.results[0].ok === true, 'R-3 新規ゲスト join 成功 (steps=' + steps + ')');
+  var names = env.lobby.state().guests.map(function (g) { return g.name; });
+  check(JSON.stringify(names) === JSON.stringify(['g0', 'g1']), 'R-3 guests 名前配列=[g0,g1] (実際=' + JSON.stringify(names) + ')');
+
+  sess.destroy();
+  env.lobby.destroy();
+});
+
+// ----- R-4: returnToRoom() 後に、2 試合目の start() が成功し、roundsPlayed===2、新旧ゲスト両方を含む -----
+countGroup('R-4 returnToRoom 後 2 試合目 start / roundsPlayed===2 / 新旧ゲスト両方', function () {
+  var clk = { v: 0 };
+  var env = setup1Guest(clk, 4);
+  var sess1 = env.lobby.start(makeSettings(2));
+  check(sess1 !== null, 'R-4 1 回目 start 非 null');
+  check(env.lobby.roundsPlayed() === 1, 'R-4 1 回目後 roundsPlayed===1 (実際=' + env.lobby.roundsPlayed() + ')');
+
+  check(env.lobby.returnToRoom() === true, 'R-4 returnToRoom true');
+
+  // 新規ゲスト参加
+  var g1 = connectGuest(env.lobby.state().roomId, clk, 'g1');
+  stepJoinPhase(env.lobby, [env.g0, g1], clk, 200);
+  check(env.lobby.state().guests.length === 2, 'R-4 新規参加後 guests 2件');
+
+  // 2 試合目 start
+  LTS.rng.setSource(mulberry32(10));
+  var sess2 = env.lobby.start(makeSettings(3));
+  check(sess2 !== null, 'R-4 2 回目 start 非 null');
+  check(env.lobby.state().status === 'playing', 'R-4 2 回目 status=playing (実際=' + env.lobby.state().status + ')');
+  check(env.lobby.roundsPlayed() === 2, 'R-4 2 回目後 roundsPlayed===2 (実際=' + env.lobby.roundsPlayed() + ')');
+  var names = env.lobby.state().guests.map(function (g) { return g.name; });
+  check(JSON.stringify(names) === JSON.stringify(['g0', 'g1']), 'R-4 guests 名前配列=[g0,g1] (実際=' + JSON.stringify(names) + ')');
+  check(sess2.state.players[1].name === 'g0' && sess2.state.players[1].isHuman === true,
+    'R-4 2回目 players[1].name===g0 && isHuman===true (実際=' + String(sess2.state.players[1].name) + ',' + String(sess2.state.players[1].isHuman) + ')');
+  check(sess2.state.players[2].name === 'g1' && sess2.state.players[2].isHuman === true,
+    'R-4 2回目 players[2].name===g1 && isHuman===true (実際=' + String(sess2.state.players[2].name) + ',' + String(sess2.state.players[2].isHuman) + ')');
+
+  sess2.destroy();
+  env.lobby.destroy();
+});
+
+// ----- R-5: status が 'open' のときの returnToRoom() は false で、状態が変わらない（opening/failed/closed でも false） -----
+countGroup('R-5 open/opening/failed/closed では returnToRoom → false で状態不変', function () {
+
+  // open のとき
+  (function () {
+    var clk = { v: 0 };
+    var env = setup1Guest(clk, 5);
+    var before = JSON.stringify(env.lobby.state());
+    var ret = env.lobby.returnToRoom();
+    check(ret === false, 'R-5(a) open 時 returnToRoom===false (実際=' + ret + ')');
+    check(JSON.stringify(env.lobby.state()) === before, 'R-5(a) 状態不変');
+    env.lobby.destroy();
+  })();
+
+  // opening のとき（pump 前）
+  (function () {
+    var clk = { v: 0 };
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    check(lobby.state().status === 'opening', 'R-5(b) 直後 status=opening (実際=' + lobby.state().status + ')');
+    var ret = lobby.returnToRoom();
+    check(ret === false, 'R-5(b) opening 時 returnToRoom===false');
+    check(lobby.state().status === 'opening', 'R-5(b) 状態不変 opening');
+    lobby.destroy();
+  })();
+
+  // failed のとき（ネットワーク切断）
+  (function () {
+    var clk = { v: 0 };
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    check(lobby.state().status === 'open', 'R-5(c) 前提 status=open (実際=' + lobby.state().status + ')');
+    var hostPeer = fakepeer.net.peers[lobby.state().roomId];
+    check(hostPeer !== undefined, 'R-5(c) hostPeer 非 undefined');
+    hostPeer._emit('disconnected');
+    pump();
+    check(lobby.state().status === 'failed', 'R-5(c) 前提 status=failed (実際=' + lobby.state().status + ')');
+    var ret = lobby.returnToRoom();
+    check(ret === false, 'R-5(c) failed 時 returnToRoom===false');
+    check(lobby.state().status === 'failed', 'R-5(c) 状態不変 failed');
+    lobby.destroy();
+  })();
+
+  // closed のとき（destroy 後）
+  (function () {
+    var clk = { v: 0 };
+    var env = setup1Guest(clk, 6);
+    env.lobby.destroy();
+    check(env.lobby.state().status === 'closed', 'R-5(d) 前提 status=closed (実際=' + env.lobby.state().status + ')');
+    var ret = env.lobby.returnToRoom();
+    check(ret === false, 'R-5(d) closed 時 returnToRoom===false');
+    check(env.lobby.state().status === 'closed', 'R-5(d) 状態不変 closed');
+  })();
+});
+
+// ----- R-6: returnToRoom() 後に切断したゲストが、guests から消える -----
+countGroup('R-6 returnToRoom 後 切断ゲストが guests から消える', function () {
+  var clk = { v: 0 };
+  var env = setup1Guest(clk, 7);
+  var g1 = connectGuest(env.lobby.state().roomId, clk, 'g1');
+  stepJoinPhase(env.lobby, [env.g0, g1], clk, 200);
+  check(env.lobby.state().guests.length === 2, 'R-6 前提 guests 2件');
+
+  var sess = env.lobby.start(makeSettings(3));
+  check(sess !== null, 'R-6 start 非 null');
+
+  // g0 を切断（playing 中）
+  env.g0.conn.close();
+  pump();
+  check(env.lobby.state().guests.length === 2, 'R-6 切断直後はまだ guests 2件');
+
+  check(env.lobby.returnToRoom() === true, 'R-6 returnToRoom true');
+  var names = env.lobby.state().guests.map(function (g) { return g.name; });
+  check(JSON.stringify(names) === JSON.stringify(['g1']), 'R-6 guests 名前配列=[g1] (実際=' + JSON.stringify(names) + ')');
+
+  if (sess) { sess.destroy(); }
+  env.lobby.destroy();
+});
+
+// ----- R-7: returnToRoom() 後に destroy して、peerT / join が破棄される（二重破棄の例外が出ない） -----
+countGroup('R-7 returnToRoom 後 destroy で二重破棄例外なし', function () {
+  var clk = { v: 0 };
+  var env = setup1Guest(clk, 8);
+  var sess = env.lobby.start(makeSettings(2));
+  check(sess !== null, 'R-7 start 非 null');
+  check(env.lobby.returnToRoom() === true, 'R-7 returnToRoom true');
+
+  var ex = null;
+  try { env.lobby.destroy(); } catch (e) { ex = e; }
+  check(ex === null, 'R-7 1 回目の destroy 例外なし');
+  check(env.lobby.state().status === 'closed', 'R-7 destroy 後 status=closed (実際=' + env.lobby.state().status + ')');
+
+  // destroy 後に同じ部屋コードへの新規接続は受け付けられない（onOpen 未呼出 または onError）
+  var gNewConn2 = null;
+  var gNewErr2 = null;
+  LTS.peerlink.connect({
+    hostId: env.lobby.state().roomId,
+    Peer: FakePeer,
+    onOpen: function (conn) { gNewConn2 = conn; },
+    onError: function (e) { gNewErr2 = e; }
+  });
+  var wait2 = 0;
+  while (gNewConn2 === null && gNewErr2 === null && wait2 < 50) { pump(); wait2 = wait2 + 1; }
+  check(gNewConn2 === null, 'R-7 destroy 後 新規接続 onOpen 未呼出 (gNewConn2===' + String(gNewConn2 === null) + ')');
+  check(gNewErr2 !== null, 'R-7 destroy 後 新規接続 onError 呼出 (実際=' + JSON.stringify(gNewErr2) + ')');
+
+  ex = null;
+  try { env.lobby.destroy(); } catch (e) { ex = e; }
+  check(ex === null, 'R-7 2 回目の destroy 例外なし（二重破棄ガード）');
+
+  sess.destroy();
+});
+
+// ----- R-8: 試合後の部屋が維持される間、部屋コード(room code)が変わらない -----
+countGroup('R-8 部屋コードが returnToRoom 後も同一', function () {
+  var clk = { v: 0 };
+  var env = setup1Guest(clk, 9);
+  var roomId1 = env.lobby.state().roomId;
+  check(roomId1 !== null, 'R-8 roomId 非 null');
+
+  var sess = env.lobby.start(makeSettings(2));
+  check(sess !== null, 'R-8 start 非 null');
+  check(env.lobby.returnToRoom() === true, 'R-8 returnToRoom true');
+  check(env.lobby.state().roomId === roomId1, 'R-8 returnToRoom 後 roomId 不変');
+
+  // 再度 start しても roomId 不変
+  LTS.rng.setSource(mulberry32(11));
+  var sess2 = env.lobby.start(makeSettings(3));
+  check(sess2 !== null, 'R-8 2 回目 start 非 null');
+  check(env.lobby.state().roomId === roomId1, 'R-8 2 回目 start 後 roomId 不変');
+
+  sess2.destroy();
+  env.lobby.destroy();
+});
+
+// ============================================================
+// R-9 切断ゲスト後の returnToRoom で新規ゲストが参加できる
+// ============================================================
+countGroup('R-9 切断ゲスト後の returnToRoom で新規ゲスト参加', function () {
+  LTS.rng.setSource(mulberry32(1));
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'R-9 status=open (実際=' + lobby.state().status + ')');
+
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = connectGuest(lobby.state().roomId, clk, 'g1');
+  var steps = stepJoinPhase(lobby, [g0, g1], clk, 200);
+  check(g0.results.length === 1 && g0.results[0].ok === true, 'R-9 ゲスト0 join 成功');
+  check(g1.results.length === 1 && g1.results[0].ok === true, 'R-9 ゲスト1 join 成功');
+  check(lobby.state().guests.length === 2, 'R-9 前提 guests 2件 (実際=' + lobby.state().guests.length + ')');
+
+  var sess = lobby.start(makeSettings(3));
+  check(sess !== null, 'R-9 start 非 null');
+  check(lobby.state().status === 'playing', 'R-9 status=playing (実際=' + lobby.state().status + ')');
+
+  // 試合中に g0 が切断
+  g0.conn.close();
+  pump();
+  lobby.tick();
+  pump();
+  check(lobby.state().guests.length === 2, 'R-9 切断直後はまだ guests 2件 (実際=' + lobby.state().guests.length + ')');
+
+  // returnToRoom で切断済み g0 を guests から外す
+  check(lobby.returnToRoom() === true, 'R-9 returnToRoom true');
+  check(lobby.state().status === 'open', 'R-9 returnToRoom 後 status=open (実際=' + lobby.state().status + ')');
+
+  // lobby.tick() を進めて netjoin の表から切断済みピアを除去し、新規参加を受付可能にする
+  var flush = 0;
+  while (flush < 20) {
+    pump();
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    flush = flush + 1;
+  }
+  var namesAfterReturn = lobby.state().guests.map(function (g) { return g.name; });
+  check(JSON.stringify(namesAfterReturn) === JSON.stringify(['g1']), 'R-9 returnToRoom 後 guests 名前配列=[g1] (実際=' + JSON.stringify(namesAfterReturn) + ')');
+
+  // 新しいゲスト g2 が参加できる（results[0].ok===true）
+  var g2 = connectGuest(lobby.state().roomId, clk, 'g2');
+  var g2Ok = false;
+  var i = 0;
+  while (i < 200 && !g2Ok) {
+    pump();
+    lobby.tick();
+    if (g2.session) { g2.session.tick(); }
+    pump();
+    clk.v = clk.v + 33;
+    i = i + 1;
+    if (g2.results.length === 1 && g2.results[0].ok === true) { g2Ok = true; }
+  }
+  check(g2Ok, 'R-9 新規ゲスト g2 join 成功 (results[0].ok===true) (steps=' + i + ')');
+  var namesFinal = lobby.state().guests.map(function (g) { return g.name; });
+  check(JSON.stringify(namesFinal) === JSON.stringify(['g1', 'g2']), 'R-9 guests 名前配列=[g1,g2] (実際=' + JSON.stringify(namesFinal) + ')');
+
+  if (sess) { sess.destroy(); }
+  lobby.destroy();
 });
 
 // ============================================================
