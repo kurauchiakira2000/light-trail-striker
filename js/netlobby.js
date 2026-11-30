@@ -37,10 +37,12 @@ LTS.netlobby = (function () {
         var onKick = opts.onKick || function () { }; // 5-10b-3-3d-1: 未指定時は空関数（挙動を変えない）
         var Peer = opts.Peer; // TODO(type): peerlink 経由で注入される任意のコンストラクタ（PeerJS 非依存のため any）
         var peerOptions = opts.peerOptions; // TODO(type): peerlink へそのまま渡す任意のオプション（PeerJS 非依存のため any）
+        var getHostName = opts.getHostName; // 5-11d-2: ホスト名取得関数（未指定時は常に 'ホスト'）
         var status = 'opening';
         var roomId = null;
         var guests = [];
         var error = null;
+        var rosterLastKey = {}; // 5-11d-2: ゲストごとに最後に送った名簿のキー(JSON.stringify(names))
         var linkHandle = null;
         var peerT = null;
         var join = null;
@@ -107,6 +109,8 @@ LTS.netlobby = (function () {
                     // ゲストが受理されて状況が変われば古くなるため null に戻す。
                     error = null;
                     guests.push({ peerId: info.peerId, name: info.name });
+                    // 5-11d-2: 受理直後に最新の名簿を全ゲストへ送る（重複送信は sendRosters で抑制）
+                    sendRosters();
                     refreshState();
                     emitChange();
                 }
@@ -196,6 +200,18 @@ LTS.netlobby = (function () {
                 }
             }
             guests = newGuests;
+            // 5-11d-2: 記録は、ゲストが guests から消えたら、削除する（peerId は単調増加で再利用しない）
+            var next = {};
+            var k = 0;
+            while (k < newGuests.length) {
+                var pid2 = newGuests[k].peerId;
+                var prev = rosterLastKey[pid2];
+                if (prev !== undefined) {
+                    next[pid2] = prev;
+                }
+                k = k + 1;
+            }
+            rosterLastKey = next;
             if (changed) {
                 // 状態が古い error を持ったまま通知されないように、
                 // error = null を refreshState() より前に行う。
@@ -207,6 +223,63 @@ LTS.netlobby = (function () {
                 return true;
             }
             return false;
+        }
+        // 5-11d-2: ホスト名の整形。getHostName() を try/catch で呼び、例外・非文字列・
+        // checkName が不正と判定する名前は 'ホスト' にフォールバックする。
+        // checkName は { ok, reason, weight } を返し、正規化後の名前は返さないため、
+        // ok のときのみそのまま採用する。
+        function hostDisplayName() {
+            var raw;
+            try {
+                raw = getHostName !== undefined ? getHostName() : 'ホスト';
+            }
+            catch (e) {
+                return 'ホスト';
+            }
+            if (typeof raw !== 'string') {
+                return 'ホスト';
+            }
+            if (LTS.netutil && LTS.netutil.checkName) {
+                var nc = LTS.netutil.checkName(raw);
+                if (nc.ok) {
+                    return raw;
+                }
+            }
+            return 'ホスト';
+        }
+        // 5-11d-2: 名簿の作成。ホストが先頭、ゲストは参加順。
+        function makeRoster() {
+            var names = [hostDisplayName()];
+            var g = 0;
+            while (g < guests.length) {
+                names.push(guests[g].name);
+                g = g + 1;
+            }
+            return names;
+        }
+        // 5-11d-2: 名簿の送信。status==='open' のときだけ、前回とキーが異なるゲストへ送り、
+        // 記録を更新する。
+        function sendRosters() {
+            if (status !== 'open') {
+                return;
+            }
+            if (!peerT) {
+                return;
+            }
+            var names = makeRoster();
+            var key = JSON.stringify(names);
+            var g = 0;
+            while (g < guests.length) {
+                var peerId = guests[g].peerId;
+                if (rosterLastKey[peerId] !== key) {
+                    try {
+                        peerT.send(peerId, { type: 'roster', names: names.slice() });
+                    }
+                    catch (e) { }
+                    rosterLastKey[peerId] = key;
+                }
+                g = g + 1;
+            }
         }
         // 最初のリンク作成（開設開始）
         attempt = 0;
@@ -228,6 +301,8 @@ LTS.netlobby = (function () {
                 }
                 join.tick();
                 syncGuests();
+                // 5-11d-2: 変化があれば最新の名簿を全ゲストへ送る（重複送信は sendRosters で抑制）
+                sendRosters();
             },
             // TODO(type): settings は game/settings と同じ構造（netlobby では players と count のみ使用）
             start: function (settings) {
@@ -341,9 +416,16 @@ LTS.netlobby = (function () {
                 if (join) {
                     join.reopen();
                 }
+                // 5-11d-2: 切断済みのゲストを join の表から除くため tick を実行する
+                if (join) {
+                    join.tick();
+                }
                 status = 'open';
                 error = null;
                 syncGuests(); // 切断したゲストを guests から外す
+                // 5-11d-2: 名簿送信記録をクリアし、全員に名簿を再送する
+                rosterLastKey = {};
+                sendRosters();
                 refreshState();
                 emitChange();
                 return true;

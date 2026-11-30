@@ -1749,6 +1749,463 @@ countGroup('R-9 切断ゲスト後の returnToRoom で新規ゲスト参加', fu
 });
 
 // ============================================================
+// 段階5-11d-2: netlobby ホスト → ゲスト roster 送信
+// ============================================================
+
+// ゲスト側の低レイヤ接続ヘルパー（S-1〜S-10 用）。
+// peerlink.connect で接続し、peertransport.createClientTransport の onMessage で
+// すべての受信メッセージを記録する。hello を送って参加要求を出す。
+function rawGuest(roomId, clk, name, version) {
+  var guestConn = null;
+  LTS.peerlink.connect({
+    hostId: roomId,
+    Peer: FakePeer,
+    onOpen: function (conn) { guestConn = conn; },
+    onError: function (e) {}
+  });
+  var wait = 0;
+  while (guestConn === null && wait < 50) {
+    pump();
+    wait = wait + 1;
+  }
+  var transport = null;
+  var received = [];
+  if (guestConn !== null) {
+    transport = LTS.peertransport.createClientTransport({ conn: guestConn });
+    transport.onMessage(function (msg) {
+      received.push(msg);
+    });
+    transport.send({ type: 'hello', version: version !== undefined ? version : C.GAME_VERSION, name: name });
+  }
+  return { conn: guestConn, transport: transport, received: received };
+}
+
+// ロビーとゲストを step 進め、すべてのゲストが roster を 1 通以上受信するまで待つ。
+function waitRosters(lobby, guests, clk, maxSteps) {
+  var steps = 0;
+  while (steps < maxSteps) {
+    pump();
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    steps = steps + 1;
+    var done = true;
+    var g = 0;
+    while (g < guests.length) {
+      var has = false;
+      var r = 0;
+      while (r < guests[g].received.length) {
+        if (guests[g].received[r].type === 'roster') { has = true; break; }
+        r = r + 1;
+      }
+      if (!has) { done = false; break; }
+      g = g + 1;
+    }
+    if (done) { break; }
+  }
+  return steps;
+}
+
+// 受信した roster がすべて validate.checkDown を通ることを検査し、roster 件数を返す。
+function assertRostersValid(guests, label) {
+  var total = 0;
+  var g = 0;
+  while (g < guests.length) {
+    var r = 0;
+    while (r < guests[g].received.length) {
+      var msg = guests[g].received[r];
+      if (msg.type === 'roster') {
+        total = total + 1;
+        var bytes = JSON.stringify(msg).length;
+        var vr = LTS.validate.checkDown(msg, bytes);
+        check(vr.ok, label + ' roster checkDown ok (reason=' + vr.reason + ')');
+      }
+      r = r + 1;
+    }
+    g = g + 1;
+  }
+  return total;
+}
+
+function rosterOf(guest) {
+  return guest.received.filter(function (m) { return m.type === 'roster'; });
+}
+
+function lastRosterNames(guest) {
+  var msgs = rosterOf(guest);
+  if (msgs.length === 0) { return []; }
+  return msgs[msgs.length - 1].names;
+}
+
+// ============================================================
+// S-1 1 人目の参加後、そのゲストが roster([ホスト名, g0])を受け取る
+// ============================================================
+countGroup('S-1 1 人目の参加後 roster([ホスト,g0])', function () {
+  var clk = { v: 0 };
+  LTS.rng.setSource(mulberry32(1));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'S-1 status=open (実際=' + lobby.state().status + ')');
+
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  // lobby.tick() は呼ばずに pump のみで onAccept 経由の即時送付を確認する
+  var got = false;
+  var i = 0;
+  while (i < 50 && !got) {
+    pump();
+    if (rosterOf(g0).length >= 1) { got = true; }
+    i = i + 1;
+  }
+  check(got, 'S-1 g0 roster 受信 (onAccept 即時送付, tick 未使用)');
+
+  var rs = rosterOf(g0);
+  var firstNames = rs.map(function (m) { return m.names; });
+  check(JSON.stringify(firstNames) === JSON.stringify([['ホスト', 'g0']]), 'S-1 roster 名=[ホスト,g0] (実際=' + JSON.stringify(firstNames) + ')');
+  assertRostersValid([g0], 'S-1');
+  lobby.destroy();
+});
+
+// ============================================================
+// S-2 2 人目の参加後、両方のゲストが roster([ホスト, g0, g1])を受け取る。
+// 1 人目の受信履歴は、roster が合計 2 回(重複なし)。
+// バージョン不一致で拒否された接続は roster を受け取らない。
+// ============================================================
+countGroup('S-2 2 人目の参加後 roster([ホスト,g0,g1]) / 1人目2回 / 拒否peerはrosterなし', function () {
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRosters(lobby, [g0], clk, 200);
+  check(lobby.state().guests.length === 1, 'S-2 g0 後 guests 1件');
+
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  waitRosters(lobby, [g0, g1], clk, 200);
+  check(lobby.state().guests.length === 2, 'S-2 g1 後 guests 2件 (実際=' + lobby.state().guests.length + ')');
+
+  var r0 = rosterOf(g0);
+  var r1 = rosterOf(g1);
+  check(JSON.stringify(r0.map(function (m) { return m.names; })) === JSON.stringify([['ホスト', 'g0'], ['ホスト', 'g0', 'g1']]), 'S-2 g0 roster 履歴 (実際=' + JSON.stringify(r0.map(function (m) { return m.names; })) + ')');
+  check(JSON.stringify(r1.map(function (m) { return m.names; })) === JSON.stringify([['ホスト', 'g0', 'g1']]), 'S-2 g1 roster 履歴 (実際=' + JSON.stringify(r1.map(function (m) { return m.names; })) + ')');
+  assertRostersValid([g0, g1], 'S-2');
+
+  // バージョン不一致の接続は拒否され roster を受け取らない
+  var gBad = rawGuest(lobby.state().roomId, clk, 'bad', '9.9.9');
+  pump(); pump(); pump();
+  var badRs = rosterOf(gBad);
+  check(badRs.length === 0, 'S-2 バージョン不一致 peer は roster を受け取らない (受信=' + JSON.stringify(gBad.received.map(function (m) { return m.type; })) + ')');
+  lobby.destroy();
+});
+
+// ============================================================
+// S-3 変化がないまま lobby.tick() を何度も呼んでも、roster は増えない
+// ============================================================
+countGroup('S-3 変化なし tick 連呼で roster 増えない', function () {
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRosters(lobby, [g0], clk, 200);
+  var before = rosterOf(g0).length;
+  check(before === 1, 'S-3 初期 roster 1 件 (実際=' + before + ')');
+
+  var i = 0;
+  while (i < 10) {
+    pump();
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    i = i + 1;
+  }
+  var after = rosterOf(g0).length;
+  check(after === before, 'S-3 10 tick 後 roster 件数不変 (前=' + before + ' 後=' + after + ')');
+  assertRostersValid([g0], 'S-3');
+  lobby.destroy();
+});
+
+// ============================================================
+// S-4 ゲストが抜けると、残りのゲストが、更新された roster を受け取る
+// ============================================================
+countGroup('S-4 ゲスト離脱後 残りゲストに更新 roster', function () {
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  waitRosters(lobby, [g0, g1], clk, 200);
+  check(lobby.state().guests.length === 2, 'S-4 前提 guests 2件');
+
+  var before1 = rosterOf(g1).length;
+  check(before1 === 1, 'S-4 g1 初期 roster 1 件');
+
+  g0.conn.close();
+  pump();
+  lobby.tick();
+  pump();
+  clk.v = clk.v + 33;
+  check(lobby.state().guests.length === 1, 'S-4 g0 切断後 guests 1件 (実際=' + lobby.state().guests.length + ')');
+
+  var after1 = rosterOf(g1).length;
+  check(after1 === before1 + 1, 'S-4 g1 に更新 roster 追加 (前=' + before1 + ' 後=' + after1 + ')');
+  check(JSON.stringify(lastRosterNames(g1)) === JSON.stringify(['ホスト', 'g1']), 'S-4 g1 最終 roster 名=[ホスト,g1] (実際=' + JSON.stringify(lastRosterNames(g1)) + ')');
+  assertRostersValid([g1], 'S-4');
+  lobby.destroy();
+});
+
+// ============================================================
+// S-5 getHostName が空文字、制御文字入り、長すぎる文字列、例外、非文字列を返す場合は
+// 仕様どおりの名前になる。ホスト名が変わると、roster が再送される
+// ============================================================
+countGroup('S-5 getHostName の整形と変更時再送', function () {
+  var clk = { v: 0 };
+  var hostName = 'ホストA';
+  var throwFlag = false;
+  var getHostName = function () {
+    if (throwFlag) { throw new Error('hostName error'); }
+    return hostName;
+  };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    getHostName: getHostName,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRosters(lobby, [g0], clk, 200);
+  check(JSON.stringify(lastRosterNames(g0)) === JSON.stringify(['ホストA', 'g0']), 'S-5 初期 [ホストA,g0] (実際=' + JSON.stringify(lastRosterNames(g0)) + ')');
+
+  hostName = '';
+  throwFlag = false;
+  pump(); lobby.tick(); pump(); clk.v = clk.v + 33;
+  check(JSON.stringify(lastRosterNames(g0)) === JSON.stringify(['ホスト', 'g0']), 'S-5 空文字 → ホスト (実際=' + JSON.stringify(lastRosterNames(g0)) + ')');
+  check(LTS.validate.checkDown({ type: 'roster', names: lastRosterNames(g0) }, JSON.stringify({ type: 'roster', names: lastRosterNames(g0) }).length).ok, 'S-5 空文字フォールバック roster checkDown ok');
+
+  hostName = 'a\u0001b';
+  pump(); lobby.tick(); pump(); clk.v = clk.v + 33;
+  check(JSON.stringify(lastRosterNames(g0)) === JSON.stringify(['ホスト', 'g0']), 'S-5 制御文字 → ホスト (実際=' + JSON.stringify(lastRosterNames(g0)) + ')');
+  check(LTS.validate.checkDown({ type: 'roster', names: lastRosterNames(g0) }, JSON.stringify({ type: 'roster', names: lastRosterNames(g0) }).length).ok, 'S-5 制御文字フォールバック roster checkDown ok');
+
+  hostName = 'x'.repeat(100);
+  pump(); lobby.tick(); pump(); clk.v = clk.v + 33;
+  check(JSON.stringify(lastRosterNames(g0)) === JSON.stringify(['ホスト', 'g0']), 'S-5 長すぎ → ホスト (実際=' + JSON.stringify(lastRosterNames(g0)) + ')');
+  check(LTS.validate.checkDown({ type: 'roster', names: lastRosterNames(g0) }, JSON.stringify({ type: 'roster', names: lastRosterNames(g0) }).length).ok, 'S-5 長すぎフォールバック roster checkDown ok');
+
+  throwFlag = true;
+  pump(); lobby.tick(); pump(); clk.v = clk.v + 33;
+  check(JSON.stringify(lastRosterNames(g0)) === JSON.stringify(['ホスト', 'g0']), 'S-5 例外 → ホスト (実際=' + JSON.stringify(lastRosterNames(g0)) + ')');
+  check(LTS.validate.checkDown({ type: 'roster', names: lastRosterNames(g0) }, JSON.stringify({ type: 'roster', names: lastRosterNames(g0) }).length).ok, 'S-5 例外フォールバック roster checkDown ok');
+  throwFlag = false;
+
+  hostName = 123;
+  pump(); lobby.tick(); pump(); clk.v = clk.v + 33;
+  check(JSON.stringify(lastRosterNames(g0)) === JSON.stringify(['ホスト', 'g0']), 'S-5 非文字列 → ホスト (実際=' + JSON.stringify(lastRosterNames(g0)) + ')');
+  check(LTS.validate.checkDown({ type: 'roster', names: lastRosterNames(g0) }, JSON.stringify({ type: 'roster', names: lastRosterNames(g0) }).length).ok, 'S-5 非文字列フォールバック roster checkDown ok');
+
+  var beforeCount = rosterOf(g0).length;
+  hostName = 'ホストB';
+  pump(); lobby.tick(); pump(); clk.v = clk.v + 33;
+  var afterCount = rosterOf(g0).length;
+  check(afterCount === beforeCount + 1, 'S-5 ホスト名変更で再送 (前=' + beforeCount + ' 後=' + afterCount + ')');
+  check(JSON.stringify(lastRosterNames(g0)) === JSON.stringify(['ホストB', 'g0']), 'S-5 変更後 [ホストB,g0] (実際=' + JSON.stringify(lastRosterNames(g0)) + ')');
+
+  lobby.destroy();
+});
+
+// ============================================================
+// S-6 status が 'playing' の間は、roster を送らない
+// ============================================================
+countGroup('S-6 playing 中は roster を送らない', function () {
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRosters(lobby, [g0], clk, 200);
+  var before = rosterOf(g0).length;
+  check(before === 1, 'S-6 参加後 roster 1 件 (実際=' + before + ')');
+
+  LTS.rng.setSource(mulberry32(1));
+  var sess = lobby.start(makeSettings(2));
+  check(sess !== null, 'S-6 start 非 null');
+  check(lobby.state().status === 'playing', 'S-6 status=playing (実際=' + lobby.state().status + ')');
+
+  var i = 0;
+  while (i < 10) {
+    pump();
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    i = i + 1;
+  }
+  var after = rosterOf(g0).length;
+  check(after === before, 'S-6 playing 中 10 tick 後 roster 件数不変 (前=' + before + ' 後=' + after + ')');
+
+  sess.destroy();
+  lobby.destroy();
+});
+
+// ============================================================
+// S-7 returnToRoom 後、残っている全員に roster が再送される。
+// roster の内容は、新しいゲスト参加後に更新される
+// ============================================================
+countGroup('S-7 returnToRoom 後 全員に再送 / 新規参加で更新', function () {
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 3,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  waitRosters(lobby, [g0, g1], clk, 200);
+  check(lobby.state().guests.length === 2, 'S-7 前提 guests 2件');
+
+  var g0Rosters0 = rosterOf(g0).length;
+  var g1Rosters0 = rosterOf(g1).length;
+  // g0 は g0 参加時に ['ホスト,g0]、g1 参加時に ['ホスト,g0,g1] を受け取るため 2 件
+  check(g0Rosters0 === 2, 'S-7 g0 初期 roster 2 件 (実際=' + g0Rosters0 + ')');
+  check(g1Rosters0 === 1, 'S-7 g1 初期 roster 1 件');
+
+  LTS.rng.setSource(mulberry32(2));
+  var sess = lobby.start(makeSettings(3));
+  check(sess !== null, 'S-7 start 非 null');
+  check(lobby.returnToRoom() === true, 'S-7 returnToRoom true');
+  check(lobby.state().status === 'open', 'S-7 returnToRoom 後 status=open');
+
+  pump();
+  var g0Rosters1 = rosterOf(g0).length;
+  var g1Rosters1 = rosterOf(g1).length;
+  check(g0Rosters1 === g0Rosters0 + 1, 'S-7 g0 returnToRoom で再送 (前=' + g0Rosters0 + ' 後=' + g0Rosters1 + ')');
+  check(g1Rosters1 === g1Rosters0 + 1, 'S-7 g1 returnToRoom で再送 (前=' + g1Rosters0 + ' 後=' + g1Rosters1 + ')');
+  check(JSON.stringify(lastRosterNames(g0)) === JSON.stringify(['ホスト', 'g0', 'g1']), 'S-7 g0 再送後名=[ホスト,g0,g1] (実際=' + JSON.stringify(lastRosterNames(g0)) + ')');
+
+  var g2 = rawGuest(lobby.state().roomId, clk, 'g2');
+  waitRosters(lobby, [g0, g1, g2], clk, 200);
+  check(lobby.state().guests.length === 3, 'S-7 g2 後 guests 3件 (実際=' + lobby.state().guests.length + ')');
+  var g2Rs = rosterOf(g2);
+  check(JSON.stringify(g2Rs.map(function (m) { return m.names; })) === JSON.stringify([['ホスト', 'g0', 'g1', 'g2']]), 'S-7 g2 roster 履歴 (実際=' + JSON.stringify(g2Rs.map(function (m) { return m.names; })) + ')');
+  assertRostersValid([g0, g1, g2], 'S-7');
+
+  if (sess) { sess.destroy(); }
+  lobby.destroy();
+});
+
+// ============================================================
+// S-9 (R-9 の派生) maxGuests=2、g0/g1 が参加、start、試合中に g0 が切断、
+// returnToRoom()、そのあと lobby.tick() を呼ばずに(returnToRoom 内の join.tick だけで)g2 が参加できる
+// ============================================================
+countGroup('S-9 returnToRoom 内の join.tick だけで新規ゲスト参加', function () {
+  LTS.rng.setSource(mulberry32(1));
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'S-9 status=open (実際=' + lobby.state().status + ')');
+
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  waitRosters(lobby, [g0, g1], clk, 200);
+  check(lobby.state().guests.length === 2, 'S-9 前提 guests 2件 (実際=' + lobby.state().guests.length + ')');
+
+  var sess = lobby.start(makeSettings(3));
+  check(sess !== null, 'S-9 start 非 null');
+  check(lobby.state().status === 'playing', 'S-9 status=playing (実際=' + lobby.state().status + ')');
+
+  g0.conn.close();
+  pump();
+  lobby.tick();
+  pump();
+  clk.v = clk.v + 33;
+  check(lobby.state().guests.length === 2, 'S-9 切断直後はまだ guests 2件 (実際=' + lobby.state().guests.length + ')');
+
+  check(lobby.returnToRoom() === true, 'S-9 returnToRoom true');
+  check(lobby.state().status === 'open', 'S-9 returnToRoom 後 status=open');
+  check(lobby.state().guests.length === 1, 'S-9 returnToRoom 後 guests 1件 (実際=' + lobby.state().guests.length + ')');
+
+  var g2 = rawGuest(lobby.state().roomId, clk, 'g2');
+  var g2Ok = false;
+  var i = 0;
+  while (i < 200 && !g2Ok) {
+    pump();
+    pump();
+    clk.v = clk.v + 33;
+    i = i + 1;
+    var j = 0;
+    while (j < g2.received.length) {
+      if (g2.received[j].type === 'welcome') { g2Ok = true; break; }
+      j = j + 1;
+    }
+  }
+  check(g2Ok, 'S-9 新規ゲスト g2 join 成功 (welcome 受信) (steps=' + i + ')');
+  check(lobby.state().guests.length === 2, 'S-9 g2 後 guests 2件 (実際=' + lobby.state().guests.length + ')');
+  var names = lobby.state().guests.map(function (g) { return g.name; });
+  check(JSON.stringify(names) === JSON.stringify(['g1', 'g2']), 'S-9 guests 名=[g1,g2] (実際=' + JSON.stringify(names) + ')');
+
+  if (sess) { sess.destroy(); }
+  lobby.destroy();
+});
+
+// ============================================================
+// S-10 getHostName 未指定のとき、roster の先頭は 'ホスト'
+// ============================================================
+countGroup('S-10 getHostName 未指定で roster 先頭は ホスト', function () {
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRosters(lobby, [g0], clk, 200);
+  var rs = rosterOf(g0);
+  check(JSON.stringify(rs.map(function (m) { return m.names; })) === JSON.stringify([['ホスト', 'g0']]), 'S-10 roster 履歴 (実際=' + JSON.stringify(rs.map(function (m) { return m.names; })) + ')');
+  assertRostersValid([g0], 'S-10');
+  lobby.destroy();
+});
+
+// ============================================================
 // サマリー
 // ============================================================
 console.log('検証項目数=' + checked + ' 違反=' + violations);

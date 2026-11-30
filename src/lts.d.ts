@@ -707,6 +707,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     peerOptions?: any;                  // peerlink にそのまま渡す
     random?: () => number;              // 既定 Math.random。部屋 ID 生成用。LTS.rng は使わない
     now?: () => number;                 // 既定 Date.now。netjoin と netsession に渡す
+    getHostName?: () => string;         // 5-11d-2: ホスト名の取得。未指定時は常に 'ホスト' を返す
     onChange?: (s: NetHostLobbyState) => void;
     onEvent?: (ev: GameEvent, frame: number) => void;   // netsession.createHost にそのまま渡す（5-10b-3-3d-1）
     onKick?: (peerId: number, ids: number[]) => void;   // netsession.createHost にそのまま渡す（5-10b-3-3d-1）
