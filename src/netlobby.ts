@@ -581,11 +581,19 @@ LTS.netlobby = (function () {
 
     var destroyed: boolean = false;
     var taken: boolean = false; // takeMatch 後に true。true の間は lobby.tick() が guest.tick() を呼ばず、MatchHandle が駆動する。
+    // 5-11e-1: ゲストが最後に受信した名簿・startNotice
+    var roster: string[] = [];
+    var startNoticeSec: number | null = null;
+    var lastRosterJson: string | null = null;
+    // 5-11e-1: 新しい init が届いたら startNoticeSec を null に戻すための前回値
+    var lastInitCount: number = 0;
 
     var currentState: LTS.NetGuestLobbyState = {
       status: status,
       roomId: roomId,
-      error: error
+      error: error,
+      roster: roster,
+      startNoticeSec: startNoticeSec
     };
 
     function emitChange(): void {
@@ -599,7 +607,9 @@ LTS.netlobby = (function () {
       currentState = {
         status: status,
         roomId: roomId,
-        error: error
+        error: error,
+        roster: roster.slice(),
+        startNoticeSec: startNoticeSec
       };
     }
 
@@ -645,7 +655,23 @@ LTS.netlobby = (function () {
           refreshState();
           emitChange();
         },
-        onEvent: onEvent
+        onEvent: onEvent,
+        // 5-11e-1: ロビーメッセージ（roster / startNotice）の受信
+        onLobbyMessage: function (msg: { type: 'startNotice'; sec: number } | { type: 'roster'; names: string[] }): void {
+          if (destroyed) { return; }
+          if (msg.type === 'roster') {
+            var json = JSON.stringify(msg.names);
+            if (json === lastRosterJson) { return; }
+            roster = msg.names.slice();
+            lastRosterJson = json;
+            refreshState();
+            emitChange();
+          } else if (msg.type === 'startNotice') {
+            startNoticeSec = msg.sec;
+            refreshState();
+            emitChange();
+          }
+        }
       });
       status = 'joining';
       refreshState();
@@ -723,6 +749,16 @@ LTS.netlobby = (function () {
             status = gst;
             refreshState();
             emitChange();
+          }
+          // 5-11e-1: 新しい init が届いたら startNoticeSec を null に戻す（taken の間は tick そのものを呼ばないためここでは監視しない）。
+          var cl2 = guest.client();
+          if (cl2 !== null && cl2.initCount > lastInitCount) {
+            lastInitCount = cl2.initCount;
+            if (startNoticeSec !== null) {
+              startNoticeSec = null;
+              refreshState();
+              emitChange();
+            }
           }
         }
       },

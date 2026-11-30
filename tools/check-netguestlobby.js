@@ -157,7 +157,8 @@ countGroup('GL-1 成功の流れ', function () {
     statuses.push(gl.results[i].status);
     i = i + 1;
   }
-  check(JSON.stringify(statuses) === JSON.stringify(['joining', 'waiting']),
+  // 3 つ目の waiting は、roster 受信による通知
+  check(JSON.stringify(statuses) === JSON.stringify(['joining', 'waiting', 'waiting']),
     'GL-1 onChange 列=[' + JSON.stringify(statuses) + ']');
 
   check(hostLobby.state().guests.length === 1, 'GL-1 ホスト guests 1件 (実際=' + hostLobby.state().guests.length + ')');
@@ -212,7 +213,8 @@ countGroup('GL-1b 既定 version で参加成功', function () {
     statuses.push(versionResults[i].status);
     i = i + 1;
   }
-  check(JSON.stringify(statuses) === JSON.stringify(['joining', 'waiting']),
+  // 3 つ目の waiting は、roster 受信による通知
+  check(JSON.stringify(statuses) === JSON.stringify(['joining', 'waiting', 'waiting']),
     'GL-1b onChange 列=[' + JSON.stringify(statuses) + ']');
 
   check(hostLobby.state().guests.length === 1, 'GL-1b ホスト guests 1件 (実際=' + hostLobby.state().guests.length + ')');
@@ -1938,7 +1940,272 @@ countGroup('L-12 yourIds', function () {
 });
 
 // ============================================================
-// サマリー
+// 段階5-11e-1: ゲストロビー roster/startNotice 受信
+// ============================================================
+
+// ホストロビーとゲストロビーを FakePeer でつなぎ、ゲストが waiting になるまで進める
+function connectGuestToHost(hostLobby, clk, name, maxSteps) {
+  pump(); pump();
+  var roomId = hostLobby.state().roomId;
+  check(roomId !== null, 'host roomId 非 null');
+  var gl = createGuestLobby(roomId, clk, name);
+  var steps = waitUntilWaiting(hostLobby, gl.lobby, clk, maxSteps);
+  return { hostLobby: hostLobby, gl: gl, roomId: roomId, steps: steps };
+}
+
+// G-1 参加直後: ゲストロビーの state().roster が ['ホスト', 自分の名前] になる。startNoticeSec は null
+countGroup('G-1 参加直後 roster/startNotice', function () {
+  var clk = { v: 0 };
+  var hostLobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  var cx = connectGuestToHost(hostLobby, clk, 'g0', 200);
+  check(cx.gl.lobby.state().status === 'waiting', 'G-1 ゲスト status=waiting (実際=' + cx.gl.lobby.state().status + ')');
+  check(JSON.stringify(cx.gl.lobby.state().roster) === JSON.stringify(['ホスト', 'g0']),
+    'G-1 roster=[\\\"ホスト\\\",\\\"g0\\\"] (実際=' + JSON.stringify(cx.gl.lobby.state().roster) + ')');
+  check(cx.gl.lobby.state().startNoticeSec === null, 'G-1 startNoticeSec===null');
+  cx.hostLobby.destroy();
+  cx.gl.lobby.destroy();
+});
+
+// G-2 2 人目のゲストが参加すると、1 人目の state().roster が [ホスト, g0, g1] に更新される。
+// onChange が、roster の変化で呼ばれる（同じ内容で、2 回呼ばれない）
+countGroup('G-2 2 人目参加で roster 更新', function () {
+  var clk = { v: 0 };
+  var hostLobby = LTS.netlobby.createHostLobby({
+    maxGuests: 3,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var roomId = hostLobby.state().roomId;
+  check(roomId !== null, 'G-2 host roomId 非 null');
+
+  var gl0 = createGuestLobby(roomId, clk, 'g0');
+  var steps0 = waitUntilWaiting(hostLobby, gl0.lobby, clk, 200);
+  check(gl0.lobby.state().status === 'waiting', 'G-2 g0 waiting');
+  check(JSON.stringify(gl0.lobby.state().roster) === JSON.stringify(['ホスト', 'g0']),
+    'G-2 g0 初回 roster=[\\\"ホスト\\\",\\\"g0\\\"] (実際=' + JSON.stringify(gl0.lobby.state().roster) + ')');
+
+  var gl1 = createGuestLobby(roomId, clk, 'g1');
+  var steps1 = waitUntilWaiting(hostLobby, gl1.lobby, clk, 200);
+  check(gl1.lobby.state().status === 'waiting', 'G-2 g1 waiting');
+
+  var updated = false;
+  var i = 0;
+  while (i < 100 && !updated) {
+    pump();
+    hostLobby.tick();
+    gl0.lobby.tick();
+    gl1.lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    i++;
+    if (JSON.stringify(gl0.lobby.state().roster) === JSON.stringify(['ホスト', 'g0', 'g1'])) {
+      updated = true;
+    }
+  }
+  check(updated, 'G-2 g0 roster 更新 (steps=' + i + ')');
+  check(JSON.stringify(gl0.lobby.state().roster) === JSON.stringify(['ホスト', 'g0', 'g1']),
+    'G-2 g0 roster=[\\\"ホスト\\\",\\\"g0\\\",\\\"g1\\\"] (実際=' + JSON.stringify(gl0.lobby.state().roster) + ')');
+
+  var onChangeCountBefore = gl0.results.length;
+  var j = 0;
+  while (j < 20) {
+    pump();
+    hostLobby.tick();
+    gl0.lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    j++;
+  }
+  check(gl0.results.length === onChangeCountBefore, 'G-2 同一内容で onChange 追加なし (before=' + onChangeCountBefore + ' after=' + gl0.results.length + ')');
+
+  hostLobby.destroy();
+  gl0.lobby.destroy();
+  gl1.lobby.destroy();
+});
+
+// G-3 ホストが requestStart すると、ゲストの state().startNoticeSec===5。onChange が呼ばれる
+countGroup('G-3 requestStart で startNotice', function () {
+  var clk = { v: 0 };
+  var hostLobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  var cx = connectGuestToHost(hostLobby, clk, 'g0', 200);
+  check(cx.gl.lobby.state().status === 'waiting', 'G-3 ゲスト waiting');
+
+  var changeCountBefore = cx.gl.results.length;
+
+  check(hostLobby.requestStart(makeSettings(2)) === true, 'G-3 requestStart true');
+  pump();
+  check(cx.gl.lobby.state().startNoticeSec === 5, 'G-3 startNoticeSec===5 (実際=' + String(cx.gl.lobby.state().startNoticeSec) + ')');
+  check(cx.gl.results.length === changeCountBefore + 1, 'G-3 onChange 呼ばれた (before=' + changeCountBefore + ' after=' + cx.gl.results.length + ')');
+
+  cx.hostLobby.destroy();
+  cx.gl.lobby.destroy();
+});
+
+// G-4 ゲストが抜けると、残りのゲストの roster が更新される
+countGroup('G-4 ゲスト離脱で roster 更新', function () {
+  var clk = { v: 0 };
+  var hostLobby = LTS.netlobby.createHostLobby({
+    maxGuests: 3,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var roomId = hostLobby.state().roomId;
+  check(roomId !== null, 'G-4 host roomId 非 null');
+
+  var gl0 = createGuestLobby(roomId, clk, 'g0');
+  waitUntilWaiting(hostLobby, gl0.lobby, clk, 200);
+  check(gl0.lobby.state().status === 'waiting', 'G-4 g0 waiting');
+
+  var gl1 = createGuestLobby(roomId, clk, 'g1');
+  waitUntilWaiting(hostLobby, gl1.lobby, clk, 200);
+  check(gl1.lobby.state().status === 'waiting', 'G-4 g1 waiting');
+
+  check(JSON.stringify(gl0.lobby.state().roster) === JSON.stringify(['ホスト', 'g0', 'g1']),
+    'G-4 g0 初回 roster (実際=' + JSON.stringify(gl0.lobby.state().roster) + ')');
+
+  gl0.lobby.destroy();
+  pump();
+  hostLobby.tick();
+  pump();
+
+  var updated = false;
+  var i = 0;
+  while (i < 100 && !updated) {
+    pump();
+    hostLobby.tick();
+    gl1.lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    i++;
+    if (JSON.stringify(gl1.lobby.state().roster) === JSON.stringify(['ホスト', 'g1'])) {
+      updated = true;
+    }
+  }
+  check(updated, 'G-4 g1 roster 更新 (steps=' + i + ')');
+  check(JSON.stringify(gl1.lobby.state().roster) === JSON.stringify(['ホスト', 'g1']),
+    'G-4 g1 roster=[\\\"ホスト\\\",\\\"g1\\\"] (実際=' + JSON.stringify(gl1.lobby.state().roster) + ')');
+
+  hostLobby.destroy();
+  gl1.lobby.destroy();
+});
+
+// G-5 destroy 後に roster メッセージが届いても、state が変わらない（onChange も呼ばれない）
+countGroup('G-5 destroy 後は roster 変更なし', function () {
+  var clk = { v: 0 };
+  var hostLobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  var cx = connectGuestToHost(hostLobby, clk, 'g0', 200);
+  check(cx.gl.lobby.state().status === 'waiting', 'G-5 ゲスト waiting');
+  check(JSON.stringify(cx.gl.lobby.state().roster) === JSON.stringify(['ホスト', 'g0']),
+    'G-5 初回 roster (実際=' + JSON.stringify(cx.gl.lobby.state().roster) + ')');
+
+  cx.gl.lobby.destroy();
+  check(cx.gl.lobby.state().status === 'closed', 'G-5 destroy 後 status=closed (実際=' + cx.gl.lobby.state().status + ')');
+  // destroy 後は roster と startNoticeSec は最後の値のまま（状態の形だけ守る）
+  check(JSON.stringify(cx.gl.lobby.state().roster) === JSON.stringify(['ホスト', 'g0']),
+    'G-5 destroy 後 roster は最後の値を保持 (実際=' + JSON.stringify(cx.gl.lobby.state().roster) + ')');
+  check(cx.gl.lobby.state().startNoticeSec === null, 'G-5 destroy 後 startNoticeSc=null');
+
+  var onChangeCountBefore = cx.gl.results.length;
+
+  var i = 0;
+  while (i < 20) {
+    pump();
+    hostLobby.tick();
+    cx.gl.lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    i++;
+  }
+
+  check(cx.gl.lobby.state().status === 'closed', 'G-5 roster 送信後も status=closed (実際=' + cx.gl.lobby.state().status + ')');
+  check(JSON.stringify(cx.gl.lobby.state().roster) === JSON.stringify(['ホスト', 'g0']),
+    'G-5 roster 送信後も roster は最後の値を保持');
+  check(cx.gl.lobby.state().startNoticeSec === null, 'G-5 roster 送信後も startNoticeSc=null');
+  check(cx.gl.results.length === onChangeCountBefore, 'G-5 destroy 後 onChange 件数不変 (before=' + onChangeCountBefore + ' after=' + cx.gl.results.length + ')');
+
+  hostLobby.destroy();
+});
+
+// G-6 新しい init（2 試合目の開始）が届くと startNoticeSec が null に戻る
+countGroup('G-6 init で startNoticeSec 初期化', function () {
+  var clk = { v: 0 };
+  LTS.rng.setSource(mulberry32(5));
+  var hostLobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  var cx = connectGuestToHost(hostLobby, clk, 'g0', 200);
+  check(cx.gl.lobby.state().status === 'waiting', 'G-6 ゲスト waiting');
+
+  check(hostLobby.requestStart(makeSettings(2)) === true, 'G-6 requestStart true');
+  pump();
+  check(cx.gl.lobby.state().startNoticeSec === 5, 'G-6 startNoticeSec===5 (実際=' + String(cx.gl.lobby.state().startNoticeSec) + ')');
+
+  var launched = false;
+  var i = 0;
+  while (i < 500 && !launched) {
+    pump();
+    hostLobby.tick();
+    pump();
+    cx.gl.lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    i++;
+    if (hostLobby.state().status === 'playing') { launched = true; }
+  }
+  check(launched, 'G-6 launch 完了 (steps=' + i + ')');
+  check(hostLobby.state().status === 'playing', 'G-6 host status=playing');
+
+  var sess = hostLobby.takeSession();
+  check(sess !== null, 'G-6 takeSession() 非 null');
+
+  var initReceived = false;
+  var j = 0;
+  while (j < 200 && !initReceived) {
+    pump();
+    sess.tick();
+    pump();
+    cx.gl.lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    j++;
+    if (cx.gl.lobby.state().startNoticeSec === null) { initReceived = true; }
+  }
+  check(initReceived, 'G-6 startNoticeSec が null に戻った (j=' + j + ')');
+  check(cx.gl.lobby.state().startNoticeSec === null, 'G-6 startNoticeSec===null');
+
+  if (sess) { sess.destroy(); }
+  cx.hostLobby.destroy();
+  cx.gl.lobby.destroy();
+});
+
 console.log('検証項目数=' + checked + ' 違反=' + violations);
 if (violations === 0) {
   console.log('✔ netguestlobby OK');

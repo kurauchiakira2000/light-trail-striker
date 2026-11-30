@@ -49,6 +49,9 @@ LTS.match = (function () {
     function createGuest(guest, opts) {
         var resultShown = false;
         var readInput = opts && opts.readInput;
+        // ownsGuest: 未指定または true なら MatchHandle.destroy() で guest.destroy() を呼ぶ。
+        // false なら destroy() は何もしない（guest の破棄は呼び出し側が行う）。
+        var ownsGuest = !(opts && opts.ownsGuest === false);
         return {
             kind: 'guest',
             canPause: false,
@@ -91,7 +94,9 @@ LTS.match = (function () {
             },
             resultShown: function () { return resultShown; },
             markResultShown: function () { resultShown = true; },
-            destroy: function () { guest.destroy(); }
+            destroy: function () { if (ownsGuest) {
+                guest.destroy();
+            } }
         };
     }
     // ホスト試合用ハンドルを作成する。

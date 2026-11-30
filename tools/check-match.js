@@ -692,6 +692,79 @@ countGroup('M-7 ゲスト linkState===\'kicked\'', function () {
   }
 });
 
+
+// ============================================================
+// M-8 GuestMatchOptions.ownsGuest
+// ============================================================
+countGroup('M-8 GuestMatchOptions.ownsGuest', function () {
+
+  // ゲストを playing にまで進める共通ヘルパー（このグループ内でのみ使用）
+  function guestToPlaying(env) {
+    var loops = 0;
+    while (loops < 200 && env.guests[0].guest.status() !== 'playing') {
+      stepMatch(env);
+      env.clk.v += 33;
+      loops++;
+    }
+    return env.guests[0].guest.status() === 'playing';
+  }
+
+  // (a) ownsGuest 未指定 → destroy() で guest.destroy() を呼ぶ（従来どおり）
+  (function () {
+    LTS.rng.setSource(mulberry32(30 * 100 + 3));
+    var env = setupHostSide();
+    addGuest(env, 'g0');
+    stepJoin(env);
+    stepJoin(env);
+    startMatch(env, [[1]]);
+    check(guestToPlaying(env), 'M-8a ゲスト playing に到達');
+    var guest = env.guests[0].guest;
+    var handle = LTS.match.createGuest(guest); // ownsGuest 未指定（既定 true）
+    handle.destroy();
+    check(guest.status() === 'destroyed', 'M-8a 未指定 destroy 後 guest.status()==="destroyed" (実際=' + guest.status() + ')');
+  })();
+
+  // (b) ownsGuest === true → 同じく guest.destroy() を呼ぶ
+  (function () {
+    LTS.rng.setSource(mulberry32(31 * 100 + 3));
+    var env = setupHostSide();
+    addGuest(env, 'g0');
+    stepJoin(env);
+    stepJoin(env);
+    startMatch(env, [[1]]);
+    check(guestToPlaying(env), 'M-8b ゲスト playing に到達');
+    var guest = env.guests[0].guest;
+    var handle = LTS.match.createGuest(guest, { ownsGuest: true });
+    handle.destroy();
+    check(guest.status() === 'destroyed', 'M-8b ownsGuest=true destroy 後 guest.status()==="destroyed" (実際=' + guest.status() + ')');
+  })();
+
+  // (c) ownsGuest === false → destroy() は guest.destroy() を呼ばない
+  //     guest.status() は destroy 前と同じで、guest.tick() が動作し続ける。
+  //     続けて guest.destroy() で destroyed になる。
+  (function () {
+    LTS.rng.setSource(mulberry32(32 * 100 + 3));
+    var env = setupHostSide();
+    addGuest(env, 'g0');
+    stepJoin(env);
+    stepJoin(env);
+    startMatch(env, [[1]]);
+    check(guestToPlaying(env), 'M-8c ゲスト playing に到達');
+    var guest = env.guests[0].guest;
+    var handle = LTS.match.createGuest(guest, { ownsGuest: false });
+    handle.destroy();
+    check(guest.status() === 'playing', 'M-8c ownsGuest=false destroy 後 guest.status() 不変 (実際=' + guest.status() + ')');
+    // guest.tick() が従来どおり動作する（例外にならず、状態が進む）
+    var ex = null;
+    try { guest.tick(); } catch (e) { ex = e; }
+    check(ex === null, 'M-8c ownsGuest=false destroy 後 guest.tick() 例外なし');
+    check(guest.status() === 'playing', 'M-8c ownsGuest=false tick 後も status===playing (実際=' + guest.status() + ')');
+    // 続けて guest.destroy() で destroyed になる
+    guest.destroy();
+    check(guest.status() === 'destroyed', 'M-8c ownsGuest=false guest.destroy() 後 status==="destroyed"');
+  })();
+});
+
 console.log('検証項目数=' + checked + ' 違反=' + violations);
 if (violations === 0) {
   console.log('✔ MatchHandle OK');

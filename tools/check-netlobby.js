@@ -56,6 +56,18 @@ function makeSettings(count) {
   return { count: count, showPersonality: false, players: players };
 }
 
+// sess が null のときは空配列。players の {name, isHuman} のコピー配列を返す（null 参照を避けるため）。
+function playersOf(sess) {
+  if (sess === null) { return []; }
+  return sess.state.players.map(function (p) { return { name: p.name, isHuman: p.isHuman }; });
+}
+
+// lobby.state().guests の {peerId, name} コピー配列を返す（null 参照を避けるため）。
+function guestsOf(lobby) {
+  var s = lobby.state();
+  return s.guests.map(function (g) { return { peerId: g.peerId, name: g.name }; });
+}
+
 // ゲスト側を接続して join まで完了させる（P-11 パターン：peerlink.connect + createClientTransport + netsession.createGuest）
 function connectGuest(lobbyRoomId, clk, name, version) {
   var guestConn = null;
@@ -2276,9 +2288,14 @@ countGroup('T-1 requestStart 成功', function () {
   check(lobby.startCountdown() === 5, 'T-1 startCountdown()===5 (実際=' + lobby.startCountdown() + ')');
   check(JSON.stringify(startNoticesOf(g0)) === JSON.stringify([{ sec: 5 }]), 'T-1 g0 startNotice 履歴=[{sec:5}] (実際=' + JSON.stringify(g0.received.filter(function (m) { return m.type === 'startNotice'; })) + ')');
   check(lobby.takeSession() === null, 'T-1 takeSession()===null 予告中');
-  // 受信した startNotice は validate.checkDown を通る（T グループ内 1 回）
-  var bytes = JSON.stringify({ type: 'startNotice', sec: 5 }).length;
-  check(LTS.validate.checkDown({ type: 'startNotice', sec: 5 }, bytes).ok, 'T-1 startNotice checkDown ok');
+  // 受信した startNotice は validate.checkDown を通る（T グループ内 1 回。g0.received から実際に受信したメッセージを使用）
+  var snRaw = g0.received.filter(function (m) { return m.type === 'startNotice'; });
+  check(snRaw.length >= 1, 'T-1 g0 startNotice 受信あり (実際=' + JSON.stringify(snRaw) + ')');
+  if (snRaw.length >= 1) {
+    var m = snRaw[0];
+    var bytes = JSON.stringify(m).length;
+    check(LTS.validate.checkDown(m, bytes).ok, 'T-1 startNotice checkDown ok (実受信 sec=' + m.sec + ')');
+  }
   // 予告中に別ゲストが参加できる（welcome を受信）
   var g1 = connectGuest(lobby.state().roomId, clk, 'g1');
   var g1Ok = false;
@@ -2346,7 +2363,7 @@ countGroup('T-2 期限の境界', function () {
   while (gNewConn === null && gNewErr === null && wait < 50) { pump(); wait = wait + 1; }
   check(gNewConn === null, 'T-2 新規接続 onOpen 未呼出 (gNewConn===' + String(gNewConn === null) + ')');
   check(gNewErr !== null && gNewErr.type === 'closed', 'T-2 新規接続 onError type=closed (実際=' + JSON.stringify(gNewErr) + ')');
-  sess.destroy();
+  if (sess) { sess.destroy(); }
   lobby.destroy();
 });
 
@@ -2436,7 +2453,7 @@ countGroup('T-3 条件エラー', function () {
     check(lobby2.state().error === 'not-open', 'T-3c-playing error=not-open (実際=' + String(lobby2.state().error) + ')');
     check(lobby2.state().status === 'playing', 'T-3c-playing status は playing のまま');
     check(lobby2.state().guests.length === 1, 'T-3c-playing guests 不変');
-    sessB.destroy();
+    if (sessB) { sessB.destroy(); }
     lobby2.destroy();
   }
   // (d) destroy 後 → closed
@@ -2514,8 +2531,9 @@ countGroup('T-4 予告中に参加したゲスト', function () {
   check(lobby.state().status === 'playing', 'T-4 期限後 status=playing (実際=' + lobby.state().status + ' steps=' + steps + ')');
   var sess = lobby.takeSession();
   check(sess !== null, 'T-4 takeSession() 非 null');
-  check(sess.state.players[2].name === 'g1' && sess.state.players[2].isHuman === true, 'T-4 players[2].name===g1 && isHuman===true (実際=' + String(sess.state.players[2].name) + ',' + String(sess.state.players[2].isHuman) + ')');
-  sess.destroy();
+  var p2 = playersOf(sess)[2];
+  check(p2 !== undefined && p2.name === 'g1' && p2.isHuman === true, 'T-4 players[2].name===g1 && isHuman===true (実際=' + JSON.stringify(p2) + ')');
+  if (sess) { sess.destroy(); }
   lobby.destroy();
 });
 
@@ -2547,14 +2565,15 @@ countGroup('T-5 予告中に 1 人が抜け 1 人が残る', function () {
   lobby.tick();
   pump();
   check(lobby.state().guests.length === 1, 'T-5 g0 切断後 guests 1件 (実際=' + lobby.state().guests.length + ')');
-  check(lobby.state().guests[0].name === 'g1', 'T-5 残りは g1');
+  check(guestsOf(lobby).length === 1 && guestsOf(lobby)[0].name === 'g1', 'T-5 残りは g1');
   // 期限に到達：残った 1 人で試合開始
   var steps = waitPlaying(clk, lobby, 1000);
   check(lobby.state().status === 'playing', 'T-5 期限後 status=playing (実際=' + lobby.state().status + ' steps=' + steps + ')');
   var sess = lobby.takeSession();
   check(sess !== null, 'T-5 takeSession() 非 null');
-  check(sess.state.players[1].name === 'g1' && sess.state.players[1].isHuman === true, 'T-5 players[1].name===g1 && isHuman===true (実際=' + String(sess.state.players[1].name) + ',' + String(sess.state.players[1].isHuman) + ')');
-  sess.destroy();
+  var p1 = playersOf(sess)[1];
+  check(p1 !== undefined && p1.name === 'g1' && p1.isHuman === true, 'T-5 players[1].name===g1 && isHuman===true (実際=' + JSON.stringify(p1) + ')');
+  if (sess) { sess.destroy(); }
   lobby.destroy();
 });
 
@@ -2702,7 +2721,7 @@ countGroup('T-9 startCountdown の値', function () {
   check(lobby.startCountdown() === null, 'T-9 playing 時 null');
   var sess = lobby.takeSession();
   check(sess !== null, 'T-9 takeSession() 非 null');
-  sess.destroy();
+  if (sess) { sess.destroy(); }
   lobby.destroy();
 });
 
@@ -2817,8 +2836,8 @@ countGroup('T-11 2 試合目', function () {
   check(lobby.roundsPlayed() === 2, 'T-11 2回目 roundsPlayed===2 (実際=' + lobby.roundsPlayed() + ')');
   var sess2 = lobby.takeSession();
   check(sess2 !== null, 'T-11 2回目 takeSession() 非 null');
-  sess1.destroy();
-  sess2.destroy();
+  if (sess1) { sess1.destroy(); }
+  if (sess2) { sess2.destroy(); }
   lobby.destroy();
 });
 

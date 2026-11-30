@@ -752,6 +752,10 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     status: 'connecting' | 'joining' | 'waiting' | 'playing' | 'failed' | 'closed';
     roomId: string | null;
     error: string | null;
+    // 5-11e-1: ゲストが最後に受信した名簿（未受信なら []）
+    roster: string[];
+    // 5-11e-1: ゲストが最後に受信した startNotice の sec（なければ null）
+    startNoticeSec: number | null;
   }
   interface NetGuestLobby {
     state(): NetGuestLobbyState;
@@ -790,7 +794,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     markResultShown(): void;
     destroy(): void;
   }
-  interface GuestMatchOptions { readInput?: () => RelInput; }
+  interface GuestMatchOptions { readInput?: () => RelInput; ownsGuest?: boolean; }
   interface MatchModule {
     createLocal(session: GameSession): MatchHandle;
     createGuest(guest: NetGuestSession, opts?: GuestMatchOptions): MatchHandle;

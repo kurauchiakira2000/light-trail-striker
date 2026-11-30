@@ -57,6 +57,9 @@ LTS.match = (function () {
   function createGuest(guest: LTS.NetGuestSession, opts?: LTS.GuestMatchOptions): LTS.MatchHandle {
     var resultShown = false;
     var readInput = opts && opts.readInput;
+    // ownsGuest: 未指定または true なら MatchHandle.destroy() で guest.destroy() を呼ぶ。
+    // false なら destroy() は何もしない（guest の破棄は呼び出し側が行う）。
+    var ownsGuest = !(opts && opts.ownsGuest === false);
 
     return {
       kind: 'guest',
@@ -98,7 +101,7 @@ LTS.match = (function () {
       },
       resultShown: function (): boolean { return resultShown; },
       markResultShown: function (): void { resultShown = true; },
-      destroy: function (): void { guest.destroy(); }
+      destroy: function (): void { if (ownsGuest) { guest.destroy(); } }
     };
   }
 
