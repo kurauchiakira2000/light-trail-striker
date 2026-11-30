@@ -2038,15 +2038,20 @@ countGroup('S-5 getHostName の整形と変更時再送', function () {
 });
 
 // ============================================================
-// S-6 status が 'playing' の間は、roster を送らない
+// S-6 試合中（playing）にホスト名が変わっても roster を送らない
+//    returnToRoom 後は新しいホスト名の roster が再送される
+//    変異 M-3b（tick 先頭の早期リターンと sendRosters の status ガードを両方外す）で失敗すること
 // ============================================================
-countGroup('S-6 playing 中は roster を送らない', function () {
+countGroup('S-6 playing 中は roster を送らない / returnToRoom で再送', function () {
   var clk = { v: 0 };
+  var hostName = 'ホストA';
+  var getHostName = function () { return hostName; };
   var lobby = LTS.netlobby.createHostLobby({
     maxGuests: 2,
     now: function () { return clk.v; },
     random: function () { return 0; },
     Peer: FakePeer,
+    getHostName: getHostName,
     onChange: function () {}
   });
   pump(); pump();
@@ -2060,6 +2065,8 @@ countGroup('S-6 playing 中は roster を送らない', function () {
   check(sess !== null, 'S-6 start 非 null');
   check(lobby.state().status === 'playing', 'S-6 status=playing (実際=' + lobby.state().status + ')');
 
+  // 試合中にホスト名を変え、tick を 10 回回しても roster は増えない
+  hostName = 'ホストB';
   var i = 0;
   while (i < 10) {
     pump();
@@ -2069,7 +2076,15 @@ countGroup('S-6 playing 中は roster を送らない', function () {
     i = i + 1;
   }
   var after = rosterOf(g0).length;
-  check(after === before, 'S-6 playing 中 10 tick 後 roster 件数不変 (前=' + before + ' 後=' + after + ')');
+  check(after === before, 'S-6 playing 中 ホスト名変更後 10 tick roster 件数不変 (前=' + before + ' 後=' + after + ')');
+
+  // returnToRoom 後は新しいホスト名の roster が再送される
+  check(lobby.returnToRoom() === true, 'S-6 returnToRoom true');
+  check(lobby.state().status === 'open', 'S-6 returnToRoom 後 status=open');
+  pump();
+  var after2 = rosterOf(g0).length;
+  check(after2 === after + 1, 'S-6 returnToRoom で再送 (前=' + after + ' 後=' + after2 + ')');
+  check(JSON.stringify(lastRosterNames(g0)) === JSON.stringify(['ホストB', 'g0']), 'S-6 再送後名=[ホストB,g0] (実際=' + JSON.stringify(lastRosterNames(g0)) + ')');
 
   sess.destroy();
   lobby.destroy();
@@ -2202,6 +2217,608 @@ countGroup('S-10 getHostName 未指定で roster 先頭は ホスト', function 
   var rs = rosterOf(g0);
   check(JSON.stringify(rs.map(function (m) { return m.names; })) === JSON.stringify([['ホスト', 'g0']]), 'S-10 roster 履歴 (実際=' + JSON.stringify(rs.map(function (m) { return m.names; })) + ')');
   assertRostersValid([g0], 'S-10');
+  lobby.destroy();
+});
+
+// ============================================================
+// 段階5-11d-3: netlobby ホスト → 開始予告 (requestStart / takeSession / startCountdown)
+// 5 秒の開始予告つきの開始。1 試合目の start()（即時）は従来どおり。
+// ============================================================
+
+// startNotice の受信履歴を {sec: n} の配列にして返す
+function startNoticesOf(guest) {
+  return guest.received.filter(function (m) { return m.type === 'startNotice'; }).map(function (m) { return { sec: m.sec }; });
+}
+
+// 予告終了（status==='playing'）になるまで tick を回す（startAt 越えで launch される）。
+function waitPlaying(clk, lobby, maxSteps) {
+  var i = 0;
+  while (lobby.state().status !== 'playing' && i < maxSteps) {
+    pump();
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    i = i + 1;
+  }
+  return i;
+}
+
+// ============================================================
+// T-1 requestStart 成功
+// ============================================================
+countGroup('T-1 requestStart 成功', function () {
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'T-1 status=open');
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var g0Joined = false;
+  var w = 0;
+  while (!g0Joined && w < 50) {
+    pump();
+    if (lobby.state().guests.length === 1) { g0Joined = true; }
+    w = w + 1;
+  }
+  check(g0Joined, 'T-1 g0 join 処理');
+  pump();
+
+  var settings = makeSettings(2);
+  var ret = lobby.requestStart(settings);
+  check(ret === true, 'T-1 requestStart true');
+  pump(); // startNotice 配送
+  check(lobby.state().status === 'starting', 'T-1 status=starting (実際=' + lobby.state().status + ')');
+  check(lobby.startCountdown() === 5, 'T-1 startCountdown()===5 (実際=' + lobby.startCountdown() + ')');
+  check(JSON.stringify(startNoticesOf(g0)) === JSON.stringify([{ sec: 5 }]), 'T-1 g0 startNotice 履歴=[{sec:5}] (実際=' + JSON.stringify(g0.received.filter(function (m) { return m.type === 'startNotice'; })) + ')');
+  check(lobby.takeSession() === null, 'T-1 takeSession()===null 予告中');
+  // 受信した startNotice は validate.checkDown を通る（T グループ内 1 回）
+  var bytes = JSON.stringify({ type: 'startNotice', sec: 5 }).length;
+  check(LTS.validate.checkDown({ type: 'startNotice', sec: 5 }, bytes).ok, 'T-1 startNotice checkDown ok');
+  // 予告中に別ゲストが参加できる（welcome を受信）
+  var g1 = connectGuest(lobby.state().roomId, clk, 'g1');
+  var g1Ok = false;
+  var i = 0;
+  while (i < 60 && !g1Ok) {   // 60 ステップ＝1980ms < 5000ms（予告中）
+    pump();
+    lobby.tick();
+    if (g1.session) { g1.session.tick(); }
+    pump();
+    clk.v = clk.v + 33;
+    i = i + 1;
+    if (g1.results.length === 1 && g1.results[0].ok === true) { g1Ok = true; }
+  }
+  check(g1Ok, 'T-1 予告中 g1 welcome 受信 (steps=' + i + ')');
+  lobby.destroy();
+});
+
+// ============================================================
+// T-2 期限の境界（startAt 1ms 前 / ちょうど）
+// ============================================================
+countGroup('T-2 期限の境界', function () {
+  var clk = { v: 0 };
+  LTS.rng.setSource(mulberry32(1));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var w = 0;
+  while (lobby.state().guests.length < 1 && w < 50) { pump(); w = w + 1; }
+  pump();
+  var settings = makeSettings(2);
+  check(lobby.requestStart(settings) === true, 'T-2 requestStart true');
+  pump();
+  check(lobby.state().status === 'starting', 'T-2 status=starting');
+  check(lobby.startCountdown() === 5, 'T-2 startCountdown()===5');
+  check(lobby.takeSession() === null, 'T-2 takeSession()===null 予告中');
+  // startAt の 1ms 前
+  clk.v = 4999;
+  pump(); lobby.tick(); pump();
+  check(lobby.state().status === 'starting', 'T-2 1ms 前 status=starting');
+  check(lobby.takeSession() === null, 'T-2 1ms 前 takeSession()===null');
+  // startAt ちょうど
+  clk.v = 5000;
+  pump(); lobby.tick(); pump();
+  check(lobby.state().status === 'playing', 'T-2 期限後 status=playing (実際=' + lobby.state().status + ')');
+  check(lobby.roundsPlayed() === 1, 'T-2 roundsPlayed===1 (実際=' + lobby.roundsPlayed() + ')');
+  var sess = lobby.takeSession();
+  check(sess !== null, 'T-2 takeSession() 1 回目非 null');
+  check(lobby.takeSession() === null, 'T-2 takeSession() 2 回目 null');
+  // launch 後は新規接続が拒否される（lock の確認、R-2 と同様）
+  var gNewConn = null;
+  var gNewErr = null;
+  LTS.peerlink.connect({
+    hostId: lobby.state().roomId,
+    Peer: FakePeer,
+    onOpen: function (conn) { gNewConn = conn; },
+    onError: function (e) { gNewErr = e; }
+  });
+  var wait = 0;
+  while (gNewConn === null && gNewErr === null && wait < 50) { pump(); wait = wait + 1; }
+  check(gNewConn === null, 'T-2 新規接続 onOpen 未呼出 (gNewConn===' + String(gNewConn === null) + ')');
+  check(gNewErr !== null && gNewErr.type === 'closed', 'T-2 新規接続 onError type=closed (実際=' + JSON.stringify(gNewErr) + ')');
+  sess.destroy();
+  lobby.destroy();
+});
+
+// ============================================================
+// T-3 条件エラー（no-guests / too-many-guests / not-open / closed）
+// ============================================================
+countGroup('T-3 条件エラー', function () {
+  // (a) ゲスト 0 人 → no-guests
+  {
+    var clk = { v: 0 };
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var ret = lobby.requestStart(makeSettings(4));
+    check(ret === false, 'T-3a requestStart false (ゲスト0人)');
+    check(lobby.state().status === 'open', 'T-3a status は open のまま');
+    check(lobby.state().error === 'no-guests', 'T-3a error=no-guests (実際=' + String(lobby.state().error) + ')');
+    check(lobby.state().guests.length === 0, 'T-3a guests 0 のまま');
+    check(lobby.takeSession() === null, 'T-3a takeSession()===null');
+    lobby.destroy();
+  }
+  // (b) ゲスト 1 人で count=1 → too-many-guests
+  {
+    var clk = { v: 0 };
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+    var w = 0;
+    while (lobby.state().guests.length < 1 && w < 50) { pump(); w = w + 1; }
+    pump();
+    var ret = lobby.requestStart(makeSettings(1));
+    check(ret === false, 'T-3b requestStart false (人数不足)');
+    check(lobby.state().status === 'open', 'T-3b status は open のまま');
+    check(lobby.state().error === 'too-many-guests', 'T-3b error=too-many-guests (実際=' + String(lobby.state().error) + ')');
+    check(lobby.state().guests.length === 1, 'T-3b guests 1 のまま');
+    check(lobby.takeSession() === null, 'T-3b takeSession()===null');
+    check(startNoticesOf(g0).length === 0, 'T-3b startNotice 送信なし');
+    lobby.destroy();
+  }
+  // (c) status!=='open' → not-open（opening 直後と playing 中）
+  {
+    // opening 直後
+    var clk = { v: 0 };
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    var ret = lobby.requestStart(makeSettings(4));
+    check(ret === false, 'T-3c-opening requestStart false');
+    check(lobby.state().error === 'not-open', 'T-3c-opening error=not-open (実際=' + String(lobby.state().error) + ')');
+    check(lobby.state().status === 'opening', 'T-3c-opening status は opening のまま');
+    lobby.destroy();
+    // playing 中
+    var clk2 = { v: 0 };
+    var lobby2 = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk2.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var g0b = rawGuest(lobby2.state().roomId, clk2, 'g0');
+    var w2 = 0;
+    while (lobby2.state().guests.length < 1 && w2 < 50) { pump(); w2 = w2 + 1; }
+    pump();
+    LTS.rng.setSource(mulberry32(2));
+    var sessB = lobby2.start(makeSettings(2));
+    check(sessB !== null, 'T-3c-playing start 成功');
+    check(lobby2.state().status === 'playing', 'T-3c-playing status=playing');
+    var ret2 = lobby2.requestStart(makeSettings(4));
+    check(ret2 === false, 'T-3c-playing requestStart false');
+    check(lobby2.state().error === 'not-open', 'T-3c-playing error=not-open (実際=' + String(lobby2.state().error) + ')');
+    check(lobby2.state().status === 'playing', 'T-3c-playing status は playing のまま');
+    check(lobby2.state().guests.length === 1, 'T-3c-playing guests 不変');
+    sessB.destroy();
+    lobby2.destroy();
+  }
+  // (d) destroy 後 → closed
+  {
+    var clk = { v: 0 };
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var g0d = rawGuest(lobby.state().roomId, clk, 'g0');
+    var wd = 0;
+    while (lobby.state().guests.length < 1 && wd < 50) { pump(); wd = wd + 1; }
+    pump();
+    lobby.destroy();
+    check(lobby.state().status === 'closed', 'T-3d 前提 status=closed');
+    var ret = lobby.requestStart(makeSettings(4));
+    check(ret === false, 'T-3d requestStart false (destroy 後)');
+    check(lobby.state().error === 'closed', 'T-3d error=closed (実際=' + String(lobby.state().error) + ')');
+    check(lobby.state().status === 'closed', 'T-3d status は closed のまま');
+    check(lobby.state().guests.length === 1, 'T-3d guests 不変');
+    check(lobby.takeSession() === null, 'T-3d takeSession()===null');
+    lobby.tick();
+    pump();
+    check(lobby.takeSession() === null, 'T-3d tick 後 takeSession()===null');
+    check(lobby.state().status === 'closed', 'T-3d tick 後 状態不変');
+  }
+});
+
+// ============================================================
+// T-4 予告中に参加したゲスト（g1 は 2.5 秒後参加 → startNotice {sec:3}）
+// ============================================================
+countGroup('T-4 予告中に参加したゲスト', function () {
+  var clk = { v: 0 };
+  LTS.rng.setSource(mulberry32(3));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 3,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var w = 0;
+  while (lobby.state().guests.length < 1 && w < 50) { pump(); w = w + 1; }
+  pump();
+  var settings = makeSettings(3);
+  check(lobby.requestStart(settings) === true, 'T-4 requestStart true');
+  pump();
+  check(JSON.stringify(startNoticesOf(g0)) === JSON.stringify([{ sec: 5 }]), 'T-4 g0 startNotice=[{sec:5}] (実際=' + JSON.stringify(startNoticesOf(g0)) + ')');
+  // 2.5 秒後に g1 が参加
+  clk.v = 2500;
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  var g1Joined = false;
+  w = 0;
+  while (!g1Joined && w < 50) {
+    pump();
+    lobby.tick();
+    pump();
+    if (lobby.state().guests.length >= 2) { g1Joined = true; }
+    w = w + 1;
+  }
+  check(g1Joined, 'T-4 g1 join 処理');
+  pump();
+  check(JSON.stringify(startNoticesOf(g1)) === JSON.stringify([{ sec: 3 }]), 'T-4 g1 startNotice=[{sec:3}] (実際=' + JSON.stringify(startNoticesOf(g1)) + ')');
+  check(g1.received.filter(function (m) { return m.type === 'roster'; }).length >= 1, 'T-4 g1 roster 受信');
+  // g0 は追加の startNotice を受け取らない
+  check(JSON.stringify(startNoticesOf(g0)) === JSON.stringify([{ sec: 5 }]), 'T-4 g0 startNotice 追加なし (実際=' + JSON.stringify(startNoticesOf(g0)) + ')');
+  // 期限に到達して試合開始
+  var steps = waitPlaying(clk, lobby, 1000);
+  check(lobby.state().status === 'playing', 'T-4 期限後 status=playing (実際=' + lobby.state().status + ' steps=' + steps + ')');
+  var sess = lobby.takeSession();
+  check(sess !== null, 'T-4 takeSession() 非 null');
+  check(sess.state.players[2].name === 'g1' && sess.state.players[2].isHuman === true, 'T-4 players[2].name===g1 && isHuman===true (実際=' + String(sess.state.players[2].name) + ',' + String(sess.state.players[2].isHuman) + ')');
+  sess.destroy();
+  lobby.destroy();
+});
+
+// ============================================================
+// T-5 予告中に 1 人が抜け、1 人が残る
+// ============================================================
+countGroup('T-5 予告中に 1 人が抜け 1 人が残る', function () {
+  var clk = { v: 0 };
+  LTS.rng.setSource(mulberry32(4));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  var w = 0;
+  while (lobby.state().guests.length < 2 && w < 50) { pump(); w = w + 1; }
+  pump();
+  var settings = makeSettings(3);
+  check(lobby.requestStart(settings) === true, 'T-5 requestStart true');
+  pump();
+  // g0 が抜ける
+  g0.conn.close();
+  pump();
+  lobby.tick();
+  pump();
+  check(lobby.state().guests.length === 1, 'T-5 g0 切断後 guests 1件 (実際=' + lobby.state().guests.length + ')');
+  check(lobby.state().guests[0].name === 'g1', 'T-5 残りは g1');
+  // 期限に到達：残った 1 人で試合開始
+  var steps = waitPlaying(clk, lobby, 1000);
+  check(lobby.state().status === 'playing', 'T-5 期限後 status=playing (実際=' + lobby.state().status + ' steps=' + steps + ')');
+  var sess = lobby.takeSession();
+  check(sess !== null, 'T-5 takeSession() 非 null');
+  check(sess.state.players[1].name === 'g1' && sess.state.players[1].isHuman === true, 'T-5 players[1].name===g1 && isHuman===true (実際=' + String(sess.state.players[1].name) + ',' + String(sess.state.players[1].isHuman) + ')');
+  sess.destroy();
+  lobby.destroy();
+});
+
+// ============================================================
+// T-6 予告中に全員が抜けた場合
+// ============================================================
+countGroup('T-6 予告中に全員が抜けた場合', function () {
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var w = 0;
+  while (lobby.state().guests.length < 1 && w < 50) { pump(); w = w + 1; }
+  pump();
+  var settings = makeSettings(2);
+  check(lobby.requestStart(settings) === true, 'T-6 requestStart true');
+  pump();
+  g0.conn.close();
+  pump();
+  lobby.tick();
+  pump();
+  check(lobby.state().guests.length === 0, 'T-6 guests 0 (実際=' + lobby.state().guests.length + ')');
+  var roundsBefore = lobby.roundsPlayed();
+  // 期限の tick
+  clk.v = 5000;
+  pump(); lobby.tick(); pump();
+  check(lobby.state().status === 'open', 'T-6 期限後 status=open (実際=' + lobby.state().status + ')');
+  check(lobby.state().error === 'no-guests', 'T-6 error=no-guests (実際=' + String(lobby.state().error) + ')');
+  check(lobby.takeSession() === null, 'T-6 takeSession()===null');
+  check(lobby.roundsPlayed() === roundsBefore, 'T-6 roundsPlayed 変わらず (実際=' + lobby.roundsPlayed() + ')');
+  // その後、新しいゲストが参加でき、もう一度 requestStart できる
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  pump();
+  var w2 = 0;
+  while (lobby.state().guests.length < 1 && w2 < 50) { pump(); lobby.tick(); pump(); w2 = w2 + 1; }
+  check(lobby.state().guests.length === 1, 'T-6 新規ゲスト参加後 guests 1');
+  pump();
+  check(lobby.requestStart(makeSettings(2)) === true, 'T-6 再 requestStart true');
+  check(lobby.state().status === 'starting', 'T-6 再 requestStart 後 status=starting');
+  lobby.destroy();
+});
+
+// ============================================================
+// T-7 予告中の requestStart と start() は false/null（not-open）、2 回目の startNotice なし
+// ============================================================
+countGroup('T-7 予告中の requestStart と start()', function () {
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var w = 0;
+  while (lobby.state().guests.length < 1 && w < 50) { pump(); w = w + 1; }
+  pump();
+  var settings = makeSettings(2);
+  check(lobby.requestStart(settings) === true, 'T-7 1回目の requestStart true');
+  pump();
+  check(lobby.state().status === 'starting', 'T-7 status=starting');
+  var snBefore = JSON.stringify(startNoticesOf(g0));
+  check(snBefore === JSON.stringify([{ sec: 5 }]), 'T-7 1回目の startNotice=[{sec:5}]');
+  // 2 回目の requestStart
+  check(lobby.requestStart(settings) === false, 'T-7 2回目の requestStart false');
+  check(lobby.state().error === 'not-open', 'T-7 error=not-open (実際=' + String(lobby.state().error) + ')');
+  check(lobby.state().status === 'starting', 'T-7 status 起動中のまま');
+  // start()
+  var sess = lobby.start(settings);
+  check(sess === null, 'T-7 start() null');
+  check(lobby.state().error === 'not-open', 'T-7 start 後 error=not-open');
+  // startNotice 追加なし
+  var snAfter = JSON.stringify(startNoticesOf(g0));
+  check(snAfter === snBefore, 'T-7 startNotice 2 回目送信なし (履歴一致)');
+  lobby.destroy();
+});
+
+// ============================================================
+// T-8 予告中の destroy（例外なし / その後 tick でも何も起きない）
+// ============================================================
+countGroup('T-8 予告中の destroy', function () {
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var w = 0;
+  while (lobby.state().guests.length < 1 && w < 50) { pump(); w = w + 1; }
+  pump();
+  check(lobby.requestStart(makeSettings(2)) === true, 'T-8 requestStart true');
+  pump();
+  var ex = null;
+  try { lobby.destroy(); } catch (e) { ex = e; }
+  check(ex === null, 'T-8 destroy 例外なし');
+  check(lobby.state().status === 'closed', 'T-8 destroy 後 status=closed');
+  lobby.tick();
+  pump();
+  check(lobby.takeSession() === null, 'T-8 takeSession()===null');
+  check(lobby.state().status === 'closed', 'T-8 tick 後 状態不変');
+});
+
+// ============================================================
+// T-9 startCountdown の値（5 / 3 / 1 / null）
+// ============================================================
+countGroup('T-9 startCountdown の値', function () {
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var w = 0;
+  while (lobby.state().guests.length < 1 && w < 50) { pump(); w = w + 1; }
+  pump();
+  check(lobby.startCountdown() === null, 'T-9 open 時 null');
+  check(lobby.requestStart(makeSettings(2)) === true, 'T-9 requestStart true');
+  pump();
+  check(lobby.startCountdown() === 5, 'T-9 開始直後 5');
+  clk.v = 2500;
+  pump(); lobby.tick(); pump();
+  check(lobby.startCountdown() === 3, 'T-9 2.5 秒後 3');
+  clk.v = 4500;
+  pump(); lobby.tick(); pump();
+  check(lobby.startCountdown() === 1, 'T-9 4.5 秒後 1');
+  clk.v = 5000;
+  pump(); lobby.tick(); pump();
+  check(lobby.state().status === 'playing', 'T-9 期限後 playing');
+  check(lobby.startCountdown() === null, 'T-9 playing 時 null');
+  var sess = lobby.takeSession();
+  check(sess !== null, 'T-9 takeSession() 非 null');
+  sess.destroy();
+  lobby.destroy();
+});
+
+// ============================================================
+// T-10 start() 直後は takeSession()===null / noticeSec 検証（不正値は 5 / 3 は 3）
+// ============================================================
+countGroup('T-10 start() 直後 / noticeSec 検証', function () {
+  // (a) start() 直後は takeSession() === null
+  {
+    var clk = { v: 0 };
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+    var w = 0;
+    while (lobby.state().guests.length < 1 && w < 50) { pump(); w = w + 1; }
+    pump();
+    LTS.rng.setSource(mulberry32(5));
+    var sess = lobby.start(makeSettings(2));
+    check(sess !== null, 'T-10a start 非 null');
+    check(lobby.state().status === 'playing', 'T-10a status=playing');
+    check(lobby.takeSession() === null, 'T-10a takeSession()===null');
+    sess.destroy();
+    lobby.destroy();
+  }
+  // (b) noticeSec の不正値（0, 61, 1.5, NaN, '5'）は既定の 5
+  [0, 61, 1.5, NaN, '5'].forEach(function (bad) {
+    var clk = { v: 0 };
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      noticeSec: bad,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+    var w = 0;
+    while (lobby.state().guests.length < 1 && w < 50) { pump(); w = w + 1; }
+    pump();
+    check(lobby.requestStart(makeSettings(2)) === true, 'T-10b requestStart true (noticeSec=' + String(bad) + ')');
+    pump();
+    check(lobby.startCountdown() === 5, 'T-10b startCountdown()===5 (noticeSec=' + String(bad) + ')');
+    check(JSON.stringify(startNoticesOf(g0)) === JSON.stringify([{ sec: 5 }]), 'T-10b startNotice sec===5 (noticeSec=' + String(bad) + ') (実際=' + JSON.stringify(startNoticesOf(g0)) + ')');
+    lobby.destroy();
+  });
+  // (c) noticeSec=3
+  {
+    var clk = { v: 0 };
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      noticeSec: 3,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+    var w = 0;
+    while (lobby.state().guests.length < 1 && w < 50) { pump(); w = w + 1; }
+    pump();
+    check(lobby.requestStart(makeSettings(2)) === true, 'T-10c requestStart true');
+    pump();
+    check(lobby.startCountdown() === 3, 'T-10c startCountdown()===3');
+    check(JSON.stringify(startNoticesOf(g0)) === JSON.stringify([{ sec: 3 }]), 'T-10c startNotice sec===3 (実際=' + JSON.stringify(startNoticesOf(g0)) + ')');
+    lobby.destroy();
+  }
+});
+
+// ============================================================
+// T-11 2 試合目（returnToRoom → requestStart → roundsPlayed===2）
+// ============================================================
+countGroup('T-11 2 試合目', function () {
+  var clk = { v: 0 };
+  LTS.rng.setSource(mulberry32(6));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var w = 0;
+  while (lobby.state().guests.length < 1 && w < 50) { pump(); w = w + 1; }
+  pump();
+  // 1 試合目
+  check(lobby.requestStart(makeSettings(2)) === true, 'T-11 1回目 requestStart true');
+  pump();
+  var steps = waitPlaying(clk, lobby, 1000);
+  check(lobby.state().status === 'playing', 'T-11 1回目 期限後 status=playing (実際=' + lobby.state().status + ' steps=' + steps + ')');
+  check(lobby.roundsPlayed() === 1, 'T-11 1回目 roundsPlayed===1');
+  var sess1 = lobby.takeSession();
+  check(sess1 !== null, 'T-11 1回目 takeSession() 非 null');
+  // returnToRoom
+  check(lobby.returnToRoom() === true, 'T-11 returnToRoom true');
+  check(lobby.state().status === 'open', 'T-11 returnToRoom 後 status=open');
+  pump();
+  // 2 試合目
+  check(lobby.requestStart(makeSettings(2)) === true, 'T-11 2回目 requestStart true');
+  pump();
+  steps = waitPlaying(clk, lobby, 1000);
+  check(lobby.state().status === 'playing', 'T-11 2回目 期限後 status=playing (実際=' + lobby.state().status + ' steps=' + steps + ')');
+  check(lobby.roundsPlayed() === 2, 'T-11 2回目 roundsPlayed===2 (実際=' + lobby.roundsPlayed() + ')');
+  var sess2 = lobby.takeSession();
+  check(sess2 !== null, 'T-11 2回目 takeSession() 非 null');
+  sess1.destroy();
+  sess2.destroy();
   lobby.destroy();
 });
 

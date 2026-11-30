@@ -38,6 +38,12 @@ LTS.netlobby = (function () {
         var Peer = opts.Peer; // TODO(type): peerlink 経由で注入される任意のコンストラクタ（PeerJS 非依存のため any）
         var peerOptions = opts.peerOptions; // TODO(type): peerlink へそのまま渡す任意のオプション（PeerJS 非依存のため any）
         var getHostName = opts.getHostName; // 5-11d-2: ホスト名取得関数（未指定時は常に 'ホスト'）
+        // 5-11d-3: 開始予告秒数。1〜60 の整数のみ採用し、それ以外は既定の 5。
+        var noticeSec = 5;
+        var noticeSecOpt = opts.noticeSec;
+        if (typeof noticeSecOpt === 'number' && isFinite(noticeSecOpt) && Math.floor(noticeSecOpt) === noticeSecOpt && noticeSecOpt >= 1 && noticeSecOpt <= 60) {
+            noticeSec = noticeSecOpt;
+        }
         var status = 'opening';
         var roomId = null;
         var guests = [];
@@ -50,6 +56,11 @@ LTS.netlobby = (function () {
         var attempt = 0;
         var maxAttempts = 3;
         var roundsPlayed = 0; // 開始した試合の数（returnToRoom 後も継続）
+        var noticeSec; // 5-11d-3: 開始予告秒数（上記オプション処理で 5 または opts.noticeSec を代入済み）
+        var pendingSettings = null; // 5-11d-3: requestStart で保持した設定（launch までの間不変）
+        var startAt = 0; // 5-11d-3: 開始予定時刻(ms)＝now() + noticeSec*1000
+        var notifiedPeers = {}; // 5-11d-3: startNotice を送信済みのゲスト peerId
+        var heldSession = null; // 5-11d-3: 予告から launch され、まだ takeSession されていない session
         var currentState = {
             status: status,
             roomId: roomId,
@@ -258,9 +269,9 @@ LTS.netlobby = (function () {
             return names;
         }
         // 5-11d-2: 名簿の送信。status==='open' のときだけ、前回とキーが異なるゲストへ送り、
-        // 記録を更新する。
+        // 記録を更新する。5-11d-3: 予告中（status==='starting'）も新規参加ゲストへの送付のため許可する。
         function sendRosters() {
-            if (status !== 'open') {
+            if (status !== 'open' && status !== 'starting') {
                 return;
             }
             if (!peerT) {
@@ -285,6 +296,103 @@ LTS.netlobby = (function () {
         attempt = 0;
         var firstId = generateRoomId(random);
         startLink(firstId);
+        // 開始条件の共通検査（start() と requestStart() で共有）。
+        // OK なら true。NG は error を設定し false（呼び出し側が refreshState()/emitChange() を行う）。
+        function startConditionOk(settings) {
+            if (destroyed) {
+                error = 'closed';
+                return false;
+            }
+            if (status !== 'open') {
+                error = 'not-open';
+                return false;
+            }
+            // 開始直前にゲスト一覧を最新化（tick の合間に抜けたゲストを除く）
+            // status==='open' なので join/peerT は非 null（onLinkOpen で代入済み）
+            syncGuests();
+            if (guests.length === 0) {
+                error = 'no-guests';
+                return false;
+            }
+            if (typeof settings.count !== 'number' || settings.count < guests.length + 1) {
+                error = 'too-many-guests';
+                return false;
+            }
+            return true;
+        }
+        // start() の本体（session を作る処理）。start() と requestStart()（予告後の launch）で共有。
+        // join.start()、peerT.lock()、settings の整形、netsession.createHost、status='playing'、roundsPlayed+1 を行う。
+        function launch(settings) {
+            // 実行開始
+            // status==='open' 中の error は直前の start 条件エラーの表示用。
+            // 実行に進めば古くなるため null に戻す（status==='failed' の error は消さない）。
+            error = null;
+            status = 'starting';
+            // peerT は status==='open' のとき onLinkOpen で代入済みのため非 null
+            // join は破棄せず残す（試合後も部屋を維持するため）。以降の hello は 'started' で拒否。
+            if (join) {
+                join.start();
+            }
+            peerT.lock();
+            // 入力は書き換えない：settings のディープコピーを作る
+            var settingsCopy = JSON.parse(JSON.stringify(settings));
+            // players[k+1] の name を guests[k].name に、isHuman を true にする（ゲスト k はプレイヤー ID k+1 を担当、ホストは 0）
+            var players = settingsCopy.players;
+            if (players) {
+                var k = 0;
+                while (k < guests.length) {
+                    var pid = k + 1;
+                    if (players[pid]) {
+                        players[pid].name = guests[k].name;
+                        players[pid].isHuman = true;
+                    }
+                    k = k + 1;
+                }
+            }
+            // ホスト端末の driver は isHuman かつリモート操作でない行のローカル入力を読むため、
+            // ゲスト枠とプレイヤー0以外の人間枠は CPU にする
+            if (players) {
+                var q = guests.length + 1;
+                while (q < players.length) {
+                    if (players[q]) {
+                        players[q].isHuman = false;
+                    }
+                    q = q + 1;
+                }
+            }
+            var sessionGuests = [];
+            k = 0;
+            while (k < guests.length) {
+                sessionGuests.push({ peerId: guests[k].peerId, yourIds: [k + 1] });
+                k = k + 1;
+            }
+            var sess = null;
+            try {
+                // peerT は status==='open' のとき onLinkOpen で設定済みのため非 null
+                sess = LTS.netsession.createHost({
+                    settings: settingsCopy,
+                    peerTransport: peerT, // non-null: onLinkOpen で代入済み
+                    guests: sessionGuests,
+                    now: now,
+                    onEvent: onEvent !== undefined ? onEvent : function () { },
+                    onKick: onKick,
+                    syncMode: 'strict'
+                });
+                // onEvent/onKick は createHostLobby の opts から受け取り、netsession.createHost へそのまま渡す（5-10b-3-3d-1）
+                status = 'playing';
+                roundsPlayed = roundsPlayed + 1; // 試合を 1 回開始
+                refreshState();
+                emitChange();
+                return sess;
+            }
+            catch (e) {
+                status = 'failed';
+                error = String(e);
+                refreshState();
+                emitChange();
+                return null;
+            }
+        }
         var lobby = {
             state: function () {
                 return currentState;
@@ -293,7 +401,8 @@ LTS.netlobby = (function () {
                 if (destroyed) {
                     return;
                 }
-                if (status !== 'open') {
+                // 5-11d-3: 予告中（status==='starting'）も、参加・離脱・名簿送付を処理するため tick を続ける
+                if (status !== 'open' && status !== 'starting') {
                     return;
                 }
                 if (!join || !peerT) {
@@ -301,107 +410,120 @@ LTS.netlobby = (function () {
                 }
                 join.tick();
                 syncGuests();
-                // 5-11d-2: 変化があれば最新の名簿を全ゲストへ送る（重複送信は sendRosters で抑制）
+                // 5-11d-2: 変化があれば最新の名簿を全ゲストへ送る（重複送信は sendRosters で抑制）。
+                // 5-11d-3: 予告中も新規参加ゲストへの名簿送付のため送る。
                 sendRosters();
+                if (status === 'starting' && pendingSettings !== null) {
+                    var nowMs = now();
+                    if (nowMs >= startAt) {
+                        // 予告期限到達：ゲスト一覧を最新にしてから開始条件を再確認
+                        syncGuests();
+                        if (guests.length === 0) {
+                            status = 'open';
+                            error = 'no-guests';
+                            pendingSettings = null;
+                            notifiedPeers = {};
+                            startAt = 0;
+                            refreshState();
+                            emitChange();
+                            return;
+                        }
+                        if (typeof pendingSettings.count !== 'number' || pendingSettings.count < guests.length + 1) {
+                            status = 'open';
+                            error = 'too-many-guests';
+                            pendingSettings = null;
+                            notifiedPeers = {};
+                            startAt = 0;
+                            refreshState();
+                            emitChange();
+                            return;
+                        }
+                        // 条件を満たす：launch を実行し、できた session を内部に保持する（takeSession で受け渡し）
+                        var sess = launch(pendingSettings);
+                        pendingSettings = null;
+                        notifiedPeers = {};
+                        startAt = 0;
+                        if (sess !== null) {
+                            heldSession = sess;
+                        }
+                        // launch が失敗した場合は status==='failed'／error が launch 内で設定済み（session は保持しない）
+                        return;
+                    }
+                    // まだ期限前：通知済みでないゲスト（予告中に参加したゲスト）に残り秒を送る
+                    var remaining = Math.ceil((startAt - nowMs) / 1000);
+                    if (remaining >= 1 && remaining <= 60) {
+                        var g = 0;
+                        while (g < guests.length) {
+                            var pid = guests[g].peerId;
+                            if (!notifiedPeers[pid]) {
+                                try {
+                                    peerT.send(pid, { type: 'startNotice', sec: remaining });
+                                }
+                                catch (e) { }
+                                notifiedPeers[pid] = true;
+                            }
+                            g = g + 1;
+                        }
+                    }
+                }
             },
             // TODO(type): settings は game/settings と同じ構造（netlobby では players と count のみ使用）
             start: function (settings) {
-                if (destroyed) {
-                    error = 'closed';
+                if (!startConditionOk(settings)) {
                     refreshState();
                     emitChange();
                     return null;
                 }
-                if (status !== 'open') {
-                    error = 'not-open';
+                return launch(settings);
+            },
+            // 5-11d-3: 開始予告付きで試合を開始する。予告中も部屋は開いたまま（join.start()/peerT.lock() は呼ばない）。
+            // 開始条件の検査は start() と同じ。条件を満たすとき status='starting' にし、保持した settings に基づき
+            // tick() で launch() する（takeSession() で受け渡す）。
+            requestStart: function (settings) {
+                if (!startConditionOk(settings)) {
                     refreshState();
                     emitChange();
-                    return null;
+                    return false;
                 }
-                // 開始直前にゲスト一覧を最新化（tick の合間に抜けたゲストを除く）
-                // status==='open' なので join/peerT は非 null（onLinkOpen で代入済み）
-                syncGuests();
-                if (guests.length === 0) {
-                    error = 'no-guests';
-                    refreshState();
-                    emitChange();
-                    return null;
-                }
-                if (typeof settings.count !== 'number' || settings.count < guests.length + 1) {
-                    error = 'too-many-guests';
-                    refreshState();
-                    emitChange();
-                    return null;
-                }
-                // 実行開始
-                // status==='open' 中の error は直前の start 条件エラーの表示用。
-                // 実行に進めば古くなるため null に戻す（status==='failed' の error は消さない）。
                 error = null;
                 status = 'starting';
-                // peerT は status==='open' のとき onLinkOpen で代入済みのため非 null
-                // join は破棄せず残す（試合後も部屋を維持するため）。start() で以降の hello は 'started' で拒否。
-                if (join) {
-                    join.start();
-                }
-                peerT.lock();
-                // 入力は書き換えない：settings のディープコピーを作る
-                var settingsCopy = JSON.parse(JSON.stringify(settings));
-                // players[k+1] の name を guests[k].name に、isHuman を true にする（ゲスト k はプレイヤー ID k+1 を担当、ホストは 0）
-                var players = settingsCopy.players;
-                if (players) {
-                    var k = 0;
-                    while (k < guests.length) {
-                        var pid = k + 1;
-                        if (players[pid]) {
-                            players[pid].name = guests[k].name;
-                            players[pid].isHuman = true;
+                // 設定のディープコピーを保持（launch までの間、呼び出し側の変更を受けない）
+                pendingSettings = JSON.parse(JSON.stringify(settings));
+                startAt = now() + noticeSec * 1000;
+                notifiedPeers = {};
+                // 現在のゲスト全員に startNotice を送る（予告中に参加したゲストには tick で残り秒を送る）
+                if (peerT) {
+                    var g = 0;
+                    while (g < guests.length) {
+                        var pid = guests[g].peerId;
+                        try {
+                            peerT.send(pid, { type: 'startNotice', sec: noticeSec });
                         }
-                        k = k + 1;
+                        catch (e) { }
+                        notifiedPeers[pid] = true;
+                        g = g + 1;
                     }
                 }
-                // ホスト端末の driver は isHuman かつリモート操作でない行のローカル入力を読むため、
-                // ゲスト枠とプレイヤー0以外の人間枠は CPU にする
-                if (players) {
-                    var q = guests.length + 1;
-                    while (q < players.length) {
-                        if (players[q]) {
-                            players[q].isHuman = false;
-                        }
-                        q = q + 1;
-                    }
-                }
-                var sessionGuests = [];
-                k = 0;
-                while (k < guests.length) {
-                    sessionGuests.push({ peerId: guests[k].peerId, yourIds: [k + 1] });
-                    k = k + 1;
-                }
-                var sess = null;
-                try {
-                    // peerT は status==='open' のとき onLinkOpen で設定済みのため非 null
-                    sess = LTS.netsession.createHost({
-                        settings: settingsCopy,
-                        peerTransport: peerT, // non-null: onLinkOpen で代入済み
-                        guests: sessionGuests,
-                        now: now,
-                        onEvent: onEvent !== undefined ? onEvent : function () { },
-                        onKick: onKick,
-                        syncMode: 'strict'
-                    });
-                    // onEvent/onKick は createHostLobby の opts から受け取り、netsession.createHost へそのまま渡す（5-10b-3-3d-1）
-                    status = 'playing';
-                    roundsPlayed = roundsPlayed + 1; // 試合を 1 回開始
-                    refreshState();
-                    emitChange();
-                    return sess;
-                }
-                catch (e) {
-                    status = 'failed';
-                    error = String(e);
-                    refreshState();
-                    emitChange();
+                refreshState();
+                emitChange();
+                return true;
+            },
+            // 5-11d-3: 予告から launch された session を一度だけ返す（start() で作った session は返さない）。なければ null。
+            takeSession: function () {
+                var sess = heldSession;
+                heldSession = null;
+                return sess;
+            },
+            // 5-11d-3: 予告中の残り秒(ceil、0 未満にならない)。予告待ち以外は null。
+            startCountdown: function () {
+                if (status !== 'starting' || pendingSettings === null) {
                     return null;
                 }
+                var remaining = Math.ceil((startAt - now()) / 1000);
+                if (remaining < 0) {
+                    return 0;
+                }
+                return remaining;
             },
             // 試合後も部屋を維持して再開する（ホストが「開設をやめる」まで同じ部屋コードを使う）。
             // status==='playing' のときだけ有効。peerT.unlock()/join.reopen() で新規参加を再受付し、
@@ -438,6 +560,18 @@ LTS.netlobby = (function () {
                     return;
                 }
                 destroyed = true;
+                // 5-11d-3: 予告から launch され、まだ takeSession されていない session はここで破棄する。
+                // start() で直接返した session の破棄は従来どおり呼び出し側（match.destroy）が行う。
+                if (heldSession) {
+                    try {
+                        heldSession.destroy();
+                    }
+                    catch (e) { }
+                    heldSession = null;
+                }
+                pendingSettings = null;
+                notifiedPeers = {};
+                startAt = 0;
                 if (join) {
                     try {
                         join.destroy();

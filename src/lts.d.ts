@@ -708,6 +708,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     random?: () => number;              // 既定 Math.random。部屋 ID 生成用。LTS.rng は使わない
     now?: () => number;                 // 既定 Date.now。netjoin と netsession に渡す
     getHostName?: () => string;         // 5-11d-2: ホスト名の取得。未指定時は常に 'ホスト' を返す
+    noticeSec?: number;                 // 5-11d-3: 開始予告秒数（1〜60 の整数。それ以外は既定の 5）
     onChange?: (s: NetHostLobbyState) => void;
     onEvent?: (ev: GameEvent, frame: number) => void;   // netsession.createHost にそのまま渡す（5-10b-3-3d-1）
     onKick?: (peerId: number, ids: number[]) => void;   // netsession.createHost にそのまま渡す（5-10b-3-3d-1）
@@ -722,6 +723,13 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     state(): NetHostLobbyState;
     tick(): void;
     start(settings: any): NetHostSession | null;
+    // 5-11d-3: 開始予告付きで試合を開始する。条件を満たすと status='starting' にし true を返す。
+    // 予告中も部屋は開いたまま。予告終了後に launch された session は takeSession() で受け取る。
+    requestStart(settings: any): boolean;
+    // 5-11d-3: 予告から launch された session を一度だけ返す（start() で作った session は返さない）。なければ null。
+    takeSession(): NetHostSession | null;
+    // 5-11d-3: 予告中の残り秒(秒)。予告待ち以外は null。
+    startCountdown(): number | null;
     // 試合後も部屋を維持して再開する（status==='playing' のときだけ有効。成功したら true）。
     returnToRoom(): boolean;
     // 開始した試合の数（start() が成功して 'playing' に入るたびに +1）。
