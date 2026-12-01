@@ -21,7 +21,9 @@ LTS.ui = (function () {
     /* ---------------- 通知表示（消失通知 / リンク通知：遅延DOM生成）--------------- */
     var noticeBox = null; // 「{name}消失」行の積み重ねコンテナ
     var linkBox = null; // リンク状態通知（常時表示用）
+    var startBox = null; // ゲスト向け開始予告ボックス（遅延生成）
     var vanishTimers = []; // 消失通知の setTimeout ID 配列
+    var heldHostCountdown = null; // setHostCountdown の直前値（重複更新防止）
     var linkState = null; // 現在表示中のリンク状態
     var styleInserted = false; // <style id="ltsNoticeStyle"> 挿入済みフラグ
     /* ---------------- 戦績（localStorage） ---------------- */
@@ -59,7 +61,11 @@ LTS.ui = (function () {
         else {
             names.forEach(function (n) {
                 var li = document.createElement('li');
-                li.innerHTML = n + ' <b>' + w[n] + '</b> 勝';
+                li.textContent = n + ' ';
+                var b = document.createElement('b');
+                b.textContent = String(w[n]);
+                li.appendChild(b);
+                li.appendChild(document.createTextNode(' 勝'));
                 els.winsList.appendChild(li);
             });
         }
@@ -231,6 +237,7 @@ LTS.ui = (function () {
             count: document.getElementById('playerCount'),
             showPersonality: document.getElementById('showPersonality'),
             rows: document.getElementById('playerRows'),
+            globalRow: document.querySelector('.global-row'),
             winsList: document.getElementById('winsList'),
             startBtn: document.getElementById('startBtn'),
             result: document.getElementById('resultOverlay'),
@@ -244,6 +251,7 @@ LTS.ui = (function () {
             hostCopyBtn: document.getElementById('hostCopyBtn'), // index.html に存在
             hostStatus: document.getElementById('hostStatus'), // index.html に存在
             hostError: document.getElementById('hostError'), // index.html に存在
+            hostCountdown: document.getElementById('hostCountdown'), // index.html に存在
             hostGuestList: document.getElementById('hostGuestList'), // index.html に存在
             hostStartBtn: document.getElementById('hostStartBtn'), // index.html に存在
             hostCloseBtn: document.getElementById('hostCloseBtn'), // index.html に存在
@@ -256,7 +264,8 @@ LTS.ui = (function () {
             guestStatus: document.getElementById('guestStatus'), // index.html に存在
             guestError: document.getElementById('guestError'), // index.html に存在
             guestJoinBtn: document.getElementById('guestJoinBtn'), // index.html に存在
-            guestCloseBtn: document.getElementById('guestCloseBtn') // index.html に存在
+            guestCloseBtn: document.getElementById('guestCloseBtn'), // index.html に存在
+            guestRoster: document.getElementById('guestRoster') // index.html に存在
         };
         els.count.addEventListener('change', function () {
             buildRows(parseInt(els.count.value, 10));
@@ -321,6 +330,8 @@ LTS.ui = (function () {
                 '#ltsNoticeBox{position:fixed;pointer-events:none;z-index:40;user-select:none;top:8px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:4px;}' +
                     '#ltsLinkBox{position:fixed;pointer-events:none;z-index:40;user-select:none;top:8px;left:50%;transform:translateX(-50%);}' +
                     '#ltsLinkBox.hidden{display:none!important;}' +
+                    '#ltsStartBox{position:fixed;pointer-events:none;z-index:40;user-select:none;top:48px;left:50%;transform:translateX(-50%);display:flex;align-items:center;justify-content:center;}' +
+                    '#ltsStartBox.hidden{display:none!important;}' +
                     '.ltsNoticeRow{background:rgba(0,0,0,0.75);color:#fff;padding:6px 12px;border-radius:4px;font-size:14px;line-height:1.4;text-shadow:0 0 6px rgba(0,0,0,0.9);}' +
                     '.ltsLinkMsg{background:rgba(0,0,0,0.85);color:#fff;padding:8px 16px;border-radius:4px;font-size:15px;font-weight:bold;text-shadow:0 0 8px rgba(0,0,0,0.9);}';
             document.head.appendChild(style);
@@ -333,6 +344,10 @@ LTS.ui = (function () {
         linkBox.id = 'ltsLinkBox';
         linkBox.className = 'hidden';
         document.body.appendChild(linkBox);
+        startBox = document.createElement('div');
+        startBox.id = 'ltsStartBox';
+        startBox.className = 'hidden';
+        document.body.appendChild(startBox);
     }
     function showVanishNotice(name) {
         ensureDom();
@@ -392,7 +407,26 @@ LTS.ui = (function () {
         linkBox.classList.add('hidden');
         linkState = null;
     }
+    // 開始予告ボックスの表示/非表示。sec が null なら非表示にしてテキストを空にする。
+    function setStartNotice(sec) {
+        ensureDom();
+        if (!startBox)
+            return;
+        if (sec === null) {
+            startBox.classList.add('hidden');
+            startBox.textContent = '';
+        }
+        else {
+            startBox.textContent = sec + '秒後に次のゲームを開始します。';
+            startBox.classList.remove('hidden');
+        }
+    }
     function clearNotices() {
+        // startBox の非表示（DOM 未生成でも例外を出さない。noticeBox の早期returnより前に置く）
+        if (startBox) {
+            startBox.classList.add('hidden');
+            startBox.textContent = '';
+        }
         // DOM 未生成でも例外を出さない（何もしない）
         if (!noticeBox || !linkBox)
             return;
@@ -424,7 +458,7 @@ LTS.ui = (function () {
         switch (code) {
             case 'invalid-room': return '部屋コードが正しくありません';
             case 'invalid-name': return '名前が使えません（空白は不可。全角は6文字まで）';
-            case 'connect-timeout': return '接続がタイムアウトしました。もう一度お試しください';
+            case 'connect-timeout': return '接続がタイムアウトしました。もう一度お試しください。同じネットワークの端末同士の場合は、ブラウザの「付近のデバイス」の許可を確認してください';
             case 'host-lost': return 'ホストとの接続が失われました';
             case 'join-failed': return '参加に失敗しました';
             case 'version': return 'ゲームのバージョンが違います';
@@ -508,6 +542,9 @@ LTS.ui = (function () {
         els.hostError.textContent = '';
         els.hostGuestList.innerHTML = '';
         els.hostStartBtn.disabled = true;
+        // ホストカウントダウンをクリアし、保持値も戻す
+        els.hostCountdown.textContent = '';
+        heldHostCountdown = null;
     }
     function updateHostPanel(state) {
         // a) 部屋コード
@@ -526,7 +563,7 @@ LTS.ui = (function () {
             }
         }
         else if (state.status === 'starting') {
-            statusText = '試合を開始しています…';
+            statusText = 'まもなく試合を開始します…';
         }
         else if (state.status === 'playing') {
             statusText = '試合中です';
@@ -554,12 +591,28 @@ LTS.ui = (function () {
         // e) 開始ボタンの disabled: status==='open' かつ guests.length>=1 のときだけ false
         els.hostStartBtn.disabled = !(state.status === 'open' && state.guests.length >= 1);
     }
+    // ホストカウントダウン表示。値が同じときは DOM を更新しない（毎フレーム呼ばれるため）。
+    // sec が null のときはテキストを空にする。
+    function setHostCountdown(sec) {
+        if (heldHostCountdown === sec)
+            return;
+        heldHostCountdown = sec;
+        if (sec === null) {
+            els.hostCountdown.textContent = '';
+        }
+        else {
+            els.hostCountdown.textContent = sec + '秒後に次のゲームを開始します。';
+        }
+    }
     /* ---------------- ゲスト控室パネル：表示制御 ---------------- */
     function showGuestPanel() {
         els.guestPanel.classList.remove('hidden');
         els.startBtn.classList.add('hidden');
         els.onlineHostBtn.classList.add('hidden');
         els.onlineGuestBtn.classList.add('hidden');
+        // ゲスト控室表示中は設定欄（人数・個性・プレイヤー行）を非表示にする
+        els.globalRow.classList.add('hidden');
+        els.rows.classList.add('hidden');
         // 入力欄と参加ボタンを有効にし、ステータス・エラーを空にする（待機状態）。値は残す。
         els.guestRoomCode.disabled = false;
         els.guestName.disabled = false;
@@ -573,6 +626,14 @@ LTS.ui = (function () {
         els.startBtn.classList.remove('hidden');
         els.onlineHostBtn.classList.remove('hidden');
         els.onlineGuestBtn.classList.remove('hidden');
+        // ゲスト控室非表示時に設定欄を元に戻す
+        els.globalRow.classList.remove('hidden');
+        els.rows.classList.remove('hidden');
+        // 開始予告ボックスを非表示にする（DOM 未生成でも例外を出さない）
+        if (startBox) {
+            startBox.classList.add('hidden');
+            startBox.textContent = '';
+        }
         els.guestStatus.textContent = '';
         els.guestError.textContent = '';
         // 入力欄と参加ボタンを有効に戻す。値は残してよい。
@@ -608,6 +669,17 @@ LTS.ui = (function () {
         els.guestStatus.textContent = statusText;
         // b) エラー文言
         els.guestError.textContent = guestErrorText(state.error);
+        // d) ゲスト名簿の描画（#guestRoster）。roster が空のときは li を作らない。
+        els.guestRoster.innerHTML = '';
+        state.roster.forEach(function (name, i) {
+            var li = document.createElement('li');
+            // ゲスト i は players[i] を担当。slotLabel は 0 始まり添字を受け取り、1 始まりの表示番号を返す。
+            // ホストが プレイヤー1（i===0 の roster[0] はホスト名）となりうる。
+            li.textContent = slotLabel(i) + ': ' + name; // innerHTML は使わない（外部由来の文字列は textContent で設定）
+            els.guestRoster.appendChild(li);
+        });
+        // e) 開始予告の表示/非表示
+        setStartNotice(state.startNoticeSec);
         // c) 入力欄・操作選択・参加ボタンの disabled
         // connecting/joining/waiting/playing は disabled、failed/closed は有効（失敗後に入力し直して再挑戦できる）
         var disabled = (state.status === 'connecting' || state.status === 'joining' || state.status === 'waiting' || state.status === 'playing');
@@ -634,6 +706,7 @@ LTS.ui = (function () {
         showHostPanel: showHostPanel,
         hideHostPanel: hideHostPanel,
         updateHostPanel: updateHostPanel,
+        setHostCountdown: setHostCountdown,
         /* ゲスト控室パネル（段階5-10b-3-4b） */
         showGuestPanel: showGuestPanel,
         hideGuestPanel: hideGuestPanel,

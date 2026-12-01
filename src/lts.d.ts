@@ -295,6 +295,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     showHostPanel(): void;
     hideHostPanel(): void;
     updateHostPanel(state: LTS.NetHostLobbyState): void;
+    setHostCountdown(sec: number | null): void;
     // ゲスト控室パネル（段階5-10b-3-4b：UI 表示のみ。ロジックは持たない）
     showGuestPanel(): void;
     hideGuestPanel(): void;
