@@ -762,7 +762,17 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     tick(): void;
     // 試合ハンドルを受け取り、以後のゲストセッション駆動を MatchHandle に委譲する。
     // 取得後は lobby.tick() は guest.tick() を呼ばず、taken が true の間は二重 tick を防ぐ。
-    takeMatch(readInput: () => LTS.RelInput): MatchHandle | null;
+    // opts.keepRoom === true のときは guest セッションを破棄せずロビーが保持し続ける（連続試合用）。
+    takeMatch(readInput: () => LTS.RelInput, opts?: { keepRoom?: boolean }): MatchHandle | null;
+    // 新しい init が届いていて、まだ takeMatch で受け取っていないか。
+    // destroyed でなく、guest!==null、guest.client()!==null、client.initCount > consumedInit のとき true。
+    // 例外を投げない。
+    hasNewMatch(): boolean;
+    // 試合後の控室復帰。成功時は taken=false、status = hasNewMatch() ? 'playing' : 'waiting'、
+    // startNoticeSec は変更しない（結果画面の間に届いた予告を残す）、refreshState と emitChange を 1 回行い true を返す。
+    // 以下のいずれかに該当すると false を返し何も変えない：destroyed / guest===null / taken===false /
+    // status==='failed' または 'closed' / client.linkState==='hostDead'。
+    returnToRoom(): boolean;
     // ゲストが担当するプレイヤーIDのコピーを返す。
     // destroyed / guest === null / guest.client() === null / !client.inited のときは空配列 [] を返す。
     // takeMatch 後も destroy 前なら同じ値を返す（main.ts の startMatch 用 playerIds/humanControls に使用）。

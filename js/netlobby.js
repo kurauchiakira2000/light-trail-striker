@@ -621,6 +621,9 @@ LTS.netlobby = (function () {
         var lastRosterJson = null;
         // 5-11e-1: 新しい init が届いたら startNoticeSec を null に戻すための前回値
         var lastInitCount = 0;
+        // 5-11e-2: takeMatch で消費した client.initCount の値（初期値 0）。
+        // hasNewMatch() は client.initCount > consumedInit で新しい試合の有無を判定する。
+        var consumedInit = 0;
         var currentState = {
             status: status,
             roomId: roomId,
@@ -647,6 +650,22 @@ LTS.netlobby = (function () {
                 roster: roster.slice(),
                 startNoticeSec: startNoticeSec
             };
+        }
+        // 5-11e-2: 新しい init が届いていて、まだ takeMatch で受け取っていないか。
+        // destroyed でなく、guest!==null、guest.client()!==null、client.initCount > consumedInit のとき true。
+        // 例外を投げない。
+        function hasNewMatch() {
+            if (destroyed) {
+                return false;
+            }
+            if (guest === null) {
+                return false;
+            }
+            var cl = guest.client();
+            if (cl === null) {
+                return false;
+            }
+            return cl.initCount > consumedInit;
         }
         // 接続ハンドルとゲストセッションを解放する。冪等。
         function releaseResources() {
@@ -806,10 +825,22 @@ LTS.netlobby = (function () {
                             return;
                         }
                     }
-                    if (status !== gst && (gst === 'joining' || gst === 'waiting' || gst === 'playing')) {
-                        status = gst;
-                        refreshState();
-                        emitChange();
+                    if (gst === 'playing') {
+                        // 5-11e-2: 新しい試合の init がまだ takeMatch で消費されていなければ待機に戻し、
+                        // 既に届いていれば playing のままにする（1 試合目の init 受信後は従来どおり playing）。
+                        var target = hasNewMatch() ? 'playing' : 'waiting';
+                        if (status !== target) {
+                            status = target;
+                            refreshState();
+                            emitChange();
+                        }
+                    }
+                    else if (gst === 'joining' || gst === 'waiting') {
+                        if (status !== gst) {
+                            status = gst;
+                            refreshState();
+                            emitChange();
+                        }
                     }
                     // 5-11e-1: 新しい init が届いたら startNoticeSec を null に戻す（taken の間は tick そのものを呼ばないためここでは監視しない）。
                     var cl2 = guest.client();
@@ -823,11 +854,13 @@ LTS.netlobby = (function () {
                     }
                 }
             },
+            // 5-11e-2: hasNewMatch()（createGuestLobby スコープのローカル関数）で新しい試合の有無を判定する。
             // ゲストセッションを MatchHandle に引き渡す。取得後は lobby.tick() が guest.tick() を呼ばず、
             // 以後の駆動は MatchHandle が行う（二重 tick 防止）。host-lost は MatchHandle 側（linkState === 'hostDead'）
             // で検出する（5-10b-3）。
+            // opts.keepRoom === true のときは guest セッションを破棄せずロビーが保持し続ける（連続試合用）。
             // match.createGuest は throw しない（src/match.ts 行57-102 に throw 文なし）ため try/catch は入れない。
-            takeMatch: function (readInput) {
+            takeMatch: function (readInput, opts) {
                 if (destroyed) {
                     return null;
                 }
@@ -840,9 +873,50 @@ LTS.netlobby = (function () {
                 if (taken) {
                     return null;
                 }
-                var handle = LTS.match.createGuest(guest, { readInput: readInput });
+                if (!hasNewMatch()) {
+                    return null;
+                }
+                var handle;
+                if (opts !== undefined && opts.keepRoom === true) {
+                    handle = LTS.match.createGuest(guest, { readInput: readInput, ownsGuest: false });
+                }
+                else {
+                    handle = LTS.match.createGuest(guest, { readInput: readInput });
+                }
                 taken = true;
+                // hasNewMatch() で guest.client() !== null を確認済みのため非nullアサーション
+                consumedInit = guest.client().initCount;
                 return handle;
+            },
+            // 5-11e-2: 新しい試合の有無を公開（createGuestLobby スコープの同名ローカル関数をそのまま公開）。
+            hasNewMatch: hasNewMatch,
+            // 5-11e-2: 試合後の控室復帰。成功時は taken=false、status = hasNewMatch() ? 'playing' : 'waiting'、
+            // startNoticeSec は変更しない（結果画面の間に届いた予告を残す）、refreshState と emitChange を 1 回行い true を返す。
+            // 以下のいずれかに該当すると false を返し何も変えない：destroyed / guest===null / taken===false /
+            // status==='failed' または 'closed' / client.linkState==='hostDead'。
+            returnToRoom: function () {
+                if (destroyed) {
+                    return false;
+                }
+                if (guest === null) {
+                    return false;
+                }
+                if (taken === false) {
+                    return false;
+                }
+                if (status === 'failed' || status === 'closed') {
+                    return false;
+                }
+                var cl = guest.client();
+                if (cl !== null && cl.linkState === 'hostDead') {
+                    return false;
+                }
+                taken = false;
+                status = hasNewMatch() ? 'playing' : 'waiting';
+                // startNoticeSec は変更しない
+                refreshState();
+                emitChange();
+                return true;
             },
             // 自分の担当プレイヤーIDのコピーを返す。
             // destroyed / guest === null / guest.client() === null / !client.inited のときは空配列 [] を返す。

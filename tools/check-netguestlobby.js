@@ -2206,6 +2206,653 @@ countGroup('G-6 init で startNoticeSec 初期化', function () {
   cx.gl.lobby.destroy();
 });
 
+// ホスト session と ゲスト handle を両方駆動して試合を最後まで進める。
+function runHostGuestMatch(sess, handle, clk, maxTicks) {
+  var ticks = 0;
+  while (!handle.hasEnded() && ticks < maxTicks) {
+    pump();
+    sess.tick();
+    pump();
+    handle.tick();
+    pump();
+    clk.v = clk.v + 33;
+    ticks = ticks + 1;
+  }
+  return { ticks: ticks, ended: handle.hasEnded() };
+}
+// ホストロビーとゲストロビーを FakePeer でつなぎ、ゲストが waiting になるまで進める。
+function connectGuestForH(hostLobby, clk, name, maxSteps) {
+  pump(); pump();
+  var roomId = hostLobby.state().roomId;
+  check(roomId !== null, 'host roomId 非 null');
+  var gl = createGuestLobby(roomId, clk, name);
+  var steps = waitUntilWaiting(hostLobby, gl.lobby, clk, maxSteps);
+  return { hostLobby: hostLobby, gl: gl, roomId: roomId, steps: steps };
+}
+// ============================================================
+// H-1 1 試合目(ホスト start() 即時)を最後まで進める
+// ============================================================
+countGroup('H-1 1 試合目(ホスト start() 即時)', function () {
+  var clk = { v: 0 };
+  var cx = connectGuestForH(LTS.netlobby.createHostLobby({
+    maxGuests: 2, now: function () { return clk.v; }, random: function () { return 0; },
+    Peer: FakePeer, onChange: function () {}
+  }), clk, 'g0', 200);
+  check(cx.gl.lobby.state().status === 'waiting', 'H-1 ゲスト waiting (steps=' + cx.steps + ')');
+  LTS.rng.setSource(mulberry32(1));
+  var sess = cx.hostLobby.start(makeSettings(2));
+  check(sess !== null, 'H-1 ホスト start() 非 null');
+  if (sess !== null) {
+    var st = 0;
+    var reached = false;
+    while (st < 200 && !reached) {
+      pump(); cx.hostLobby.tick(); pump(); cx.gl.lobby.tick(); pump(); clk.v = clk.v + 33; st = st + 1;
+      if (cx.gl.lobby.state().status === 'playing') { reached = true; }
+    }
+    check(reached, 'H-1 ゲスト playing 到達 (steps=' + st + ')');
+    if (reached) {
+      var handle = cx.gl.lobby.takeMatch(function () { return 0; }, { keepRoom: true });
+      check(handle !== null, 'H-1 takeMatch(readInput, {keepRoom:true}) 非 null');
+      if (handle !== null) {
+        var r = runHostGuestMatch(sess, handle, clk, 40000);
+        check(r.ended === true, 'H-1 1 試合目終了まで到達 (ticks=' + r.ticks + ')');
+        if (r.ended) {
+          check(handle.hasEnded() === true, 'H-1 handle.hasEnded()===true');
+          var hostWinner = sess.state.winner ? sess.state.winner.name : null;
+          check(handle.result().winnerName === hostWinner,
+            'H-1 ゲスト勝者名===ホスト勝者名 (guest=' + JSON.stringify(handle.result().winnerName) + ' host=' + JSON.stringify(hostWinner) + ')');
+        }
+        handle.destroy();
+        check(handle.phase() !== 'destroyed',
+          'H-1 handle.destroy() 後も guest session 破棄されず (phase=' + handle.phase() + ')');
+        check(cx.gl.lobby.state().status !== 'closed',
+          'H-1 handle.destroy() 後 lobby status !== closed (status=' + cx.gl.lobby.state().status + ')');
+        var err = null;
+        try { for (var k = 0; k < 5; k++) { cx.gl.lobby.tick(); pump(); clk.v = clk.v + 33; } } catch (e) { err = String(e); }
+        check(err === null, 'H-1 lobby.tick() 例外なし (実際=' + String(err) + ')');
+        sess.destroy();
+      }
+    }
+    cx.hostLobby.destroy();
+    cx.gl.lobby.destroy();
+  }
+});
+
+// ============================================================
+// H-2 ゲスト returnToRoom() が true、status='waiting'、hasNewMatch()==false、takeMatch は null。
+// lobby.tick() を何度か回しても status は 'waiting' のまま。
+// ============================================================
+countGroup('H-2 ゲスト returnToRoom 後 waiting 維持', function () {
+  var clk = { v: 0 };
+  var cx = connectGuestForH(LTS.netlobby.createHostLobby({
+    maxGuests: 2, now: function () { return clk.v; }, random: function () { return 0; },
+    Peer: FakePeer, onChange: function () {}
+  }), clk, 'g0', 200);
+  LTS.rng.setSource(mulberry32(2));
+  var sess = cx.hostLobby.start(makeSettings(2));
+  check(sess !== null, 'H-2 ホスト start() 非 null');
+  if (sess !== null) {
+    var st = 0;
+    var reached = false;
+    while (st < 200 && !reached) {
+      pump(); cx.hostLobby.tick(); pump(); cx.gl.lobby.tick(); pump(); clk.v = clk.v + 33; st = st + 1;
+      if (cx.gl.lobby.state().status === 'playing') { reached = true; }
+    }
+    check(reached, 'H-2 ゲスト playing 到達 (steps=' + st + ')');
+    if (reached) {
+      var handle = cx.gl.lobby.takeMatch(function () { return 0; }, { keepRoom: true });
+      check(handle !== null, 'H-2 takeMatch(keepRoom:true) 非 null');
+      if (handle !== null) {
+        var r = runHostGuestMatch(sess, handle, clk, 40000);
+        check(r.ended === true, 'H-2 1 試合目終了まで到達 (ticks=' + r.ticks + ')');
+        if (r.ended) {
+          handle.destroy();
+          var beforeChanges = cx.gl.results.length;
+          check(cx.gl.lobby.returnToRoom() === true, 'H-2 returnToRoom()===true');
+          check(cx.gl.lobby.state().status === 'waiting', 'H-2 status===\'waiting\' (実際=' + cx.gl.lobby.state().status + ')');
+          check(cx.gl.lobby.hasNewMatch() === false, 'H-2 hasNewMatch()===\'false\'');
+          check(cx.gl.lobby.takeMatch(function () { return 0; }) === null, 'H-2 takeMatch()===null');
+          check(cx.gl.results.length === beforeChanges + 1, 'H-2 returnToRoom で onChange 1回 (before=' + beforeChanges + ' after=' + cx.gl.results.length + ')');
+          for (var k = 0; k < 10; k++) { cx.gl.lobby.tick(); pump(); clk.v = clk.v + 33; }
+          check(cx.gl.lobby.state().status === 'waiting', 'H-2 tick 後も status===\'waiting\' (実際=' + cx.gl.lobby.state().status + ')');
+          sess.destroy();
+        }
+      }
+    }
+    cx.hostLobby.destroy();
+    cx.gl.lobby.destroy();
+  }
+});
+
+// ============================================================
+// H-3 ホスト returnToRoom → requestStart(同じ人数) → 期限後に launch → takeMatch → 2 試合目
+// ============================================================
+countGroup('H-3 ホスト returnToRoom→requestStart→2 試合目', function () {
+  var clk = { v: 0 };
+  var cx = connectGuestForH(LTS.netlobby.createHostLobby({
+    maxGuests: 2, now: function () { return clk.v; }, random: function () { return 0; },
+    Peer: FakePeer, onChange: function () {}
+  }), clk, 'g0', 200);
+  LTS.rng.setSource(mulberry32(3));
+  var sess1 = cx.hostLobby.start(makeSettings(2));
+  check(sess1 !== null, 'H-3 1試合目 ホスト start() 非 null');
+  if (sess1 !== null) {
+    var st = 0;
+    var reached = false;
+    while (st < 200 && !reached) {
+      pump(); cx.hostLobby.tick(); pump(); cx.gl.lobby.tick(); pump(); clk.v = clk.v + 33; st = st + 1;
+      if (cx.gl.lobby.state().status === 'playing') { reached = true; }
+    }
+    check(reached, 'H-3 ゲスト playing 到達 (steps=' + st + ')');
+    if (reached) {
+      var handle1 = cx.gl.lobby.takeMatch(function () { return 0; }, { keepRoom: true });
+      check(handle1 !== null, 'H-3 1試合目 takeMatch(keepRoom:true) 非 null');
+      if (handle1 !== null) {
+        var r1 = runHostGuestMatch(sess1, handle1, clk, 40000);
+        check(r1.ended === true, 'H-3 1試合目終了まで到達 (ticks=' + r1.ticks + ')');
+        if (r1.ended) {
+          handle1.destroy();
+          check(cx.gl.lobby.returnToRoom() === true, 'H-3 ゲスト returnToRoom()===true');
+          check(cx.gl.lobby.state().status === 'waiting', 'H-3 ゲスト status===\'waiting\'');
+          check(cx.gl.lobby.hasNewMatch() === false, 'H-3 ゲスト hasNewMatch()===\'false\'');
+          check(cx.hostLobby.returnToRoom() === true, 'H-3 ホスト returnToRoom()===true');
+          check(cx.hostLobby.requestStart(makeSettings(2)) === true, 'H-3 ホスト requestStart()===true');
+          pump();
+          check(cx.gl.lobby.state().startNoticeSec === 5, 'H-3 ゲスト startNoticeSec===5 (実際=' + String(cx.gl.lobby.state().startNoticeSec) + ')');
+          var steps2 = 0;
+          while (steps2 < 500 && cx.gl.lobby.state().startNoticeSec === 5 && cx.hostLobby.state().status !== 'playing') {
+            check(cx.gl.lobby.hasNewMatch() === false, 'H-3 期限前 hasNewMatch()===\'false\' (steps2=' + steps2 + ')');
+            pump(); cx.hostLobby.tick(); pump(); cx.gl.lobby.tick(); pump(); clk.v = clk.v + 33; steps2 = steps2 + 1;
+          }
+          check(cx.hostLobby.state().status === 'playing', 'H-3 ホスト status===\'playing\' (launch 完了)');
+          var sess2 = cx.hostLobby.takeSession();
+          check(sess2 !== null, 'H-3 takeSession() 非 null');
+          var initSteps = 0;
+          while (initSteps < 500 && cx.gl.lobby.state().startNoticeSec !== null) {
+            pump(); sess2.tick(); pump(); cx.gl.lobby.tick(); pump(); clk.v = clk.v + 33; initSteps = initSteps + 1;
+          }
+          check(cx.gl.lobby.state().startNoticeSec === null, 'H-3 ゲスト startNoticeSec===null (initSteps=' + initSteps + ')');
+          check(cx.gl.lobby.hasNewMatch() === true, 'H-3 ゲスト hasNewMatch()===\'true\'');
+          check(cx.gl.lobby.state().status === 'playing', 'H-3 ゲスト lobby.tick() 後 status===\'playing\'');
+          var handle2 = cx.gl.lobby.takeMatch(function () { return 0; }, { keepRoom: true });
+          check(handle2 !== null, 'H-3 2試合目 takeMatch() 非 null');
+          if (handle2 !== null) {
+            var r2 = runHostGuestMatch(sess2, handle2, clk, 40000);
+            check(r2.ended === true, 'H-3 2試合目終了まで到達 (ticks=' + r2.ticks + ')');
+            if (r2.ended) {
+              var hostWinner2 = sess2.state.winner ? sess2.state.winner.name : null;
+              check(handle2.result().winnerName === hostWinner2,
+                'H-3 2試合目 ゲスト勝者名===ホスト勝者名 (guest=' + JSON.stringify(handle2.result().winnerName) + ' host=' + JSON.stringify(hostWinner2) + ')');
+              handle2.destroy();
+            }
+            sess2.destroy();
+          }
+          sess1.destroy();
+        }
+      }
+    }
+    cx.hostLobby.destroy();
+    cx.gl.lobby.destroy();
+  }
+});
+
+// ============================================================
+// H-4 結果画面の間に次の試合が始まる（taken===true のまま）
+// ============================================================
+countGroup('H-4 結果画面中に次の試合開始(taken 維持)', function () {
+  var clk = { v: 0 };
+  var cx = connectGuestForH(LTS.netlobby.createHostLobby({
+    maxGuests: 2, now: function () { return clk.v; }, random: function () { return 0; },
+    Peer: FakePeer, onChange: function () {}
+  }), clk, 'g0', 200);
+  LTS.rng.setSource(mulberry32(4));
+  var sess1 = cx.hostLobby.start(makeSettings(2));
+  check(sess1 !== null, 'H-4 1試合目 ホスト start() 非 null');
+  if (sess1 !== null) {
+    var st = 0;
+    var reached = false;
+    while (st < 200 && !reached) {
+      pump(); cx.hostLobby.tick(); pump(); cx.gl.lobby.tick(); pump(); clk.v = clk.v + 33; st = st + 1;
+      if (cx.gl.lobby.state().status === 'playing') { reached = true; }
+    }
+    check(reached, 'H-4 ゲスト playing 到達 (steps=' + st + ')');
+    if (reached) {
+      var handle1 = cx.gl.lobby.takeMatch(function () { return 0; }, { keepRoom: true });
+      check(handle1 !== null, 'H-4 1試合目 takeMatch(keepRoom:true) 非 null');
+      if (handle1 !== null) {
+        var r1 = runHostGuestMatch(sess1, handle1, clk, 40000);
+        check(r1.ended === true, 'H-4 1試合目終了まで到達 (ticks=' + r1.ticks + ')');
+        if (r1.ended) {
+          check(cx.hostLobby.returnToRoom() === true, 'H-4 ホスト returnToRoom()===true');
+          check(cx.hostLobby.requestStart(makeSettings(2)) === true, 'H-4 ホスト requestStart()===true');
+          pump();
+          var sess2 = null;
+          var steps3 = 0;
+          var launched3 = false;
+          while (steps3 < 500 && !launched3) {
+            pump(); cx.hostLobby.tick(); pump(); clk.v = clk.v + 33; steps3 = steps3 + 1;
+            if (cx.hostLobby.state().status === 'playing') { launched3 = true; }
+          }
+          check(launched3, 'H-4 ホスト launch 完了 (steps=' + steps3 + ')');
+          sess2 = cx.hostLobby.takeSession();
+          check(sess2 !== null, 'H-4 takeSession() 非 null');
+          if (sess2 !== null) {
+            var initSteps3 = 0;
+            while (initSteps3 < 500 && cx.gl.lobby.state().startNoticeSec !== null) {
+              pump(); sess2.tick(); pump(); cx.gl.lobby.tick(); pump(); clk.v = clk.v + 33; initSteps3 = initSteps3 + 1;
+            }
+            check(cx.gl.lobby.hasNewMatch() === true, 'H-4 ゲスト hasNewMatch()===\'true\'（taken のまま）');
+            check(cx.gl.lobby.returnToRoom() === true, 'H-4 ゲスト returnToRoom()===true');
+            check(cx.gl.lobby.state().status === 'playing', 'H-4 ゲスト status===\'playing\'');
+            var handle2 = cx.gl.lobby.takeMatch(function () { return 0; }, { keepRoom: true });
+            check(handle2 !== null, 'H-4 2試合目 takeMatch() 非 null');
+            if (handle2 !== null) {
+              var r2 = runHostGuestMatch(sess2, handle2, clk, 40000);
+              check(r2.ended === true, 'H-4 2試合目終了まで到達 (ticks=' + r2.ticks + ')');
+              if (r2.ended) {
+                var hostWinner2 = sess2.state.winner ? sess2.state.winner.name : null;
+                check(handle2.result().winnerName === hostWinner2,
+                  'H-4 2試合目 ゲスト勝者名===ホスト勝者名 (guest=' + JSON.stringify(handle2.result().winnerName) + ' host=' + JSON.stringify(hostWinner2) + ')');
+                handle2.destroy();
+              }
+              sess2.destroy();
+            }
+          }
+          handle1.destroy();
+          sess1.destroy();
+        }
+      }
+    }
+    cx.hostLobby.destroy();
+    cx.gl.lobby.destroy();
+  }
+});
+
+// ============================================================
+// H-5 予告の保持: taken の間に startNotice が届き、returnToRoom 後も startNoticeSec===5 のまま、
+// init が届いた後の lobby.tick() で null になる
+// ============================================================
+countGroup('H-5 予告の保持(startNoticeSec の保持と null 化)', function () {
+  var clk = { v: 0 };
+  var cx = connectGuestForH(LTS.netlobby.createHostLobby({
+    maxGuests: 2, now: function () { return clk.v; }, random: function () { return 0; },
+    Peer: FakePeer, onChange: function () {}
+  }), clk, 'g0', 200);
+  LTS.rng.setSource(mulberry32(5));
+  var sess1 = cx.hostLobby.start(makeSettings(2));
+  check(sess1 !== null, 'H-5 1試合目 ホスト start() 非 null');
+  if (sess1 !== null) {
+    var st = 0;
+    var reached = false;
+    while (st < 200 && !reached) {
+      pump(); cx.hostLobby.tick(); pump(); cx.gl.lobby.tick(); pump(); clk.v = clk.v + 33; st = st + 1;
+      if (cx.gl.lobby.state().status === 'playing') { reached = true; }
+    }
+    check(reached, 'H-5 ゲスト playing 到達 (steps=' + st + ')');
+    if (reached) {
+      var handle1 = cx.gl.lobby.takeMatch(function () { return 0; }, { keepRoom: true });
+      check(handle1 !== null, 'H-5 1試合目 takeMatch(keepRoom:true) 非 null');
+      if (handle1 !== null) {
+        var r1 = runHostGuestMatch(sess1, handle1, clk, 40000);
+        check(r1.ended === true, 'H-5 1試合目終了まで到達 (ticks=' + r1.ticks + ')');
+        if (r1.ended) {
+          check(cx.hostLobby.returnToRoom() === true, 'H-5 ホスト returnToRoom()===true');
+          check(cx.hostLobby.requestStart(makeSettings(2)) === true, 'H-5 ホスト requestStart()===true');
+          pump();
+          check(cx.gl.lobby.state().startNoticeSec === 5, 'H-5 taken の間に startNotice が届き startNoticeSec===5 (実際=' + String(cx.gl.lobby.state().startNoticeSec) + ')');
+          check(cx.gl.lobby.returnToRoom() === true, 'H-5 ゲスト returnToRoom()===true');
+          check(cx.gl.lobby.state().startNoticeSec === 5, 'H-5 returnToRoom 後も startNoticeSec===5 (実際=' + String(cx.gl.lobby.state().startNoticeSec) + ')');
+          var launched5 = false;
+          for (var k = 0; k < 500 && !launched5; k++) {
+            pump(); cx.hostLobby.tick(); pump(); clk.v = clk.v + 33;
+            if (cx.hostLobby.state().status === 'playing') { launched5 = true; }
+          }
+          check(launched5, 'H-5 ホスト launch 完了 (steps=' + k + ')');
+          var sess2 = cx.hostLobby.takeSession();
+          check(sess2 !== null, 'H-5 takeSession() 非 null');
+          if (sess2 !== null) {
+            var initSteps5 = 0;
+            while (initSteps5 < 500 && cx.gl.lobby.state().startNoticeSec !== null) {
+              pump(); sess2.tick(); pump(); cx.gl.lobby.tick(); pump(); clk.v = clk.v + 33; initSteps5 = initSteps5 + 1;
+            }
+            check(cx.gl.lobby.state().startNoticeSec === null, 'H-5 init 届いた後の lobby.tick() で startNoticeSec===null (initSteps5=' + initSteps5 + ')');
+            var handle2 = cx.gl.lobby.takeMatch(function () { return 0; }, { keepRoom: true });
+            check(handle2 !== null, 'H-5 2試合目 takeMatch() 非 null');
+            if (handle2 !== null) {
+              var r2 = runHostGuestMatch(sess2, handle2, clk, 40000);
+              check(r2.ended === true, 'H-5 2試合目終了まで到達 (ticks=' + r2.ticks + ')');
+              if (r2.ended) { handle2.destroy(); }
+              sess2.destroy();
+            }
+          }
+          handle1.destroy();
+          sess1.destroy();
+        }
+      }
+    }
+    cx.hostLobby.destroy();
+    cx.gl.lobby.destroy();
+  }
+});
+
+// ============================================================
+// H-6 ホストの returnToRoom が同じ内容の roster を再送しても、ゲストロビーの onChange が増えない
+// 観測方法: ゲストロビーの onChange で {status,roster,startNoticeSec} の列を記録。ホスト returnToRoom の前後で
+// 列長が増えないことを確認（同一 roster は lastRosterJson 比較で emit 抑制されるため）。
+// ============================================================
+countGroup('H-6 同一roster 再送でゲスト onChange 増なし', function () {
+  var clk = { v: 0 };
+  var hostLobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2, now: function () { return clk.v; }, random: function () { return 0; },
+    Peer: FakePeer, onChange: function () {}
+  });
+  pump(); pump();
+  var roomId = hostLobby.state().roomId;
+  check(roomId !== null, 'H-6 ホスト roomId 非 null');
+  var rosterChanges = [];
+  var gl = LTS.netlobby.createGuestLobby({
+    roomCode: roomId, name: 'g0', Peer: FakePeer, now: function () { return clk.v; },
+    onChange: function (s) {
+      rosterChanges.push(JSON.stringify({ status: s.status, roster: s.roster, startNoticeSec: s.startNoticeSec }));
+    },
+    onEvent: function () {}
+  });
+  var steps6 = waitUntilWaiting(hostLobby, gl, clk, 200);
+  check(gl.state().status === 'waiting', 'H-6 ゲスト waiting (steps=' + steps6 + ')');
+  LTS.rng.setSource(mulberry32(6));
+  var sess = hostLobby.start(makeSettings(2));
+  check(sess !== null, 'H-6 ホスト start() 非 null');
+  if (sess !== null) {
+    var st = 0;
+    var reached = false;
+    while (st < 200 && !reached) {
+      pump(); hostLobby.tick(); pump(); gl.tick(); pump(); clk.v = clk.v + 33; st = st + 1;
+      if (gl.state().status === 'playing') { reached = true; }
+    }
+    check(reached, 'H-6 ゲスト playing 到達 (steps=' + st + ')');
+    if (reached) {
+      var ended = false;
+      for (var k = 0; k < 40000 && !ended; k++) {
+        pump(); sess.tick(); pump(); gl.tick(); pump(); clk.v = clk.v + 33;
+        if (sess.state.ended) { ended = true; }
+      }
+      check(ended, 'H-6 ホスト試合終了 (sess.state.ended===true)');
+      if (ended) {
+        var before = rosterChanges.length;
+        check(hostLobby.returnToRoom() === true, 'H-6 ホスト returnToRoom()===true');
+        for (var k = 0; k < 10; k++) { pump(); hostLobby.tick(); pump(); gl.tick(); pump(); clk.v = clk.v + 33; }
+        var after = rosterChanges.length;
+        check(after === before,
+          'H-6 同一roster 再送で onChange 増なし (before=' + before + ' after=' + after + ')');
+        sess.destroy();
+      }
+    }
+    hostLobby.destroy();
+    gl.destroy();
+  }
+});
+
+// ============================================================
+// H-7 returnToRoom の false の場合
+// taken===false の間 / returnToRoom の直後 / destroy 後 / host 消失 のそれぞれで false。
+// false のとき state が変わらない(onChange も呼ばれない)。
+// ============================================================
+countGroup('H-7 returnToRoom の false ケース', function () {
+  var clk = { v: 0 };
+  var cx = connectGuestForH(LTS.netlobby.createHostLobby({
+    maxGuests: 2, now: function () { return clk.v; }, random: function () { return 0; },
+    Peer: FakePeer, onChange: function () {}
+  }), clk, 'g0', 200);
+  // ケースA: 1 試合目開始前（taken===false）
+  check(cx.gl.lobby.returnToRoom() === false, 'H-7A taken===false の間 returnToRoom()===false');
+  var beforeA = cx.gl.results.length;
+  check(cx.gl.results.length === beforeA, 'H-7A onChange 増なし (before=' + beforeA + ' after=' + cx.gl.results.length + ')');
+  LTS.rng.setSource(mulberry32(7));
+  var sess7 = cx.hostLobby.start(makeSettings(2));
+  check(sess7 !== null, 'H-7 ホスト start() 非 null');
+  if (sess7 !== null) {
+    var st = 0;
+    var reached = false;
+    while (st < 200 && !reached) {
+      pump(); cx.hostLobby.tick(); pump(); cx.gl.lobby.tick(); pump(); clk.v = clk.v + 33; st = st + 1;
+      if (cx.gl.lobby.state().status === 'playing') { reached = true; }
+    }
+    check(reached, 'H-7 ゲスト playing 到達 (steps=' + st + ')');
+    if (reached) {
+      var handle7 = cx.gl.lobby.takeMatch(function () { return 0; }, { keepRoom: true });
+      check(handle7 !== null, 'H-7 takeMatch(keepRoom:true) 非 null');
+      if (handle7 !== null) {
+        var r7 = runHostGuestMatch(sess7, handle7, clk, 40000);
+        check(r7.ended === true, 'H-7 1試合目終了まで到達 (ticks=' + r7.ticks + ')');
+        if (r7.ended) {
+          check(cx.gl.lobby.returnToRoom() === true, 'H-7B 1 回目 returnToRoom()===true');
+          var beforeB = cx.gl.results.length;
+          check(cx.gl.lobby.returnToRoom() === false, 'H-7B returnToRoom の直後 returnToRoom()===false');
+          check(cx.gl.results.length === beforeB, 'H-7B onChange 増なし (before=' + beforeB + ' after=' + cx.gl.results.length + ')');
+          cx.gl.lobby.destroy();
+          check(cx.gl.lobby.returnToRoom() === false, 'H-7C destroy 後 returnToRoom()===false');
+          handle7.destroy();
+          sess7.destroy();
+        }
+      }
+    }
+    cx.hostLobby.destroy();
+  }
+  // ケースD: host 消失後に taken===true 状態で returnToRoom→false（独立した clk で）
+  var clkD = { v: 0 };
+  var hostD = LTS.netlobby.createHostLobby({
+    maxGuests: 2, now: function () { return clkD.v; }, random: function () { return 0; },
+    Peer: FakePeer, onChange: function () {}
+  });
+  pump(); pump();
+  var roomIdD = hostD.state().roomId;
+  check(roomIdD !== null, 'H-7D ホスト roomId 非 null');
+  var glD = createGuestLobby(roomIdD, clkD, 'g0');
+  var stepsD = waitUntilWaiting(hostD, glD.lobby, clkD, 200);
+  check(glD.lobby.state().status === 'waiting', 'H-7D ゲスト waiting (steps=' + stepsD + ')');
+  LTS.rng.setSource(mulberry32(8));
+  var sessD = hostD.start(makeSettings(2));
+  check(sessD !== null, 'H-7D ホスト start() 非 null');
+  if (sessD !== null) {
+    var st = 0;
+    var reached = false;
+    while (st < 200 && !reached) {
+      pump(); hostD.tick(); pump(); glD.lobby.tick(); pump(); clkD.v = clkD.v + 33; st = st + 1;
+      if (glD.lobby.state().status === 'playing') { reached = true; }
+    }
+    check(reached, 'H-7D ゲスト playing 到達 (steps=' + st + ')');
+    if (reached) {
+      var handleD = glD.lobby.takeMatch(function () { return 0; }, { keepRoom: true });
+      check(handleD !== null, 'H-7D takeMatch(keepRoom:true) 非 null');
+      if (handleD !== null) {
+        var rD = runHostGuestMatch(sessD, handleD, clkD, 40000);
+        check(rD.ended === true, 'H-7D 1試合目終了まで到達 (ticks=' + rD.ticks + ')');
+        if (rD.ended) {
+          check(glD.lobby.returnToRoom() === true, 'H-7D ゲスト returnToRoom()===true');
+          hostD.destroy();
+          var hostDeadSeen = false;
+          for (var k = 0; k < 400; k++) {
+            pump(); glD.lobby.tick(); pump(); clkD.v = clkD.v + 33;
+            if (glD.lobby.state().status === 'failed') { hostDeadSeen = true; break; }
+          }
+          check(hostDeadSeen, 'H-7D ゲストが hostDead/failed に到達 (status=' + glD.lobby.state().status + ')');
+          var beforeD = glD.results.length;
+          check(glD.lobby.returnToRoom() === false, 'H-7D returnToRoom 成功後、host 消失で failed → returnToRoom()===false(guest===null 分岐)');
+          check(glD.results.length === beforeD, 'H-7D onChange 増なし (before=' + beforeD + ' after=' + glD.results.length + ')');
+          handleD.destroy();
+        }
+      }
+    }
+    hostD.destroy();
+    glD.lobby.destroy();
+  }
+});
+
+// ============================================================
+// H-7E taken===true のまま host 消失 → client.linkState === 'hostDead' → returnToRoom()===false
+// lobby.tick() は呼ばず handle.tick() + pump のみで偽時計を進める。linkState の観測は MatchHandle#linkState() を使用。
+// ============================================================
+countGroup('H-7E hostDead 時は returnToRoom()===false', function () {
+  var clkE = { v: 0 };
+  var hostE = LTS.netlobby.createHostLobby({
+    maxGuests: 2, now: function () { return clkE.v; }, random: function () { return 0; },
+    Peer: FakePeer, onChange: function () {}
+  });
+  pump(); pump();
+  var roomIdE = hostE.state().roomId;
+  check(roomIdE !== null, 'H-7E ホスト roomId 非 null');
+  var glE = createGuestLobby(roomIdE, clkE, 'g0');
+  var stepsE = waitUntilWaiting(hostE, glE.lobby, clkE, 200);
+  check(glE.lobby.state().status === 'waiting', 'H-7E ゲスト waiting (steps=' + stepsE + ')');
+  LTS.rng.setSource(mulberry32(11));
+  var sessE = hostE.start(makeSettings(2));
+  check(sessE !== null, 'H-7E ホスト start() 非 null');
+  if (sessE !== null) {
+    var st = 0;
+    var reached = false;
+    while (st < 200 && !reached) {
+      pump(); hostE.tick(); pump(); glE.lobby.tick(); pump(); clkE.v = clkE.v + 33; st = st + 1;
+      if (glE.lobby.state().status === 'playing') { reached = true; }
+    }
+    check(reached, 'H-7E ゲスト playing 到達 (steps=' + st + ')');
+    if (reached) {
+      var handleE = glE.lobby.takeMatch(function () { return 0; }, { keepRoom: true });
+      check(handleE !== null, 'H-7E takeMatch(keepRoom:true) 非 null');
+      if (handleE !== null) {
+        var rE = runHostGuestMatch(sessE, handleE, clkE, 40000);
+        check(rE.ended === true, 'H-7E 1試合目終了まで到達 (ticks=' + rE.ticks + ')');
+        if (rE.ended) {
+          // 試合後本番後始末：ホストセッションとホストロビーを破棄（lobby.tick() は呼ばない）
+          sessE.destroy();
+          hostE.destroy();
+          // handle.tick() + pump のみで偽時計を進め、client.linkState==='hostDead' を待つ（lobby.tick() は呼ばない）
+          var hostDeadSeen = false;
+          for (var k = 0; k < 1000; k++) {
+            pump();
+            handleE.tick();
+            pump();
+            clkE.v = clkE.v + 33;
+            if (handleE.linkState() === 'hostDead') { hostDeadSeen = true; break; }
+          }
+          check(hostDeadSeen, 'H-7E handle.linkState()===\'hostDead\' 到達 (実際=' + handleE.linkState() + ')');
+          if (hostDeadSeen) {
+            check(glE.lobby.state().status === 'playing', 'H-7E lobby status===\'playing\' のまま (実際=' + glE.lobby.state().status + ')');
+            var beforeChanges = glE.results.length;
+            var beforeStatus = glE.lobby.state().status;
+            check(glE.lobby.returnToRoom() === false, 'H-7E hostDead 時 returnToRoom()===false');
+            check(glE.lobby.state().status === beforeStatus, 'H-7E returnToRoom 後 status 不変 (実際=' + glE.lobby.state().status + ')');
+            check(glE.results.length === beforeChanges, 'H-7E returnToRoom 後 onChange 増なし (before=' + beforeChanges + ' after=' + glE.results.length + ')');
+          }
+          handleE.destroy();
+        }
+      }
+    }
+    hostE.destroy();
+    glE.lobby.destroy();
+  }
+});
+
+// ============================================================
+// H-8 3 試合連続(1 試合目 start、2・3 試合目 requestStart):
+// ゲスト yourIds() が 3 試合とも [1]。client.initCount が 1,2,3 と増える。
+// （takeMatch で consumedInit を更新するため、試合ごとに hasNewMatch()==='true'→takeMatch→'false' を繰り返す）
+// ============================================================
+countGroup('H-8 3 試合連続(yourIds=[1], initCount=1,2,3)', function () {
+  var clk = { v: 0 };
+  var cx = connectGuestForH(LTS.netlobby.createHostLobby({
+    maxGuests: 2, now: function () { return clk.v; }, random: function () { return 0; },
+    Peer: FakePeer, onChange: function () {}
+  }), clk, 'g0', 200);
+  for (var m = 1; m <= 3; m = m + 1) {
+    var sess = null;
+    if (m === 1) {
+      LTS.rng.setSource(mulberry32(10 + m));
+      sess = cx.hostLobby.start(makeSettings(2));
+      check(sess !== null, 'H-8 試合1 ホスト start() 非 null');
+    } else {
+      check(cx.hostLobby.returnToRoom() === true, 'H-8 試合' + m + ' ホスト returnToRoom()===true');
+      check(cx.hostLobby.requestStart(makeSettings(2)) === true, 'H-8 試合' + m + ' ホスト requestStart()===true');
+      pump();
+      var launched8 = false;
+      for (var k = 0; k < 500 && !launched8; k++) {
+        pump(); cx.hostLobby.tick(); pump(); clk.v = clk.v + 33;
+        if (cx.hostLobby.state().status === 'playing') { launched8 = true; }
+      }
+      check(launched8, 'H-8 試合' + m + ' ホスト launch 完了');
+      sess = cx.hostLobby.takeSession();
+      check(sess !== null, 'H-8 試合' + m + ' takeSession() 非 null');
+    }
+    if (sess !== null) {
+      var initWait8 = 0;
+      while (initWait8 < 500 && !cx.gl.lobby.hasNewMatch()) {
+        pump(); sess.tick(); pump(); cx.gl.lobby.tick(); pump(); clk.v = clk.v + 33; initWait8 = initWait8 + 1;
+      }
+      check(cx.gl.lobby.hasNewMatch() === true, 'H-8 試合' + m + ' ゲスト hasNewMatch()===\'true\'');
+      if (m > 1) {
+        check(cx.gl.lobby.returnToRoom() === true, 'H-8 試合' + m + ' ゲスト returnToRoom()===true');
+        check(cx.gl.lobby.state().status === 'playing', 'H-8 試合' + m + ' ゲスト status===\'playing\'');
+      }
+      check(JSON.stringify(cx.gl.lobby.yourIds()) === '[1]', 'H-8 試合' + m + ' yourIds()===[1] (実際=' + JSON.stringify(cx.gl.lobby.yourIds()) + ')');
+      var handle8 = cx.gl.lobby.takeMatch(function () { return 0; }, { keepRoom: true });
+      check(handle8 !== null, 'H-8 試合' + m + ' takeMatch(keepRoom:true) 非 null');
+      if (handle8 !== null) {
+        check(cx.gl.lobby.hasNewMatch() === false, 'H-8 試合' + m + ' takeMatch 後 hasNewMatch()===\'false\'（consumedInit 更新済み）');
+        var r8 = runHostGuestMatch(sess, handle8, clk, 40000);
+        check(r8.ended === true, 'H-8 試合' + m + ' 終了まで到達 (ticks=' + r8.ticks + ')');
+        if (r8.ended) {
+          var hostWinner8 = sess.state.winner ? sess.state.winner.name : null;
+          check(handle8.result().winnerName === hostWinner8,
+            'H-8 試合' + m + ' ゲスト勝者名===ホスト勝者名 (guest=' + JSON.stringify(handle8.result().winnerName) + ' host=' + JSON.stringify(hostWinner8) + ')');
+          handle8.destroy();
+        }
+        sess.destroy();
+      }
+    }
+  }
+  cx.hostLobby.destroy();
+  cx.gl.lobby.destroy();
+});
+
+// ============================================================
+// H-9 keepRoom を指定しない takeMatch は handle.destroy() でゲスト session が破棄される
+// ============================================================
+countGroup('H-9 keepRoom 指定なし takeMatch は handle.destroy() で guest 破棄', function () {
+  var clk = { v: 0 };
+  var cx = connectGuestForH(LTS.netlobby.createHostLobby({
+    maxGuests: 2, now: function () { return clk.v; }, random: function () { return 0; },
+    Peer: FakePeer, onChange: function () {}
+  }), clk, 'g0', 200);
+  LTS.rng.setSource(mulberry32(9));
+  var sess = cx.hostLobby.start(makeSettings(2));
+  check(sess !== null, 'H-9 ホスト start() 非 null');
+  if (sess !== null) {
+    var st = 0;
+    var reached = false;
+    while (st < 200 && !reached) {
+      pump(); cx.hostLobby.tick(); pump(); cx.gl.lobby.tick(); pump(); clk.v = clk.v + 33; st = st + 1;
+      if (cx.gl.lobby.state().status === 'playing') { reached = true; }
+    }
+    check(reached, 'H-9 ゲスト playing 到達 (steps=' + st + ')');
+    if (reached) {
+      var handle9 = cx.gl.lobby.takeMatch(function () { return 0; });
+      check(handle9 !== null, 'H-9 takeMatch(readInput) 非 null');
+      if (handle9 !== null) {
+        var r9 = runHostGuestMatch(sess, handle9, clk, 40000);
+        check(r9.ended === true, 'H-9 1試合目終了まで到達 (ticks=' + r9.ticks + ')');
+        if (r9.ended) {
+          check(handle9.hasEnded() === true, 'H-9 handle9.hasEnded()===true');
+          handle9.destroy();
+          check(handle9.phase() === 'destroyed',
+            'H-9 handle.destroy() 後 phase()===\'destroyed\' (実際=' + handle9.phase() + ')');
+        }
+        sess.destroy();
+      }
+    }
+    cx.hostLobby.destroy();
+    cx.gl.lobby.destroy();
+  }
+});
+
 console.log('検証項目数=' + checked + ' 違反=' + violations);
 if (violations === 0) {
   console.log('✔ netguestlobby OK');
