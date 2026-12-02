@@ -279,9 +279,8 @@ LTS.ui = (function () {
                 onStartCb(getSettings());
         });
         els.backBtn.addEventListener('click', function () {
-            showLobby();
-            if (LTS.main && LTS.main.stop)
-                LTS.main.stop();
+            if (LTS.main && LTS.main.backToLobby)
+                LTS.main.backToLobby();
         });
         // ホスト控室パネルのイベント（ロジックは持たせず、コールバックを呼ぶだけ）
         els.onlineHostBtn.addEventListener('click', function () {
@@ -346,7 +345,7 @@ LTS.ui = (function () {
         document.body.appendChild(linkBox);
         startBox = document.createElement('div');
         startBox.id = 'ltsStartBox';
-        startBox.className = 'hidden';
+        startBox.className = 'ltsLinkMsg hidden';
         document.body.appendChild(startBox);
     }
     function showVanishNotice(name) {

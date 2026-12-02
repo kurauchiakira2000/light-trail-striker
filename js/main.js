@@ -12,6 +12,7 @@ LTS.main = (function () {
     var display = null; // 現在の試合の表示設定。試合間のみ保持。
     var viewports = [];
     var hostLobby = null; // ホスト側ロビー（部屋を開いた間のみ非 null）
+    var hostPendingDisplay = null; // requestStart から launch までの間、表示設定を保持する
     var guestLobby = null; // ゲスト側ロビー（参加中〜試合引き渡しまで非 null）
     var guestControl = 'arrows'; // ゲスト側の操作タイプ（arrows / swipe / dpad 等）
     var guestTaken = false; // takeMatch 後の無限リトライ防止フラグ
@@ -133,6 +134,7 @@ LTS.main = (function () {
             return; // 試合中は開設しない
         var lobby = LTS.netlobby.createHostLobby({
             maxGuests: 5,
+            getHostName: function () { return LTS.ui.getSettings().players[0].name; },
             onChange: function (s) { LTS.ui.updateHostPanel(s); },
             onEvent: onGameEvent // (ev, frame) は onGameEvent と同シグネチャ
         });
@@ -147,12 +149,33 @@ LTS.main = (function () {
         // settings のディープコピーを作り、ホスト端末（player 0）を人間操作にする
         var settingsCopy = JSON.parse(JSON.stringify(settings));
         settingsCopy.players[0].isHuman = true;
-        var sess = hostLobby.start(settingsCopy);
-        if (sess === null) {
-            // 開始条件未満（no-guests / too-many-guests 等）。エラー表示のみでロビーは保持する。
-            LTS.ui.updateHostPanel(hostLobby.state());
-            return;
+        var d = {
+            playerIds: [0],
+            humanControls: { 0: settingsCopy.players[0].control },
+            showPersonality: settingsCopy.showPersonality
+        };
+        if (hostLobby.roundsPlayed() === 0) {
+            // 初回：即座に試合を開始する
+            var sess = hostLobby.start(settingsCopy);
+            if (sess === null) {
+                // 開始条件未満（no-guests / too-many-guests 等）。エラー表示のみでロビーは保持する。
+                LTS.ui.updateHostPanel(hostLobby.state());
+                return;
+            }
+            beginHostMatch(sess, d);
         }
+        else {
+            // 2試合目以降：予告を出して部屋を維持したまま開始を予約する
+            if (!hostLobby.requestStart(settingsCopy)) {
+                LTS.ui.updateHostPanel(hostLobby.state());
+                return;
+            }
+            hostPendingDisplay = d;
+        }
+    }
+    // ホスト試合の実際の開始。createHost(sess) → startMatch を行う。
+    // 例外時は sess.destroy、disposeHost、abortMatchStart、console.error と従来と同じ処理を行う。
+    function beginHostMatch(sess, d) {
         var handle;
         try {
             handle = LTS.match.createHost(sess);
@@ -166,11 +189,6 @@ LTS.main = (function () {
             console.error(e);
             return;
         }
-        var d = {
-            playerIds: [0],
-            humanControls: { 0: settingsCopy.players[0].control },
-            showPersonality: settingsCopy.showPersonality
-        };
         try {
             startMatch(handle, d);
         }
@@ -186,6 +204,7 @@ LTS.main = (function () {
             return;
         hostLobby.destroy();
         hostLobby = null;
+        hostPendingDisplay = null;
         LTS.ui.hideHostPanel();
     }
     // 「控室を閉じる」ボタンから呼ばれる。disposeHost と同じ。
@@ -357,7 +376,22 @@ LTS.main = (function () {
         requestAnimationFrame(loop);
         if (hostLobby !== null) {
             hostLobby.tick();
-        } // 試合中の status==='playing' では内部で早期 return する
+            LTS.ui.setHostCountdown(hostLobby.startCountdown());
+            var held = hostLobby.takeSession();
+            if (held !== null) {
+                if (hostPendingDisplay !== null) {
+                    beginHostMatch(held, hostPendingDisplay);
+                }
+                else {
+                    try {
+                        held.destroy();
+                    }
+                    catch (e) { }
+                }
+                hostPendingDisplay = null;
+            }
+            // beginHostMatch の中で disposeHost される場合があるので、以降で hostLobby を参照しない
+        }
         if (guestLobby !== null) {
             guestLobby.tick();
             tryStartGuestMatch();
@@ -420,6 +454,33 @@ LTS.main = (function () {
         window.addEventListener('orientationchange', function () { setTimeout(layout, 100); });
         requestAnimationFrame(loop);
     }
+    // 試合後の控室復帰。ホストのオンライン試合（match!==null かつ hostLobby!==null）のときは
+    // 部屋を維持して returnToRoom する。それ以外は従来どおり stop() 経由で破棄して控室へ戻る。
+    function backToLobby() {
+        if (hostLobby !== null && match !== null) {
+            running = false;
+            paused = false;
+            match.destroy();
+            match = null;
+            display = null;
+            viewports = [];
+            LTS.ui.clearNotices();
+            shownLink = 'ok';
+            var hl = hostLobby;
+            var kept = hl.returnToRoom();
+            if (!kept) {
+                disposeHost();
+            }
+            LTS.ui.showLobby();
+            if (kept) {
+                LTS.ui.updateHostPanel(hl.state());
+            }
+        }
+        else {
+            LTS.ui.showLobby();
+            stop();
+        }
+    }
     // 控室へ戻った時などにループを停止する
     function stop() {
         running = false;
@@ -451,6 +512,6 @@ LTS.main = (function () {
     function getGuestLobby() {
         return guestLobby;
     }
-    return { startGame: startGame, startMatch: startMatch, stop: stop, getSession: getSession, getHostLobby: getHostLobby, getGuestLobby: getGuestLobby };
+    return { startGame: startGame, startMatch: startMatch, stop: stop, backToLobby: backToLobby, getSession: getSession, getHostLobby: getHostLobby, getGuestLobby: getGuestLobby };
 })();
 //# sourceMappingURL=main.js.map

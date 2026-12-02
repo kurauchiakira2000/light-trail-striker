@@ -307,6 +307,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     startGame(s: { count: number; showPersonality: boolean; players: PlayerRowData[] }): void;
     startMatch(handle: MatchHandle, d: { playerIds: number[]; humanControls: { [playerId: number]: string; }; showPersonality: boolean; }): void;
     stop(): void;
+    backToLobby(): void;
     getSession(): LTS.GameSession | null;  // デバッグ・手動確認用
     getHostLobby(): LTS.NetHostLobby | null;  // デバッグ・手動確認用
     getGuestLobby(): LTS.NetGuestLobby | null;  // デバッグ・手動確認用。ゲスト側ロビー（未参加時は null）
