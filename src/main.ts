@@ -270,7 +270,7 @@ LTS.main = (function () {
       return;
     }
     guestTaken = true;                   // 無限リトライ防止：先に立てる
-    var handle: LTS.MatchHandle | null = guestLobby.takeMatch(guestLobby.makeReadInput(guestControl));
+    var handle: LTS.MatchHandle | null = guestLobby.takeMatch(guestLobby.makeReadInput(guestControl), { keepRoom: true });
     if (handle === null) {
       console.error('takeMatch returned null');
       disposeGuest();
@@ -292,6 +292,31 @@ LTS.main = (function () {
       abortMatchStart(handle);
       disposeGuest();
       console.error(e);
+    }
+  }
+
+  // ゲスト試合のロールオーバー。結果画面にいる間に次の試合の init が届いた場合に切り替える。
+  // 先頭で guestLobby の null チェックを行い、null なら即 return する。
+  // match が非 null のときは試合を破棄して表示状態をリセットし、guestTaken を false に戻す。
+  // returnToRoom() が true（status='playing'）なら、同じフレームの tryStartGuestMatch が新しい試合を取得する。
+  // false の場合は控室へ戻り、guestLobby を破棄する（rolloverGuestMatch の中で disposeGuest される場合がある）。
+  function rolloverGuestMatch(): void {
+    var gl = guestLobby;
+    if (gl === null) return;
+    if (match !== null) {
+      running = false;
+      paused = false;
+      match.destroy();
+      match = null;
+      display = null;
+      viewports = [];
+      LTS.ui.clearNotices();
+      shownLink = 'ok';
+    }
+    guestTaken = false;
+    if (!gl.returnToRoom()) {
+      LTS.ui.showLobby();
+      disposeGuest();
     }
   }
 
@@ -372,7 +397,10 @@ LTS.main = (function () {
       }
       // beginHostMatch の中で disposeHost される場合があるので、以降で hostLobby を参照しない
     }
-    if (guestLobby !== null) { guestLobby.tick(); tryStartGuestMatch(); }  // ゲストロビーの tick と試合引き渡し
+    if (guestLobby !== null) {
+      if (guestTaken && guestLobby.hasNewMatch()) { rolloverGuestMatch(); }
+      if (guestLobby !== null) { guestLobby.tick(); tryStartGuestMatch(); }  // ゲストロビーの tick と試合引き渡し
+    }
 
     // [ESC] で一時停止/再開をトグル
     if (running && match && match.canPause && LTS.input && typeof LTS.input.samplePause === 'function') {
@@ -457,6 +485,27 @@ LTS.main = (function () {
       LTS.ui.showLobby();
       if (kept) {
         LTS.ui.updateHostPanel(hl.state());
+      }
+    } else if (guestLobby !== null && match !== null) {
+      // ゲストのオンライン試合（match!==null かつ guestLobby!==null）のときは
+      // 部屋を維持して returnToRoom する。それ以外は従来どおり stop() 経由で破棄して控室へ戻る。
+      running = false;
+      paused = false;
+      match.destroy();
+      match = null;
+      display = null;
+      viewports = [];
+      LTS.ui.clearNotices();
+      shownLink = 'ok';
+      guestTaken = false;
+      var gl = guestLobby;
+      var kept = gl.returnToRoom();
+      if (!kept) {
+        disposeGuest();
+      }
+      LTS.ui.showLobby();
+      if (kept) {
+        LTS.ui.updateGuestPanel(gl.state());
       }
     } else {
       LTS.ui.showLobby();
