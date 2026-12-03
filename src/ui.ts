@@ -60,6 +60,8 @@ LTS.ui = (function () {
   var noticeBox: HTMLElement | null = null;       // 「{name}消失」行の積み重ねコンテナ
   var linkBox: HTMLElement | null = null;         // リンク状態通知（常時表示用）
   var startBox: HTMLElement | null = null;        // ゲスト向け開始予告ボックス（遅延生成）
+  var msgBox: HTMLElement | null = null;          // 開始時名前検証の一時メッセージボックス（遅延生成）
+  var msgBoxTimer: number | null = null;          // showMessage の自動非表示タイマー ID
   var vanishTimers: number[] = [];                // 消失通知の setTimeout ID 配列
   var heldHostCountdown: number | null = null;    // setHostCountdown の直前値（重複更新防止）
   var linkState: 'lost' | 'kicked' | 'hostDead' | null = null;  // 現在表示中のリンク状態
@@ -177,7 +179,11 @@ LTS.ui = (function () {
     var typeEl: HTMLSelectElement = row.querySelector('.row-type') as HTMLSelectElement;
 
     nameEl.addEventListener('input', function () {
-      rowData[i].name = nameEl.value;
+      var v = nameEl.value;
+      rowData[i].name = v;
+      // 空の入力は getSettings と同じ既定名に置き換わるため OK 扱いとする
+      var eff = v === '' ? (rowData[i].name || ('プレイヤー' + (i + 1))) : v;
+      nameEl.style.borderColor = nameProblem(eff) ? '#ff4d6d' : '';
       var w = getWins();
       var b = row.querySelector('.row-wins b');
       if (b) b.textContent = String(w[nameEl.value] || 0);
@@ -214,6 +220,7 @@ LTS.ui = (function () {
           var nn = rowData[i].isHuman ? defHuman : defCpu;
           rowData[i].name = nn;
           nameEl.value = nn;
+          nameEl.style.borderColor = '';
           var w = getWins();
           var b = row.querySelector('.row-wins b');
           if (b) b.textContent = String(w[nn] || 0);
@@ -240,6 +247,24 @@ LTS.ui = (function () {
       showPersonality: els.showPersonality.checked,
       players: players
     };
+  }
+
+  // 名前が不正か。LTS.netutil が未定義のときは問題なし(false)を返す。
+  function nameProblem(name: string): boolean {
+    var nu: LTS.Netutil | undefined = LTS.netutil;
+    if (typeof nu === 'undefined') return false;
+    return nu.checkName(name).ok === false;
+  }
+
+  // getSettings の players から、先頭で name が不正な行の添字を返す。なければ -1。
+  function firstInvalidRow(): number {
+    var players = getSettings().players;
+    var i = 0;
+    while (i < players.length) {
+      if (nameProblem(players[i].name)) return i;
+      i = i + 1;
+    }
+    return -1;
   }
 
   /* ---------------- 画面切り替え ---------------- */
@@ -311,6 +336,11 @@ LTS.ui = (function () {
       buildRows(parseInt(els.count.value, 10));
     });
     els.startBtn.addEventListener('click', function () {
+      var idx = firstInvalidRow();
+      if (idx !== -1) {
+        showMessage(slotLabel(idx) + ' の名前が使えません（空白は不可。全角は6文字まで）');
+        return;
+      }
       if (onStartCb) onStartCb(getSettings());
     });
     els.retryBtn.addEventListener('click', function () {
@@ -324,6 +354,11 @@ LTS.ui = (function () {
       if (onHostOpenCb) onHostOpenCb();
     });
     els.hostStartBtn.addEventListener('click', function () {
+      var idx = firstInvalidRow();
+      if (idx !== -1) {
+        showMessage(slotLabel(idx) + ' の名前が使えません（空白は不可。全角は6文字まで）');
+        return;
+      }
       if (onHostStartCb) onHostStartCb(getSettings());
     });
     els.hostCloseBtn.addEventListener('click', function () {
@@ -365,6 +400,8 @@ LTS.ui = (function () {
         '#ltsLinkBox.hidden{display:none!important;}' +
         '#ltsStartBox{position:fixed;pointer-events:none;z-index:40;user-select:none;top:48px;left:50%;transform:translateX(-50%);display:flex;align-items:center;justify-content:center;}' +
         '#ltsStartBox.hidden{display:none!important;}' +
+        '#ltsMsgBox{position:fixed;pointer-events:none;z-index:40;user-select:none;top:88px;left:50%;transform:translateX(-50%);display:flex;align-items:center;justify-content:center;}' +
+        '#ltsMsgBox.hidden{display:none!important;}' +
         '.ltsNoticeRow{background:rgba(0,0,0,0.75);color:#fff;padding:6px 12px;border-radius:4px;font-size:14px;line-height:1.4;text-shadow:0 0 6px rgba(0,0,0,0.9);}' +
         '.ltsLinkMsg{background:rgba(0,0,0,0.85);color:#fff;padding:8px 16px;border-radius:4px;font-size:15px;font-weight:bold;text-shadow:0 0 8px rgba(0,0,0,0.9);}';
       document.head.appendChild(style);
@@ -384,6 +421,11 @@ LTS.ui = (function () {
     startBox.id = 'ltsStartBox';
     startBox.className = 'ltsLinkMsg hidden';
     document.body.appendChild(startBox);
+
+    msgBox = document.createElement('div');
+    msgBox.id = 'ltsMsgBox';
+    msgBox.className = 'ltsLinkMsg hidden';
+    document.body.appendChild(msgBox);
   }
 
   function showVanishNotice(name: string): void {
@@ -472,6 +514,26 @@ LTS.ui = (function () {
 
     noticeBox.innerHTML = '';
     hideLinkNotice();
+  }
+
+  // 開始時の名前検証メッセージ。4000ms で自動非表示（textContent で設定、innerHTML は使わない）。
+  function showMessage(text: string): void {
+    ensureDom();
+    if (!msgBox) return;
+    // 直前のタイマーがあれば破棄してから新しいタイマーを張る
+    if (msgBoxTimer !== null) {
+      clearTimeout(msgBoxTimer);
+      msgBoxTimer = null;
+    }
+    msgBox.textContent = text;
+    msgBox.classList.remove('hidden');
+    msgBoxTimer = setTimeout(function () {
+      msgBoxTimer = null;
+      if (msgBox) {
+        msgBox.classList.add('hidden');
+        msgBox.textContent = '';
+      }
+    }, 4000);
   }
 
   /* ---------------- ホスト控室パネル：エラー文言 ---------------- */
