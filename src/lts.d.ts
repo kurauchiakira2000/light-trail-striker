@@ -702,6 +702,8 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     setInput(rel: RelInput): void;               // client が無い間は何もしない
     tick(): void;
     destroy(): void;
+    // 控室に戻ったことをホストへ知らせる。送ったら true（welcome 前・destroyed・failed・hostDead では false）
+    notifyInRoom(): boolean;
   }
   interface NetsessionModule { createHost(opts: NetHostSessionOptions): NetHostSession; createGuest(opts: NetGuestSessionOptions): NetGuestSession; }
 

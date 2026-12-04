@@ -314,6 +314,12 @@ LTS.netsession = (function () {
         if (joinGuest !== null) {
           joinGuest.destroy();
         }
+      },
+      notifyInRoom: function (): boolean {
+        if (destroyed || failed || client === null) return false;
+        if (client.linkState === 'hostDead') return false;
+        try { opts.transport.send({ type: 'inRoom' }); } catch (e) { return false; }
+        return true;
       }
     };
   }
