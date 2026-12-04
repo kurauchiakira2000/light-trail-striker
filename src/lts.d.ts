@@ -218,7 +218,8 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     | { type: 'hold'; cycle: number }
     | { type: 'resync' }
     | { type: 'startNotice'; sec: number }
-    | { type: 'roster'; names: string[] };
+    | { type: 'roster'; names: string[] }
+    | { type: 'inRoom' };
 
   // audio.js: Web Audio API によるサウンド生成
   interface Audio {

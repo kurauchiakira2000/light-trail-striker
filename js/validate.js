@@ -213,6 +213,9 @@ LTS.validate = (function () {
         if (t === 'resync') {
             return { ok: true, reason: '' };
         }
+        if (t === 'inRoom') {
+            return { ok: true, reason: '' };
+        }
         return { ok: false, reason: 'unknown_type' };
     }
     // ゲスト宛メッセージ（down）の検証

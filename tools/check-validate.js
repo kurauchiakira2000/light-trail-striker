@@ -54,6 +54,29 @@ var cases = [
   ['(up) syncOk lensなし', function () { checkUpValid({ type: 'syncOk', cycle: 1, input: 0 }, 100, '(up) syncOk lensなし'); }, true],
   ['(up) syncOk lensあり', function () { checkUpValid({ type: 'syncOk', cycle: 2, input: 1, lens: [{ pathLen: 10, spinLen: 5 }] }, 100, '(up) syncOk lensあり'); }, true],
   ['(up) resync', function () { checkUpValid({ type: 'resync' }, 100, '(up) resync'); }, true],
+  ['(up) inRoom ok', function () {
+    var msg = { type: 'inRoom' };
+    var bytes = JSON.stringify(msg).length;
+    var r = LTS.validate.checkUp(msg, bytes);
+    ok(r.ok === true, '(up) inRoom ok=true');
+    ok(r.reason === '', '(up) inRoom reason=' + r.reason);
+    lastOk = true;
+  }, true],
+  ['(up) inRoom too_large', function () {
+    var msg = { type: 'inRoom' };
+    var r = LTS.validate.checkUp(msg, LTS.config.MAX_MSG_BYTES_UP + 1);
+    ok(r.ok === false, '(up) inRoom too_large ok=false');
+    ok(r.reason === 'too_large', '(up) inRoom too_large reason=' + r.reason);
+    lastOk = false;
+  }, false],
+  ['(up) inroom unknown_type', function () {
+    var msg = { type: 'inroom' };
+    var bytes = JSON.stringify(msg).length;
+    var r = LTS.validate.checkUp(msg, bytes);
+    ok(r.ok === false, '(up) inroom ok=false');
+    ok(r.reason === 'unknown_type', '(up) inroom reason=' + r.reason);
+    lastOk = false;
+  }, false],
   ['(up) keepAliveAck', function () { checkUpValid({ type: 'keepAliveAck', seq: 5 }, 100, '(up) keepAliveAck'); }, true],
   ['(up) ready', function () { checkUpValid({ type: 'ready', matchId: 'abc123' }, 100, '(up) ready'); }, true],
   // ---- checkUp 異常系 ----
@@ -214,6 +237,14 @@ var cases = [
   ['(down) roster サイズ超過 too_large', function () { var bigNames = []; for (var k = 0; k < 6; k++) bigNames.push('x'.repeat(500)); checkDownInvalid({ type: 'roster', names: bigNames }, LTS.config.MAX_MSG_BYTES_DOWN + 1, '(down) roster サイズ超過 too_large'); }, false],
   ['(up) startNotice unknown_type', function () { checkUpInvalid({ type: 'startNotice', sec: 5 }, 100, '(up) startNotice unknown_type'); }, false],
   ['(up) roster unknown_type', function () { checkUpInvalid({ type: 'roster', names: ['a'] }, 100, '(up) roster unknown_type'); }, false],
+  ['(down) inRoom unknown_type', function () {
+    var msg = { type: 'inRoom' };
+    var bytes = JSON.stringify(msg).length;
+    var r = LTS.validate.checkDown(msg, bytes);
+    ok(r.ok === false, '(down) inRoom ok=false');
+    ok(r.reason === 'unknown_type', '(down) inRoom reason=' + r.reason);
+    lastOk = false;
+  }, false],
 ];
 for (var i = 0; i < cases.length; i++) {
   lastOk = null;  // 各ケース関数が必ず判定ヘルパーを呼ぶことを保証
