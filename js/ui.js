@@ -143,9 +143,8 @@ LTS.ui = (function () {
         nameEl.addEventListener('input', function () {
             var v = nameEl.value;
             rowData[i].name = v;
-            // 空の入力は getSettings と同じ既定名に置き換わるため OK 扱いとする
-            var eff = v === '' ? (rowData[i].name || ('プレイヤー' + (i + 1))) : v;
-            nameEl.style.borderColor = nameProblem(eff) ? '#ff4d6d' : '';
+            // 空の入力もそのまま不正扱い（既定名への置き換えは行わない）。空文字は checkName が 'empty' で不正とするので赤になる。
+            nameEl.style.borderColor = nameProblem(v) ? '#ff4d6d' : '';
             var w = getWins();
             var b = row.querySelector('.row-wins b');
             if (b)
@@ -217,16 +216,26 @@ LTS.ui = (function () {
             return false;
         return nu.checkName(name).ok === false;
     }
-    // getSettings の players から、先頭で name が不正な行の添字を返す。なければ -1。
+    // 画面の入力内容(rowData)から、先頭で name が不正な行の添字を返す。なければ -1。
+    // getSettings().players は既定名に置き換えるため使わず、rowData の d.name（空文字もそのまま）を渡す。
     function firstInvalidRow() {
-        var players = getSettings().players;
+        var count = parseInt(els.count.value, 10);
         var i = 0;
-        while (i < players.length) {
-            if (nameProblem(players[i].name))
+        while (i < count) {
+            var d = rowData[i] || defaultData(i);
+            if (nameProblem(d.name))
                 return i;
             i = i + 1;
         }
         return -1;
+    }
+    // 開始時の名前不正メッセージ。空の名前は「空です」文言、それ以外は従来の文言。
+    function invalidNameMessage(idx) {
+        var d = rowData[idx] || defaultData(idx);
+        if (d.name === '') {
+            return slotLabel(idx) + ' の名前が空です。名前を入力してください';
+        }
+        return slotLabel(idx) + ' の名前が使えません（空白は不可。全角は6文字まで）';
     }
     /* ---------------- 画面切り替え ---------------- */
     function showLobby() {
@@ -298,7 +307,7 @@ LTS.ui = (function () {
         els.startBtn.addEventListener('click', function () {
             var idx = firstInvalidRow();
             if (idx !== -1) {
-                showMessage(slotLabel(idx) + ' の名前が使えません（空白は不可。全角は6文字まで）');
+                showMessage(invalidNameMessage(idx));
                 return;
             }
             if (onStartCb)
@@ -320,7 +329,7 @@ LTS.ui = (function () {
         els.hostStartBtn.addEventListener('click', function () {
             var idx = firstInvalidRow();
             if (idx !== -1) {
-                showMessage(slotLabel(idx) + ' の名前が使えません（空白は不可。全角は6文字まで）');
+                showMessage(invalidNameMessage(idx));
                 return;
             }
             if (onHostStartCb)
