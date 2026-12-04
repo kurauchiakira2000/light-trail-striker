@@ -878,6 +878,63 @@ countGroup('N-7 ゲスト入力', function () {
 });
 
 // ============================================================
+// N-8 inRoom 通知（段階5-11g-1b：netsession.ts）
+// ============================================================
+countGroup('N-8a onInRoom を渡し、受理済みゲストから inRoom → peerId で呼ばれる', function () {
+  var onInRoomCalls = [];
+  var settings = makeSettings(3);
+  var ml = createMemLink();
+  var peerT = LTS.peertransport.createHostTransport({ host: ml.host, firstPeerId: 100 });
+  var conn = ml.connect();
+  ml.pump();
+  var guestPeerId = peerT.peers()[0];
+  var transport = LTS.peertransport.createClientTransport({ conn: conn });
+
+  var sess = LTS.netsession.createHost({
+    settings: settings,
+    peerTransport: peerT,
+    guests: [{ peerId: guestPeerId, yourIds: [1] }],
+    onEvent: function () {},
+    onKick: function () {},
+    syncMode: 'strict',
+    now: function () { return 0; },
+    onInRoom: function (peerId) { onInRoomCalls.push(peerId); }
+  });
+  ml.pump();
+
+  transport.send({ type: 'inRoom' });
+  ml.pump();
+
+  check(onInRoomCalls.length === 1, 'N-8a onInRoom 1 回 (実際=' + onInRoomCalls.length + '回)');
+  check(onInRoomCalls[0] === guestPeerId, 'N-8a onInRoom の引数が guestPeerId (実際=' + onInRoomCalls[0] + ')');
+});
+
+countGroup('N-8b onInRoom を渡さない既存の呼び方は従来どおり', function () {
+  var settings = makeSettings(3);
+  var ml = createMemLink();
+  var peerT = LTS.peertransport.createHostTransport({ host: ml.host, firstPeerId: 100 });
+  ml.connect();
+  ml.pump();
+  var guestPeerId = peerT.peers()[0];
+
+  var ex = null;
+  try {
+    var sess = LTS.netsession.createHost({
+      settings: settings,
+      peerTransport: peerT,
+      guests: [{ peerId: guestPeerId, yourIds: [1] }],
+      onEvent: function () {},
+      onKick: function () {},
+      syncMode: 'strict',
+      now: function () { return 0; }
+      // onInRoom なし
+    });
+    ml.pump();
+  } catch (e) { ex = e; }
+  check(ex === null, 'N-8b onInRoom なしで例外なし (ex=' + (ex ? ex.message : 'なし') + ')');
+});
+
+// ============================================================
 // サマリー
 // ============================================================
 console.log('検証項目数=' + checked + ' 違反=' + violations);

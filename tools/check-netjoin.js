@@ -51,7 +51,8 @@ function newEnv(opts) {
     now: function () { return clk.v; },
     kick: function (peerId) { kicks.push(peerId); hostT.closePeer(peerId); },
     onAccept: function (info) { accepts.push(info); },
-    onLeave: function (info) { leaves.push(info); }
+    onLeave: function (info) { leaves.push(info); },
+    onInRoom: (opts && opts.onInRoom) || undefined
   });
   return {
     ml: ml, hostT: hostT, clk: clk, kicks: kicks, accepts: accepts,
@@ -685,6 +686,149 @@ countGroup('B-8 reopen 連続 2 回でも welcome は 1 通', function () {
 
   check(gC.results.length > 0 && gC.results[0].ok === true, 'B-8 C の hello が受理されること');
 
+});
+
+// ============================================================
+// K inRoom 通知（段階5-11g-1b：netjoin.ts）
+// ============================================================
+countGroup('K-1 受理済みピアから inRoom', function () {
+  var onInRoomCalls = [];
+  var env = newEnv({ onInRoom: function (pid) { onInRoomCalls.push(pid); } });
+  var g1 = connectGuest(env, '1.0.0', 'abc');
+  step(env, 1);
+  check(env.join.accepted().length === 1, 'K-1 受理済みであること');
+
+  var ignoredBefore = env.join.stats().ignored;
+  var invalidBefore = env.join.stats().invalid;
+
+  env.ml.hostEnd(g1.index).emitData(JSON.stringify({ type: 'inRoom' }));
+  step(env, 1);
+
+  check(onInRoomCalls.length === 1, 'K-1 onInRoom 1 回 (実際=' + onInRoomCalls.length + '回)');
+  check(onInRoomCalls[0] === 1, 'K-1 onInRoom の引数が peerId=1 (実際=' + onInRoomCalls[0] + ')');
+  check(env.join.stats().ignored === ignoredBefore, 'K-1 stats().ignored 増えない');
+  check(env.join.stats().invalid === invalidBefore, 'K-1 stats().invalid 増えない');
+  check(env.kicks.length === 0, 'K-1 kicks が空であること');
+});
+
+countGroup('K-2 pending ピアから inRoom', function () {
+  var onInRoomCalls = [];
+  var env = newEnv({ onInRoom: function (pid) { onInRoomCalls.push(pid); } });
+  var conn = env.ml.connect();
+  var index = env.connectCount;
+  env.connectCount++;
+
+  var ignoredBefore = env.join.stats().ignored;
+
+  env.ml.hostEnd(index).emitData(JSON.stringify({ type: 'inRoom' }));
+  step(env, 1);
+
+  check(onInRoomCalls.length === 0, 'K-2 pending から inRoom では呼ばれない');
+  check(env.join.stats().ignored === ignoredBefore + 1, 'K-2 stats().ignored が 1 増える (実際=' + env.join.stats().ignored + ')');
+  check(env.kicks.length === 0, 'K-2 kick は呼ばれない');
+});
+
+countGroup('K-3 started 後でも受理済みピアから inRoom', function () {
+  var onInRoomCalls = [];
+  var env = newEnv({ onInRoom: function (pid) { onInRoomCalls.push(pid); } });
+  var g1 = connectGuest(env, '1.0.0', 'abc');
+  step(env, 1);
+  check(env.join.accepted().length === 1, 'K-3 受理済みであること');
+  env.join.start();
+
+  env.ml.hostEnd(g1.index).emitData(JSON.stringify({ type: 'inRoom' }));
+  step(env, 1);
+
+  check(onInRoomCalls.length === 1, 'K-3 started 後でも onInRoom 呼ばれる (実際=' + onInRoomCalls.length + '回)');
+  check(onInRoomCalls[0] === 1, 'K-3 started 後 peerId=1 (実際=' + onInRoomCalls[0] + ')');
+});
+
+countGroup('K-4 reopen 後でも受理済みピアから inRoom', function () {
+  var onInRoomCalls = [];
+  var env = newEnv({ onInRoom: function (pid) { onInRoomCalls.push(pid); } });
+  var g1 = connectGuest(env, '1.0.0', 'abc');
+  step(env, 1);
+  check(env.join.accepted().length === 1, 'K-4 受理済みであること');
+  env.join.reopen();
+
+  env.ml.hostEnd(g1.index).emitData(JSON.stringify({ type: 'inRoom' }));
+  step(env, 1);
+
+  check(onInRoomCalls.length === 1, 'K-4 reopen 後でも onInRoom 呼ばれる (実際=' + onInRoomCalls.length + '回)');
+  check(onInRoomCalls[0] === 1, 'K-4 reopen 後 peerId=1 (実際=' + onInRoomCalls[0] + ')');
+});
+
+countGroup('K-5 rejected / closing ピアから inRoom', function () {
+  var onInRoomCalls = [];
+  var env = newEnv({ onInRoom: function (pid) { onInRoomCalls.push(pid); } });
+  var g1 = connectGuest(env, '1.1.0', 'badversion');
+  step(env, 1);
+  check(env.join.accepted().length === 0, 'K-5 version 拒否で rejected であること');
+
+  env.ml.hostEnd(g1.index).emitData(JSON.stringify({ type: 'inRoom' }));
+  step(env, 1);
+
+  check(onInRoomCalls.length === 0, 'K-5 rejected ピアから inRoom では呼ばれない');
+  check(env.kicks.length === 0, 'K-5 kick は呼ばれない');
+});
+
+countGroup('K-6 巨大フィールド付き inRoom (MAX_MSG_BYTES_UP 超)', function () {
+  // peertransport の既定 maxRecvLen は MAX_MSG_BYTES_UP（4096）で、それより大きいデータは
+  // transport 層で oversize 拒否され netjoin に到達しない。maxRecvLen を大きめに取った
+  // 専用環境で、checkUp 側の too_large 拒否を検証する。
+  var onInRoomCalls = [];
+  var ml = createMemLink();
+  var hostT = LTS.peertransport.createHostTransport({ host: ml.host, firstPeerId: 1, maxRecvLen: 20000 });
+  var clk = { v: 0 };
+  var kicks = [];
+  var join = LTS.netjoin.createHost({
+    transport: hostT,
+    version: '1.0.0',
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    kick: function (peerId) { kicks.push(peerId); hostT.closePeer(peerId); },
+    onAccept: function (info) { },
+    onLeave: function (info) { },
+    onInRoom: function (pid) { onInRoomCalls.push(pid); }
+  });
+  var conn = ml.connect();
+  ml.pump();
+  var transport = LTS.peertransport.createClientTransport({ conn: conn });
+  var results = [];
+  var guest = LTS.netjoin.createGuest({
+    transport: transport,
+    version: '1.0.0',
+    name: 'abc',
+    now: function () { return clk.v; },
+    onResult: function (r) { results.push(r); }
+  });
+  // hello ハンドシェイクを完了
+  for (var kk = 0; kk < 3; kk++) {
+    clk.v += 33;
+    join.tick();
+    guest.tick();
+    ml.pump();
+    ml.pump();
+  }
+  check(join.accepted().length === 1, 'K-6 受理済みであること');
+
+  var invalidBefore = join.stats().invalid;
+  var ignoredBefore = join.stats().ignored;
+
+  var bigMsg = { type: 'inRoom', padding: 'x'.repeat(LTS.config.MAX_MSG_BYTES_UP + 100) };
+  ml.hostEnd(0).emitData(JSON.stringify(bigMsg));
+  for (var kk = 0; kk < 2; kk++) {
+    clk.v += 33;
+    join.tick();
+    guest.tick();
+    ml.pump();
+    ml.pump();
+  }
+
+  check(onInRoomCalls.length === 0, 'K-6 巨大フィールドでは onInRoom 呼ばれない');
+  check(join.stats().invalid === invalidBefore + 1, 'K-6 stats().invalid が 1 増える (実際=' + join.stats().invalid + ')');
+  check(join.stats().ignored === ignoredBefore, 'K-6 stats().ignored 増えない');
+  check(kicks.length === 0, 'K-6 kick は呼ばれない');
 });
 
 // ============================================================

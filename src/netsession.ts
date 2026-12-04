@@ -174,6 +174,9 @@ LTS.netsession = (function () {
     if (opts.onKick !== undefined) {
       hostOpts.onKick = opts.onKick;
     }
+    if (opts.onInRoom !== undefined) {
+      hostOpts.onInRoom = opts.onInRoom;
+    }
     if (opts.now !== undefined) {
       hostOpts.now = opts.now;
     }

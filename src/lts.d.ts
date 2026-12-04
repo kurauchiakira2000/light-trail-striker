@@ -565,6 +565,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     graceCycles?: number;          // 既定 LTS.config.SYNC_GRACE_CYCLES
     now?: () => number;            // 既定 Date.now。レートリミッタ用の時計
     onKick?: (peerId: number, ids: number[]) => void;  // ピアキック時通知 (peerId, キック対象 yourIds のコピー)
+    onInRoom?: (peerId: number) => void;                // ゲストの inRoom 受信通知（試合セッション生存中）
   }
   interface GameHost {
     state: GameState;
@@ -637,6 +638,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     kick: (peerId: number) => void;          // 接続を切る（PeerHostTransport.closePeer 等）
     onAccept?: (info: JoinGuestInfo) => void;
     onLeave?: (info: JoinGuestInfo) => void; // 受理済みのゲストが切断された
+    onInRoom?: (peerId: number) => void;    // ゲストの inRoom 受信通知（控室にいる間）
   }
   interface HostJoin {
     tick(): void;
@@ -672,6 +674,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     guests: NetGuestSlot[];                     // 受理済みゲストと担当プレイヤーID
     onEvent?: (ev: GameEvent, frame: number) => void;
     onKick?: (peerId: number, ids: number[]) => void;   // host.create の実際のオプション名・型に合わせる
+    onInRoom?: (peerId: number) => void;                // ゲストの inRoom 受信通知（試合セッション生存中）
     syncMode?: 'strict' | 'grace';              // host.create の実際の型に合わせる
     graceCycles?: number;
     now?: () => number;

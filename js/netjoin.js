@@ -67,6 +67,27 @@ LTS.netjoin = (function () {
                 return;
             }
             var m = msg;
+            // inRoom 分岐（段階5-11g-1b）：控室・試合中どちらでも受理済みゲストから inRoom を受け取る
+            if (typeof msg === 'object' && msg !== null && !Array.isArray(msg) && m.type === 'inRoom') {
+                if (rec.state === 'accepted') {
+                    var r = LTS.validate.checkUp(msg, bytes);
+                    if (r.ok) {
+                        if (opts.onInRoom) {
+                            try {
+                                opts.onInRoom(peerId);
+                            }
+                            catch (e) { }
+                        }
+                    }
+                    else {
+                        stats.invalid++;
+                    }
+                }
+                else {
+                    stats.ignored++;
+                }
+                return;
+            }
             if (typeof msg !== 'object' || msg === null || Array.isArray(msg) || typeof m.type !== 'string' || m.type !== 'hello') {
                 stats.ignored++;
                 return;

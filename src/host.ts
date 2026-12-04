@@ -229,6 +229,10 @@ LTS.host = (function () {
           }
           return;
         }
+        if (msg.type === 'inRoom') {
+          if (opts.onInRoom) { try { opts.onInRoom(peerId); } catch (e) {} }
+          return;
+        }
         if (msg.type !== 'syncOk') return;
 
         var input = msg.input;

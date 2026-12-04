@@ -54,7 +54,9 @@ function createEnv(peerSpecs, opts) {
     peers: peers,
     syncMode: opts.syncMode !== undefined ? opts.syncMode : 'grace',
     graceCycles: opts.graceCycles !== undefined ? opts.graceCycles : 100,
-    now: function () { return clk.v; }
+    now: function () { return clk.v; },
+    onInRoom: opts.onInRoom,
+    onKick: opts.onKick
   });
   hub.pump();  // init を届ける
   // カウントダウン（約90frame）を playing になるまで回す（clk は動かさない。playing 開始時に lastAckTick が初期化されるため ack 無しは kick 対象外）
@@ -346,6 +348,120 @@ function nextSample(env, delta, ci) {
     console.log('(J-2) 範囲外(実測): avg=' + avg2 + ' min=' + min2 + ' max=' + max2 + ' n=' + nonNeg2.length);
   }
   jCheck(avg2 >= 90 && avg2 <= 200, '(J-2) 非負 pings 平均 90〜200');
+}
+
+// ============================================================
+// (K) inRoom 通知（段階5-11g-1b：host.ts）
+// ============================================================
+{
+  var kChecks = 0;
+  function kCheck(cond, msg) { check(cond, msg); kChecks++; }
+
+  // K-1: 受理済みゲストから {type:'inRoom'} で onInRoom が 1 回、その peerId で呼ばれる。
+  // stats.rejectedMsgs は増えない。onKick は呼ばれない。
+  (function () {
+    var onInRoomCalls = [];
+    var onKickCalls = [];
+    var env = createEnv([{ yourIds: [1] }], {
+      count: 2, seed: 201,
+      onInRoom: function (pid) { onInRoomCalls.push(pid); },
+      onKick: function (pid, ids) { onKickCalls.push(pid); }
+    });
+    var peerId = env.conns[0].peerId;
+    var rejectedBefore = env.host.stats.rejectedMsgs;
+
+    env.conns[0].transport.send({ type: 'inRoom' });
+    env.hub.pump();
+
+    kCheck(onInRoomCalls.length === 1, 'K-1 onInRoom 1 回呼ばれる (実際=' + onInRoomCalls.length + '回)');
+    kCheck(onInRoomCalls[0] === peerId, 'K-1 onInRoom の引数が peerId (実際=' + onInRoomCalls[0] + ')');
+    kCheck(env.host.stats.rejectedMsgs === rejectedBefore, 'K-1 rejectedMsgs 増えない');
+    kCheck(onKickCalls.length === 0, 'K-1 onKick 呼ばれない');
+  })();
+
+  // K-2: 同じメッセージを 3 回送ると、3 回呼ばれる（重複排除は上位の責務）。
+  (function () {
+    var onInRoomCalls = [];
+    var env = createEnv([{ yourIds: [1] }], {
+      count: 2, seed: 202,
+      onInRoom: function (pid) { onInRoomCalls.push(pid); }
+    });
+    var peerId = env.conns[0].peerId;
+
+    env.conns[0].transport.send({ type: 'inRoom' });
+    env.conns[0].transport.send({ type: 'inRoom' });
+    env.conns[0].transport.send({ type: 'inRoom' });
+    env.hub.pump();
+
+    kCheck(onInRoomCalls.length === 3, 'K-2 3回送信で3回呼ばれる (実際=' + onInRoomCalls.length + '回)');
+    kCheck(onInRoomCalls.every(function (pid) { return pid === peerId; }), 'K-2 全て同じ peerId');
+  })();
+
+  // K-3: 未知の peerId からの inRoom では呼ばれない（peer 特定で無視される）。
+  // 到達の証明として、まず bogus メッセージで rejectedMsgs が 1 増えることを確認する。
+  (function () {
+    var onInRoomCalls = [];
+    var env = createEnv([{ yourIds: [1] }], {
+      count: 2, seed: 203,
+      onInRoom: function (pid) { onInRoomCalls.push(pid); }
+    });
+
+    // 追加接続（host.create の opts.peers に含まれない peerId）
+    var extra = env.hub.connect();
+
+    // bogus メッセージ：ホストのハンドラまで届き、validate で拒否される
+    var rejectedBefore = env.host.stats.rejectedMsgs;
+    extra.transport.send({ type: 'bogus' });
+    env.hub.pump();
+    kCheck(env.host.stats.rejectedMsgs === rejectedBefore + 1, 'K-3 bogus は拒否され rejectedMsgs が 1 増える (実際=' + env.host.stats.rejectedMsgs + ')');
+
+    // inRoom：有効な型だが未知 peer なので拒否ではなく peer 特定で無視（onInRoom 未呼出し、rejectedMsgs 不変）
+    extra.transport.send({ type: 'inRoom' });
+    env.hub.pump();
+    kCheck(onInRoomCalls.length === 0, 'K-3 未知 peerId からの inRoom では呼ばれない');
+    kCheck(env.host.stats.rejectedMsgs === rejectedBefore + 1, 'K-3 inRoom は拒否されず rejectedMsgs は増えない (実際=' + env.host.stats.rejectedMsgs + ')');
+
+    // 比較：登録済みゲストから inRoom を送ると onInRoom が 1 回呼ばれる（同じ env で未知/既知を区別）
+    var guestRejectedBefore = env.host.stats.rejectedMsgs;
+    env.conns[0].transport.send({ type: 'inRoom' });
+    env.hub.pump();
+    kCheck(onInRoomCalls.length === 1, 'K-3 登録済みゲストからの inRoom で onInRoom 1 回 (実際=' + onInRoomCalls.length + '回)');
+    kCheck(onInRoomCalls[0] === env.conns[0].peerId, 'K-3 onInRoom の引数がゲスト peerId (実際=' + onInRoomCalls[0] + ')');
+    kCheck(env.host.stats.rejectedMsgs === guestRejectedBefore, 'K-3 ゲスト inRoom は拒否されず rejectedMsgs 不変 (実際=' + env.host.stats.rejectedMsgs + ')');
+  })();
+
+  // K-4: onInRoom が例外を投げても、その後の syncOk が従来どおり受理される(syncOkAccepted が増える)。
+  (function () {
+    var onInRoomCalls = [];
+    var env = createEnv([{ yourIds: [1] }], {
+      count: 2, seed: 204,
+      onInRoom: function (pid) { onInRoomCalls.push(pid); throw new Error('boom'); }
+    });
+    var peerId = env.conns[0].peerId;
+    var syncOkAcceptedBefore = env.host.stats.syncOkAccepted;
+
+    env.conns[0].transport.send({ type: 'inRoom' });
+    env.hub.pump();
+
+    kCheck(onInRoomCalls.length === 1, 'K-4 onInRoom 1 回呼ばれる (例外投げる)');
+
+    var cyc = env.state.cycle;
+    env.conns[0].transport.send({ type: 'syncOk', cycle: cyc, input: 0 });
+    env.hub.pump();
+
+    kCheck(env.host.stats.syncOkAccepted === syncOkAcceptedBefore + 1, 'K-4 例外後も syncOk 受理される (syncOkAccepted 増加)');
+  })();
+
+  // K-5: onInRoom を渡さない場合に、inRoom を送っても例外にならず、rejectedMsgs が増えない。
+  (function () {
+    var env = createEnv([{ yourIds: [1] }], { count: 2, seed: 205 });
+    var rejectedBefore = env.host.stats.rejectedMsgs;
+
+    env.conns[0].transport.send({ type: 'inRoom' });
+    env.hub.pump();
+
+    kCheck(env.host.stats.rejectedMsgs === rejectedBefore, 'K-5 onInRoom なしでも rejectedMsgs 増えない');
+  })();
 }
 
 // ============================================================
