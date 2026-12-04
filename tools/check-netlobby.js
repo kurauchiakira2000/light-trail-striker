@@ -2841,6 +2841,529 @@ countGroup('T-11 2 試合目', function () {
   lobby.destroy();
 });
 
+// guest.received の {type:'startNotice',sec} を {sec} 配列に抽出する（null/undefined を参照しない）
+function startNoticesOf(guest) {
+  var out = [];
+  var i = 0;
+  while (i < guest.received.length) {
+    var m = guest.received[i];
+    if (m.type === 'startNotice') { out.push({ sec: m.sec }); }
+    i = i + 1;
+  }
+  return out;
+}
+
+// ============================================================
+// U-1 skipWhenAllIn 未指定は予告を出す（既存挙動と同一）
+// ============================================================
+countGroup('U-1 skipWhenAllIn 未指定は予告を出す', function () {
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'U-1 status=open (実際=' + lobby.state().status + ')');
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  var w = 0;
+  while (lobby.state().guests.length < 2 && w < 50) { pump(); w = w + 1; }
+  pump();
+  check(lobby.state().guests.length === 2, 'U-1 guests 2件 (実際=' + lobby.state().guests.length + ')');
+  check(lobby.requestStart(makeSettings(3)) === true, 'U-1 requestStart true');
+  pump();
+  check(lobby.state().status === 'starting', 'U-1 status=starting');
+  check(lobby.startCountdown() === 5, 'U-1 startCountdown()===5');
+  check(JSON.stringify(startNoticesOf(g0)) === JSON.stringify([{ sec: 5 }]), 'U-1 g0 startNotice=[{sec:5}]');
+  check(JSON.stringify(startNoticesOf(g1)) === JSON.stringify([{ sec: 5 }]), 'U-1 g1 startNotice=[{sec:5}]');
+  clk.v = 4999;
+  pump(); lobby.tick(); pump();
+  check(lobby.state().status === 'starting', 'U-1 4999ms 前 status=starting');
+  clk.v = 5000;
+  pump(); lobby.tick(); pump();
+  check(lobby.state().status === 'playing', 'U-1 期限後 status=playing');
+  check(!!lobby.takeSession(), 'U-1 takeSession 取得可');
+  lobby.destroy();
+});
+
+// ============================================================
+// U-2 skipWhenAllIn 2試合目（returnToRoom 後、両ゲスト inRoom 送信で即時開始）
+// ============================================================
+countGroup('U-2 skipWhenAllIn 2試合目即時開始', function () {
+  LTS.rng.setSource(mulberry32(2));
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  var w = 0;
+  while (lobby.state().guests.length < 2 && w < 50) { pump(); w = w + 1; }
+  pump();
+  check(lobby.requestStart(makeSettings(3)) === true, 'U-2 1回目 requestStart true');
+  pump();
+  var steps = waitPlaying(clk, lobby, 2000);
+  check(lobby.state().status === 'playing', 'U-2 1回目 status=playing (steps=' + steps + ')');
+  check(lobby.roundsPlayed() === 1, 'U-2 1回目 roundsPlayed===1');
+  var sess1 = lobby.takeSession();
+  check(!!sess1, 'U-2 1回目 takeSession 取得可');
+  check(lobby.returnToRoom() === true, 'U-2 returnToRoom true');
+  check(lobby.state().status === 'open', 'U-2 returnToRoom 後 status=open');
+  pump();
+  g0.transport.send({ type: 'inRoom' });
+  g1.transport.send({ type: 'inRoom' });
+  pump(); lobby.tick(); pump();
+  check(lobby.requestStart(makeSettings(3), { skipWhenAllIn: true }) === true, 'U-2 2回目 requestStart true');
+  check(JSON.stringify(startNoticesOf(g0)) === JSON.stringify([{ sec: 5 }]), 'U-2 g0 2回目 startNotice なし');
+  check(JSON.stringify(startNoticesOf(g1)) === JSON.stringify([{ sec: 5 }]), 'U-2 g1 2回目 startNotice なし');
+  check(typeof lobby.startCountdown() !== 'number', 'U-2 startCountdown は即時開始');
+  pump(); lobby.tick(); pump();
+  check(lobby.state().status === 'playing', 'U-2 次 tick で status=playing');
+  check(lobby.roundsPlayed() === 2, 'U-2 roundsPlayed===2');
+  var sess2 = lobby.takeSession();
+  check(!!sess2, 'U-2 2回目 takeSession 取得可');
+  if (sess1) { sess1.destroy(); }
+  if (sess2) { sess2.destroy(); }
+  lobby.destroy();
+});
+
+// ============================================================
+// U-3 skipWhenAllIn 全員不在は通常予告（launch 後に returnToRoom し inRoom 未送信のゲストあり）
+// ============================================================
+countGroup('U-3 skipWhenAllIn 全員不在は通常予告', function () {
+  LTS.rng.setSource(mulberry32(3));
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  var w = 0;
+  while (lobby.state().guests.length < 2 && w < 50) { pump(); w = w + 1; }
+  pump();
+  check(lobby.requestStart(makeSettings(3)) === true, 'U-3 1回目 requestStart true');
+  pump();
+  waitPlaying(clk, lobby, 2000);
+  check(lobby.state().status === 'playing', 'U-3 1回目 status=playing');
+  var sess1 = lobby.takeSession();
+  check(!!sess1, 'U-3 1回目 takeSession 取得可');
+  check(lobby.returnToRoom() === true, 'U-3 returnToRoom true');
+  check(lobby.state().status === 'open', 'U-3 returnToRoom 後 status=open');
+  pump();
+  g0.transport.send({ type: 'inRoom' });
+  pump(); lobby.tick(); pump();
+  var t0 = clk.v;
+  check(lobby.requestStart(makeSettings(3), { skipWhenAllIn: true }) === true, 'U-3 requestStart true');
+  pump();
+  check(lobby.state().status === 'starting', 'U-3 status=starting');
+  check(lobby.startCountdown() === 5, 'U-3 startCountdown()===5');
+  check(JSON.stringify(startNoticesOf(g0)) === JSON.stringify([{ sec: 5 }, { sec: 5 }]), 'U-3 g0 startNotice=[{sec:5},{sec:5}]');
+  check(JSON.stringify(startNoticesOf(g1)) === JSON.stringify([{ sec: 5 }, { sec: 5 }]), 'U-3 g1 startNotice=[{sec:5},{sec:5}]');
+  clk.v = t0 + 4999;
+  pump(); lobby.tick(); pump();
+  check(lobby.state().status === 'starting', 'U-3 期限前 status=starting');
+  clk.v = t0 + 5000;
+  pump(); lobby.tick(); pump();
+  check(lobby.state().status === 'playing', 'U-3 期限後 status=playing');
+  var sess2 = lobby.takeSession();
+  check(!!sess2, 'U-3 takeSession 取得可');
+  if (sess1) { sess1.destroy(); }
+  if (sess2) { sess2.destroy(); }
+  lobby.destroy();
+});
+
+// ============================================================
+// U-4 skipWhenAllIn 予告中に残りの 1 人が inRoom を送ると打ち切り（時計未進行）
+// ============================================================
+countGroup('U-4 skipWhenAllIn 予告中 inRoom で打ち切り', function () {
+  LTS.rng.setSource(mulberry32(4));
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  var w = 0;
+  while (lobby.state().guests.length < 2 && w < 50) { pump(); w = w + 1; }
+  pump();
+  check(lobby.requestStart(makeSettings(3)) === true, 'U-4 1回目 requestStart true');
+  pump();
+  waitPlaying(clk, lobby, 2000);
+  check(lobby.state().status === 'playing', 'U-4 1回目 status=playing');
+  var sess1 = lobby.takeSession();
+  check(!!sess1, 'U-4 1回目 takeSession 取得可');
+  check(lobby.returnToRoom() === true, 'U-4 returnToRoom true');
+  pump();
+  g0.transport.send({ type: 'inRoom' });
+  pump(); lobby.tick(); pump();
+  var t0 = clk.v;
+  check(lobby.requestStart(makeSettings(3), { skipWhenAllIn: true }) === true, 'U-4 requestStart true');
+  pump();
+  check(lobby.state().status === 'starting', 'U-4 status=starting');
+  check(lobby.startCountdown() === 5, 'U-4 startCountdown()===5');
+  check(JSON.stringify(startNoticesOf(g0)) === JSON.stringify([{ sec: 5 }, { sec: 5 }]), 'U-4 g0 1通目=[{sec:5},{sec:5}]');
+  check(JSON.stringify(startNoticesOf(g1)) === JSON.stringify([{ sec: 5 }, { sec: 5 }]), 'U-4 g1 1通目=[{sec:5},{sec:5}]');
+  g1.transport.send({ type: 'inRoom' });
+  pump();
+  // markInRoom 内の maybeCutNotice で即時開始フラグが立つ（tick より前に startCountdown は null 扱い）
+  check(typeof lobby.startCountdown() !== 'number', 'U-4 inRoom 受信後 startCountdown は即時開始');
+  lobby.tick();
+  pump();
+  check(lobby.state().status === 'playing', 'U-4 次 tick で status=playing');
+  var sess2 = lobby.takeSession();
+  check(!!sess2, 'U-4 takeSession 取得可');
+  check(typeof lobby.startCountdown() !== 'number', 'U-4 startCountdown は即時開始');
+  check(JSON.stringify(startNoticesOf(g0)) === JSON.stringify([{ sec: 5 }, { sec: 5 }]), 'U-4 g0 追加 startNotice なし');
+  check(JSON.stringify(startNoticesOf(g1)) === JSON.stringify([{ sec: 5 }, { sec: 5 }]), 'U-4 g1 追加 startNotice なし');
+  if (sess1) { sess1.destroy(); }
+  if (sess2) { sess2.destroy(); }
+  lobby.destroy();
+});
+
+// ============================================================
+// U-5 skipWhenAllIn 試合中に inRoom を送り returnToRoom 後もフラグ保持（即時開始）
+// ============================================================
+countGroup('U-5 skipWhenAllIn 試合中フラグ保持', function () {
+  LTS.rng.setSource(mulberry32(6));
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  var w = 0;
+  while (lobby.state().guests.length < 2 && w < 50) { pump(); w = w + 1; }
+  pump();
+  check(lobby.requestStart(makeSettings(3)) === true, 'U-5 1回目 requestStart true');
+  pump();
+  waitPlaying(clk, lobby, 2000);
+  check(lobby.state().status === 'playing', 'U-5 1回目 status=playing');
+  var sess1 = lobby.takeSession();
+  check(!!sess1, 'U-5 1回目 takeSession 取得可');
+  g0.transport.send({ type: 'inRoom' });
+  g1.transport.send({ type: 'inRoom' });
+  pump(); lobby.tick(); pump();
+  check(lobby.returnToRoom() === true, 'U-5 returnToRoom true');
+  check(lobby.state().status === 'open', 'U-5 returnToRoom 後 status=open');
+  pump();
+  var n0 = JSON.stringify(startNoticesOf(g0));
+  var n1 = JSON.stringify(startNoticesOf(g1));
+  check(lobby.requestStart(makeSettings(3), { skipWhenAllIn: true }) === true, 'U-5 2回目 requestStart true');
+  check(JSON.stringify(startNoticesOf(g0)) === n0, 'U-5 g0 2回目 startNotice なし');
+  check(JSON.stringify(startNoticesOf(g1)) === n1, 'U-5 g1 2回目 startNotice なし');
+  check(typeof lobby.startCountdown() !== 'number', 'U-5 startCountdown は即時開始');
+  pump(); lobby.tick(); pump();
+  check(lobby.state().status === 'playing', 'U-5 次 tick で status=playing');
+  check(lobby.roundsPlayed() === 2, 'U-5 roundsPlayed===2');
+  var sess2 = lobby.takeSession();
+  check(!!sess2, 'U-5 2回目 takeSession 取得可');
+  if (sess1) { sess1.destroy(); }
+  if (sess2) { sess2.destroy(); }
+  lobby.destroy();
+});
+
+// ============================================================
+// U-6 skipWhenAllIn launch で全員のフラグが戻る（2試合目 launch → returnToRoom → inRoom 未送信で予告）
+// ============================================================
+countGroup('U-6 skipWhenAllIn launch でフラグクリア', function () {
+  LTS.rng.setSource(mulberry32(7));
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  var w = 0;
+  while (lobby.state().guests.length < 2 && w < 50) { pump(); w = w + 1; }
+  pump();
+  check(lobby.requestStart(makeSettings(3)) === true, 'U-6 1回目 requestStart true');
+  pump();
+  waitPlaying(clk, lobby, 2000);
+  check(lobby.state().status === 'playing', 'U-6 1回目 status=playing');
+  var sess1 = lobby.takeSession();
+  check(!!sess1, 'U-6 1回目 takeSession 取得可');
+  check(lobby.returnToRoom() === true, 'U-6 returnToRoom 1回目 true');
+  pump();
+  g0.transport.send({ type: 'inRoom' });
+  g1.transport.send({ type: 'inRoom' });
+  pump(); lobby.tick(); pump();
+  check(lobby.requestStart(makeSettings(3), { skipWhenAllIn: true }) === true, 'U-6 2回目 requestStart true');
+  pump(); lobby.tick(); pump();
+  check(lobby.state().status === 'playing', 'U-6 2回目 status=playing');
+  var sess2 = lobby.takeSession();
+  check(!!sess2, 'U-6 2回目 takeSession 取得可');
+  check(lobby.returnToRoom() === true, 'U-6 returnToRoom 2回目 true');
+  check(lobby.state().status === 'open', 'U-6 returnToRoom 後 status=open');
+  pump();
+  var t0 = clk.v;
+  check(lobby.requestStart(makeSettings(3), { skipWhenAllIn: true }) === true, 'U-6 3回目 requestStart true');
+  pump();
+  check(lobby.state().status === 'starting', 'U-6 3回目 status=starting');
+  check(lobby.startCountdown() === 5, 'U-6 3回目 startCountdown()===5');
+  check(JSON.stringify(startNoticesOf(g0)) === JSON.stringify([{ sec: 5 }, { sec: 5 }]), 'U-6 g0 3回目 startNotice=[{sec:5},{sec:5}]');
+  pump(); lobby.tick(); pump();
+  check(lobby.state().status === 'starting', 'U-6 3回目 1 tick 後も status=starting');
+  clk.v = t0 + 5000;
+  pump(); lobby.tick(); pump();
+  check(lobby.state().status === 'playing', 'U-6 3回目 期限後 status=playing');
+  var sess3 = lobby.takeSession();
+  check(!!sess3, 'U-6 3回目 takeSession 取得可');
+  if (sess1) { sess1.destroy(); }
+  if (sess2) { sess2.destroy(); }
+  if (sess3) { sess3.destroy(); }
+  lobby.destroy();
+});
+
+// ============================================================
+// U-7 skipWhenAllIn 予告中に参加したゲストは控室にいる扱い（3 人目の inRoom は送らない）
+// ============================================================
+countGroup('U-7 skipWhenAllIn 予告中参加ゲストは控室扱い', function () {
+  LTS.rng.setSource(mulberry32(5));
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 3,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  var w = 0;
+  while (lobby.state().guests.length < 2 && w < 50) { pump(); w = w + 1; }
+  pump();
+  check(lobby.requestStart(makeSettings(4)) === true, 'U-7 1回目 requestStart true');
+  pump();
+  waitPlaying(clk, lobby, 2000);
+  check(lobby.state().status === 'playing', 'U-7 1回目 status=playing');
+  var sess1 = lobby.takeSession();
+  check(!!sess1, 'U-7 1回目 takeSession 取得可');
+  check(lobby.returnToRoom() === true, 'U-7 returnToRoom true');
+  pump();
+  g0.transport.send({ type: 'inRoom' });
+  pump(); lobby.tick(); pump();
+  var t0 = clk.v;
+  check(lobby.requestStart(makeSettings(4), { skipWhenAllIn: true }) === true, 'U-7 requestStart true');
+  pump();
+  check(lobby.state().status === 'starting', 'U-7 status=starting');
+  check(lobby.startCountdown() === 5, 'U-7 startCountdown()===5');
+  var g2 = rawGuest(lobby.state().roomId, clk, 'g2');
+  w = 0;
+  while (lobby.state().guests.length < 3 && w < 50) { pump(); lobby.tick(); pump(); w = w + 1; }
+  pump();
+  check(lobby.state().guests.length === 3, 'U-7 3人目参加後 guests 3件 (実際=' + lobby.state().guests.length + ')');
+  g1.transport.send({ type: 'inRoom' });
+  pump(); lobby.tick(); pump();
+  check(lobby.state().status === 'playing', 'U-7 次 tick で status=playing');
+  var sess2 = lobby.takeSession();
+  check(!!sess2, 'U-7 takeSession 取得可');
+  var players = playersOf(sess2);
+  check(players.length === 4 && players[3].name === 'g2' && players[3].isHuman === true, 'U-7 セッションに3人目 g2 が含まれる (isHuman=true)');
+  if (sess1) { sess1.destroy(); }
+  if (sess2) { sess2.destroy(); }
+  lobby.destroy();
+});
+
+// ============================================================
+// U-8 skipWhenAllIn 離脱による打ち切り（時計未進行、次の tick で launch）
+// ============================================================
+countGroup('U-8 skipWhenAllIn 離脱で打ち切り', function () {
+  LTS.rng.setSource(mulberry32(8));
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  var w = 0;
+  while (lobby.state().guests.length < 2 && w < 50) { pump(); w = w + 1; }
+  pump();
+  check(lobby.requestStart(makeSettings(3)) === true, 'U-8 1回目 requestStart true');
+  pump();
+  waitPlaying(clk, lobby, 2000);
+  check(lobby.state().status === 'playing', 'U-8 1回目 status=playing');
+  var sess1 = lobby.takeSession();
+  check(!!sess1, 'U-8 1回目 takeSession 取得可');
+  check(lobby.returnToRoom() === true, 'U-8 returnToRoom true');
+  pump();
+  g0.transport.send({ type: 'inRoom' });
+  pump(); lobby.tick(); pump();
+  var t0 = clk.v;
+  check(lobby.requestStart(makeSettings(3), { skipWhenAllIn: true }) === true, 'U-8 requestStart true');
+  pump();
+  check(lobby.state().status === 'starting', 'U-8 status=starting');
+  check(lobby.startCountdown() === 5, 'U-8 startCountdown()===5');
+  g1.conn.close();
+  pump(); lobby.tick(); pump();
+  check(lobby.state().status === 'playing', 'U-8 切断後 次 tick で status=playing');
+  var sess2 = lobby.takeSession();
+  check(!!sess2, 'U-8 takeSession 取得可');
+  check(typeof lobby.startCountdown() !== 'number', 'U-8 startCountdown は即時開始');
+  if (sess1) { sess1.destroy(); }
+  if (sess2) { sess2.destroy(); }
+  lobby.destroy();
+});
+
+// ============================================================
+// U-9 skipWhenAllIn 無視される inRoom（hello 前・未知 peerId・拒否接続）
+// ============================================================
+countGroup('U-9 skipWhenAllIn 無視される inRoom', function () {
+  LTS.rng.setSource(mulberry32(9));
+  var clk = { v: 0 };
+  var changeCount = 0;
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () { changeCount = changeCount + 1; }
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'U-9 status=open');
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  var w = 0;
+  while (lobby.state().guests.length < 2 && w < 50) { pump(); w = w + 1; }
+  pump();
+  check(lobby.requestStart(makeSettings(3)) === true, 'U-9 1回目 requestStart true');
+  pump();
+  waitPlaying(clk, lobby, 2000);
+  check(lobby.state().status === 'playing', 'U-9 1回目 status=playing');
+  var sess1 = lobby.takeSession();
+  check(!!sess1, 'U-9 1回目 takeSession 取得可');
+  check(lobby.returnToRoom() === true, 'U-9 returnToRoom true');
+  pump();
+  var changeBefore = changeCount;
+  // (a) hello 前の接続（hello 未送信）から inRoom
+  var hConn = null;
+  LTS.peerlink.connect({
+    hostId: lobby.state().roomId,
+    Peer: FakePeer,
+    onOpen: function (c) { hConn = c; },
+    onError: function () {}
+  });
+  w = 0;
+  while (hConn === null && w < 50) { pump(); w = w + 1; }
+  var hTransport = null;
+  if (hConn !== null) {
+    hTransport = LTS.peertransport.createClientTransport({ conn: hConn });
+    hTransport.onMessage(function () {});
+  }
+  pump(); lobby.tick(); pump();
+  if (hTransport !== null) { hTransport.send({ type: 'inRoom' }); }
+  pump();
+  // (b) 拒否された接続（バージョン不一致）から inRoom
+  var gBad = rawGuest(lobby.state().roomId, clk, 'bad', '9.9.9');
+  pump(); pump(); pump();
+  gBad.transport.send({ type: 'inRoom' });
+  pump();
+  check(changeCount === changeBefore, 'U-9 外部 inRoom で onChange 呼び出しなし (前=' + changeBefore + ' 後=' + changeCount + ')');
+  check(lobby.state().guests.length === 2, 'U-9 guests は 2 件のまま (実際=' + lobby.state().guests.length + ')');
+  var t0 = clk.v;
+  check(lobby.requestStart(makeSettings(3), { skipWhenAllIn: true }) === true, 'U-9 requestStart true');
+  pump();
+  check(lobby.state().status === 'starting', 'U-9 status=starting');
+  check(lobby.startCountdown() === 5, 'U-9 startCountdown()===5');
+  if (sess1) { sess1.destroy(); }
+  lobby.destroy();
+});
+
+// ============================================================
+// U-10 skipWhenAllIn 状態が変わらない inRoom（open 間・2回目以降で onChange 不発）
+// ============================================================
+countGroup('U-10 skipWhenAllIn 状態が変わらない inRoom', function () {
+  var clk = { v: 0 };
+  var changeCount = 0;
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () { changeCount = changeCount + 1; }
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var w = 0;
+  while (lobby.state().guests.length < 1 && w < 50) { pump(); w = w + 1; }
+  pump();
+  check(lobby.state().guests.length === 1, 'U-10 g0 参加後 guests 1件');
+  var changeBefore = changeCount;
+  var refBefore = lobby.state();
+  g0.transport.send({ type: 'inRoom' });
+  pump();
+  check(changeCount === changeBefore, 'U-10 open 時 1 回目 inRoom で onChange 呼び出しなし (回数=' + changeCount + ')');
+  check(lobby.state() === refBefore, 'U-10 1 回目 inRoom 後 state() 参照不変');
+  g0.transport.send({ type: 'inRoom' });
+  pump();
+  check(changeCount === changeBefore, 'U-10 open 時 2 回目 inRoom で onChange 呼び出しなし (回数=' + changeCount + ')');
+  check(lobby.state() === refBefore, 'U-10 2 回目 inRoom 後 state() 参照不変');
+  lobby.destroy();
+});
+
+// ============================================================
+// U-11 skipWhenAllIn destroy 後に届く inRoom は無視（例外なし）
+// ============================================================
+countGroup('U-11 skipWhenAllIn destroy 後 inRoom 無視', function () {
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var w = 0;
+  while (lobby.state().guests.length < 1 && w < 50) { pump(); w = w + 1; }
+  pump();
+  check(lobby.state().guests.length === 1, 'U-11 g0 参加後 guests 1件');
+  lobby.destroy();
+  var ex = null;
+  try {
+    g0.transport.send({ type: 'inRoom' });
+  } catch (e) {
+    ex = e;
+  }
+  check(!ex, 'U-11 destroy 後 inRoom 例外なし');
+  pump();
+  lobby.destroy();
+});
+
 // ============================================================
 // サマリー
 // ============================================================

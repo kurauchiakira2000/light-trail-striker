@@ -733,7 +733,9 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     start(settings: any): NetHostSession | null;
     // 5-11d-3: 開始予告付きで試合を開始する。条件を満たすと status='starting' にし true を返す。
     // 予告中も部屋は開いたまま。予告終了後に launch された session は takeSession() で受け取る。
-    requestStart(settings: any): boolean;
+    // opts.skipWhenAllIn === true のとき、全ゲストが控室にいれば予告なしで即開始し、
+    // 予告中に全員が控室へ戻ったら予告を打ち切る（段階5-11g-2）。
+    requestStart(settings: any, opts?: { skipWhenAllIn?: boolean }): boolean;
     // 5-11d-3: 予告から launch された session を一度だけ返す（start() で作った session は返さない）。なければ null。
     takeSession(): NetHostSession | null;
     // 5-11d-3: 予告中の残り秒(秒)。予告待ち以外は null。

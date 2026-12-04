@@ -66,6 +66,9 @@ LTS.netlobby = (function () {
     var startAt: number = 0; // 5-11d-3: 開始予定時刻(ms)＝now() + noticeSec*1000
     var notifiedPeers: { [peerId: number]: boolean } = {}; // 5-11d-3: startNotice を送信済みのゲスト peerId
     var heldSession: LTS.NetHostSession | null = null; // 5-11d-3: 予告から launch され、まだ takeSession されていない session
+    var inRoom: { [peerId: number]: boolean } = {}; // 5-11g-2: 各ゲストが控室にいるか
+    var skipWhenAllIn: boolean = false; // 5-11g-2: 保持中の予告つき開始が skipWhenAllIn 指定か
+    var immediateStart: boolean = false; // 5-11g-2: 保持中の開始が予告なし(即時または打ち切り後)か
 
     var currentState: LTS.NetHostLobbyState = {
       status: status,
@@ -111,12 +114,16 @@ LTS.netlobby = (function () {
         kick: function (peerId: number): void {
           if (peerT) { peerT.closePeer(peerId); }
         },
+        // 5-11g-2: ゲストの inRoom 受信で控室フラグを立てる（控室・試合中どちらでも受理済みゲストから受け取る）
+        onInRoom: function (peerId: number): void { markInRoom(peerId); },
         onAccept: function (info: LTS.JoinGuestInfo): void {
           if (destroyed) { return; }
           // status==='open' 中の error は直前の start 条件エラーの表示用。
           // ゲストが受理されて状況が変われば古くなるため null に戻す。
           error = null;
           guests.push({ peerId: info.peerId, name: info.name });
+          // 5-11g-2: 受理した時点で控室にいる扱い（予告中に参加したゲストもこれで控室にいる扱いになる）
+          inRoom[info.peerId] = true;
           // 5-11d-2: 受理直後に最新の名簿を全ゲストへ送る（重複送信は sendRosters で抑制）
           sendRosters();
           refreshState();
@@ -214,6 +221,18 @@ LTS.netlobby = (function () {
         k = k + 1;
       }
       rosterLastKey = next;
+      // 5-11g-2: guests から消えたゲストの inRoom の記録も削除する（残るゲストの値は保持する）
+      var nextInRoom: { [peerId: number]: boolean } = {};
+      var k2 = 0;
+      while (k2 < newGuests.length) {
+        var pid3 = newGuests[k2].peerId;
+        var prev2 = inRoom[pid3];
+        if (prev2 !== undefined) {
+          nextInRoom[pid3] = prev2;
+        }
+        k2 = k2 + 1;
+      }
+      inRoom = nextInRoom;
       if (changed) {
         // 状態が古い error を持ったまま通知されないように、
         // error = null を refreshState() より前に行う。
@@ -225,6 +244,50 @@ LTS.netlobby = (function () {
         return true;
       }
       return false;
+    }
+
+    // 5-11g-2: ゲスト全員が控室にいるか。guests が 1 人以上で、全員の peerId について
+    // inRoom[peerId] === true なら true を返す。
+    function allInRoom(): boolean {
+      if (guests.length === 0) { return false; }
+      var k = 0;
+      while (k < guests.length) {
+        if (inRoom[guests[k].peerId] !== true) { return false; }
+        k = k + 1;
+      }
+      return true;
+    }
+
+    // 5-11g-2: 予告つき開始（skipWhenAllIn）中に全員が控室に戻ったら予告を打ち切る。
+    // status==='starting' かつ pendingSettings!==null かつ skipWhenAllIn かつ allInRoom() のとき、
+    // t=now() として t < startAt なら startAt=t、immediateStart=true にする。それ以外は何もしない。
+    // emitChange / refreshState は行わず、launch もここから直接呼ばない。
+    function maybeCutNotice(): void {
+      if (status !== 'starting') { return; }
+      if (pendingSettings === null) { return; }
+      if (!skipWhenAllIn) { return; }
+      if (!allInRoom()) { return; }
+      var t = now();
+      if (t < startAt) {
+        startAt = t;
+        immediateStart = true;
+      }
+    }
+
+    // 5-11g-2: ゲストが控室に入ったことを記録する。destroyed なら何もしない。
+    // guests に peerId が無ければ無視する。あれば inRoom[peerId]=true にして maybeCutNotice() を呼ぶ。
+    // emitChange / refreshState は行わず、launch もここから直接呼ばない。
+    function markInRoom(peerId: number): void {
+      if (destroyed) { return; }
+      var found = false;
+      var k = 0;
+      while (k < guests.length) {
+        if (guests[k].peerId === peerId) { found = true; break; }
+        k = k + 1;
+      }
+      if (!found) { return; }
+      inRoom[peerId] = true;
+      maybeCutNotice();
     }
 
     // 5-11d-2: ホスト名の整形。getHostName() を try/catch で呼び、例外・非文字列・
@@ -318,6 +381,8 @@ LTS.netlobby = (function () {
       // status==='open' 中の error は直前の start 条件エラーの表示用。
       // 実行に進めば古くなるため null に戻す（status==='failed' の error は消さない）。
       error = null;
+      // 全員が試合に入るので、控室フラグを全員 false に戻す（5-11g-2）
+      inRoom = {};
       status = 'starting';
       // peerT は status==='open' のとき onLinkOpen で代入済みのため非 null
       // join は破棄せず残す（試合後も部屋を維持するため）。以降の hello は 'started' で拒否。
@@ -367,6 +432,8 @@ LTS.netlobby = (function () {
           now: now,
           onEvent: onEvent !== undefined ? onEvent : function () {},
           onKick: onKick,
+          // 5-11g-2: 試合中のゲスト inRoom 受信で控室フラグを立てる（returnToRoom 後の即時開始で使用）
+          onInRoom: markInRoom,
           syncMode: 'strict'
         });
         // onEvent/onKick は createHostLobby の opts から受け取り、netsession.createHost へそのまま渡す（5-10b-3-3d-1）
@@ -399,6 +466,8 @@ LTS.netlobby = (function () {
         // 5-11d-3: 予告中も新規参加ゲストへの名簿送付のため送る。
         sendRosters();
         if (status === 'starting' && pendingSettings !== null) {
+          // 5-11g-2: 離脱で全員が控室になった場合の予告打ち切り
+          maybeCutNotice();
           var nowMs = now();
           if (nowMs >= startAt) {
             // 予告期限到達：ゲスト一覧を最新にしてから開始条件を再確認
@@ -407,6 +476,8 @@ LTS.netlobby = (function () {
               status = 'open';
               error = 'no-guests';
               pendingSettings = null;
+              skipWhenAllIn = false;
+              immediateStart = false;
               notifiedPeers = {};
               startAt = 0;
               refreshState();
@@ -417,6 +488,8 @@ LTS.netlobby = (function () {
               status = 'open';
               error = 'too-many-guests';
               pendingSettings = null;
+              skipWhenAllIn = false;
+              immediateStart = false;
               notifiedPeers = {};
               startAt = 0;
               refreshState();
@@ -426,6 +499,8 @@ LTS.netlobby = (function () {
             // 条件を満たす：launch を実行し、できた session を内部に保持する（takeSession で受け渡し）
             var sess = launch(pendingSettings);
             pendingSettings = null;
+            skipWhenAllIn = false;
+            immediateStart = false;
             notifiedPeers = {};
             startAt = 0;
             if (sess !== null) {
@@ -463,7 +538,7 @@ LTS.netlobby = (function () {
       // 5-11d-3: 開始予告付きで試合を開始する。予告中も部屋は開いたまま（join.start()/peerT.lock() は呼ばない）。
       // 開始条件の検査は start() と同じ。条件を満たすとき status='starting' にし、保持した settings に基づき
       // tick() で launch() する（takeSession() で受け渡す）。
-      requestStart: function (settings: any): boolean {
+      requestStart: function (settings: any, reqOpts?: { skipWhenAllIn?: boolean }): boolean {
         if (!startConditionOk(settings)) {
           refreshState();
           emitChange();
@@ -473,18 +548,27 @@ LTS.netlobby = (function () {
         status = 'starting';
         // 設定のディープコピーを保持（launch までの間、呼び出し側の変更を受けない）
         pendingSettings = JSON.parse(JSON.stringify(settings));
-        startAt = now() + noticeSec * 1000;
+        skipWhenAllIn = (reqOpts !== undefined && reqOpts.skipWhenAllIn === true);
+        immediateStart = false;
         notifiedPeers = {};
-        // 現在のゲスト全員に startNotice を送る（予告中に参加したゲストには tick で残り秒を送る）
-        if (peerT) {
-          var g = 0;
-          while (g < guests.length) {
-            var pid = guests[g].peerId;
-            try {
-              peerT.send(pid, { type: 'startNotice', sec: noticeSec });
-            } catch (e) {}
-            notifiedPeers[pid] = true;
-            g = g + 1;
+        if (skipWhenAllIn && allInRoom()) {
+          // 全ゲストが控室にいる：予告なしで即時開始（startAt は now() で、次の tick で launch）
+          immediateStart = true;
+          startAt = now();
+          // startNotice は送らない
+        } else {
+          startAt = now() + noticeSec * 1000;
+          // 現在のゲスト全員に startNotice を送る（予告中に参加したゲストには tick で残り秒を送る）
+          if (peerT) {
+            var g = 0;
+            while (g < guests.length) {
+              var pid = guests[g].peerId;
+              try {
+                peerT.send(pid, { type: 'startNotice', sec: noticeSec });
+              } catch (e) {}
+              notifiedPeers[pid] = true;
+              g = g + 1;
+            }
           }
         }
         refreshState();
@@ -500,6 +584,7 @@ LTS.netlobby = (function () {
       // 5-11d-3: 予告中の残り秒(ceil、0 未満にならない)。予告待ち以外は null。
       startCountdown: function (): number | null {
         if (status !== 'starting' || pendingSettings === null) { return null; }
+        if (immediateStart) { return null; }
         var remaining = Math.ceil((startAt - now()) / 1000);
         if (remaining < 0) { return 0; }
         return remaining;
@@ -536,6 +621,8 @@ LTS.netlobby = (function () {
           heldSession = null;
         }
         pendingSettings = null;
+        skipWhenAllIn = false;
+        immediateStart = false;
         notifiedPeers = {};
         startAt = 0;
         if (join) {
