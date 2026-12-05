@@ -812,6 +812,7 @@ LTS.ui = (function () {
     showLinkNotice: showLinkNotice,
     hideLinkNotice: hideLinkNotice,
     clearNotices: clearNotices,
+    showMessage: showMessage,
     setRetryVisible: setRetryVisible,
     /* ホスト控室パネル（段階5-10b-3-3c） */
     showHostPanel: showHostPanel,

@@ -318,6 +318,7 @@ LTS.main = (function () {
         guestTaken = false;
         if (!gl.returnToRoom()) {
             LTS.ui.showLobby();
+            LTS.ui.showMessage('ホストとの接続が切れたため、参加を終了しました');
             disposeGuest();
         }
     }
@@ -524,6 +525,9 @@ LTS.main = (function () {
                 disposeGuest();
             }
             LTS.ui.showLobby();
+            if (!kept) {
+                LTS.ui.showMessage('ホストとの接続が切れたため、参加を終了しました');
+            }
             if (kept) {
                 LTS.ui.updateGuestPanel(gl.state());
             }

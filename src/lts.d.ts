@@ -292,6 +292,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     showLinkNotice(state: 'lost' | 'kicked' | 'hostDead'): void;
     hideLinkNotice(): void;
     clearNotices(): void;
+    showMessage(text: string): void;
     // ホスト控室パネル（段階5-10b-3-3c：UI 表示のみ。ロジックは持たない）
     showHostPanel(): void;
     hideHostPanel(): void;
