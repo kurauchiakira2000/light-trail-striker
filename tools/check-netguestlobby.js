@@ -2853,6 +2853,623 @@ countGroup('H-9 keepRoom 指定なし takeMatch は handle.destroy() で guest �
   }
 });
 
+// ============================================================
+// 段階5-11g-3: ゲスト returnToRoom で inRoom を送る / main.ts requestStart skipWhenAllIn
+// 対象: src/netlobby.ts createGuestLobby.returnToRoom、src/main.ts startHostMatch
+// ============================================================
+
+// LTS.netsession.createGuest を一時的に包み、返ってきた session の notifyInRoom を呼び出し回数を数える。
+// 差し替えはゲストロビーを作る前に行う。alwaysFalse === true のとき notifyInRoom は常に false を返す。
+// restore() で必ず元に戻す。
+function beginNotifyInRoomCount(alwaysFalse) {
+  var origCreateGuest = LTS.netsession.createGuest;
+  var count = 0;
+  var capturedGuest = null;
+  LTS.netsession.createGuest = function (opts) {
+    var guest = origCreateGuest(opts);
+    capturedGuest = guest;
+    var origNotifyInRoom = guest.notifyInRoom;
+    guest.notifyInRoom = function () {
+      count = count + 1;
+      if (alwaysFalse === true) {
+        return false;
+      }
+      return origNotifyInRoom.call(guest);
+    };
+    return guest;
+  };
+  return {
+    count: function () { return count; },
+    guest: function () { return capturedGuest; },
+    restore: function () { LTS.netsession.createGuest = origCreateGuest; }
+  };
+}
+
+// ----- IR-1 結果画面から控室復帰後、即時開始（startNotice なし、yourIds 正しい） -----
+countGroup('IR-1 結果画面から控室復帰後、即時開始（startNotice なし、yourIds 正しい）', function () {
+  var counter = beginNotifyInRoomCount();
+  try {
+    var clk = { v: 0 };
+    var hostLobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2, now: function () { return clk.v; }, random: function () { return 0; },
+      Peer: FakePeer, onChange: function () {}
+    });
+    var cx = connectGuestForH(hostLobby, clk, 'g0', 200);
+    check(cx.gl.lobby.state().status === 'waiting', 'IR-1 ゲスト status=waiting');
+
+    // 1 試合目：ホスト start()
+    LTS.rng.setSource(mulberry32(51));
+    var sess = cx.hostLobby.start(makeSettings(2));
+    check(sess, 'IR-1 ホスト start() 成功');
+    if (sess) {
+      var st = 0;
+      var reached = false;
+      while (st < 200 && !reached) {
+        pump(); cx.hostLobby.tick(); pump(); cx.gl.lobby.tick(); pump(); clk.v = clk.v + 33; st = st + 1;
+        if (cx.gl.lobby.state().status === 'playing') { reached = true; }
+      }
+      check(reached, 'IR-1 ゲスト status=playing（steps=' + st + '）');
+      if (reached) {
+        var handle = cx.gl.lobby.takeMatch(function () { return 0; }, { keepRoom: true });
+        check(handle, 'IR-1 takeMatch(keepRoom:true) 成功');
+        if (handle) {
+          var r = runHostGuestMatch(sess, handle, clk, 40000);
+          check(r.ended === true, 'IR-1 1試合目終了まで到達（ticks=' + r.ticks + '）');
+          if (r.ended) { handle.destroy(); }
+          sess.destroy();
+
+          // ゲスト：控室に戻る → status waiting、ホストへ inRoom を 1 回送る
+          check(cx.gl.lobby.returnToRoom() === true, 'IR-1 ゲスト returnToRoom()===true');
+          check(cx.gl.lobby.state().status === 'waiting', 'IR-1 ゲスト status=waiting');
+          pump();  // inRoom をホストへ配信
+          check(counter.count() === 1, 'IR-1 notifyInRoom が 1 回（実際=' + counter.count() + '回）');
+
+          // ホスト：控室復帰 → skipWhenAllIn で開始予約。全ゲスト控室中なので即時、予告なし
+          check(cx.hostLobby.returnToRoom() === true, 'IR-1 ホスト returnToRoom()===true');
+          check(cx.hostLobby.requestStart(makeSettings(2), { skipWhenAllIn: true }) === true,
+            'IR-1 ホスト requestStart(skipWhenAllIn:true)===true');
+          pump();
+          var launched1 = false;
+          for (var k = 0; k < 10 && !launched1; k++) {
+            pump(); cx.hostLobby.tick(); pump();
+            if (cx.hostLobby.state().status === 'playing') { launched1 = true; }
+          }
+          check(launched1, 'IR-1 ホスト 次の tick で launch（時計未進行）');
+          var st1 = cx.gl.lobby.state();
+          check(typeof st1.startNoticeSec !== 'number',
+            'IR-1 ゲスト startNoticeSec は数値になっていない（startNotice 未到着）');
+
+          var sess2 = cx.hostLobby.takeSession();
+          check(sess2, 'IR-1 takeSession() 成功');
+          if (sess2) {
+            var initReceived = false;
+            for (var k = 0; k < 500 && !initReceived; k++) {
+              pump(); sess2.tick(); pump(); cx.gl.lobby.tick(); pump(); clk.v = clk.v + 33;
+              if (cx.gl.lobby.hasNewMatch()) { initReceived = true; }
+            }
+            check(initReceived, 'IR-1 ゲスト init 受信（hasNewMatch===true）');
+            check(cx.gl.lobby.hasNewMatch() === true, 'IR-1 hasNewMatch()===\'true\'');
+            var st2 = cx.gl.lobby.state();
+            check(typeof st2.startNoticeSec !== 'number', 'IR-1 init 後も startNoticeSec は数値になっていない');
+            var handle2 = cx.gl.lobby.takeMatch(function () { return 0; }, { keepRoom: true });
+            check(handle2, 'IR-1 2試合目 takeMatch(keepRoom:true) 成功');
+            check(JSON.stringify(cx.gl.lobby.yourIds()) === '[1]',
+              'IR-1 yourIds()===[1]（実際=' + JSON.stringify(cx.gl.lobby.yourIds()) + ')');
+            if (handle2) { handle2.destroy(); }
+            sess2.destroy();
+          }
+        }
+      }
+    }
+    cx.hostLobby.destroy();
+    cx.gl.lobby.destroy();
+  } finally {
+    counter.restore();
+  }
+});
+
+// ----- IR-2 結果画面のゲストが戻るまで予告し、戻ったら打ち切って即時開始 -----
+countGroup('IR-2 結果画面のゲストが戻るまで予告し、戻ったら打ち切って即時開始', function () {
+  var counter = beginNotifyInRoomCount();
+  try {
+    var clk = { v: 0 };
+    var hostLobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2, now: function () { return clk.v; }, random: function () { return 0; },
+      Peer: FakePeer, onChange: function () {}
+    });
+    var cx = connectGuestForH(hostLobby, clk, 'g0', 200);
+    check(cx.gl.lobby.state().status === 'waiting', 'IR-2 ゲスト status=waiting');
+
+    // 1 試合目
+    LTS.rng.setSource(mulberry32(52));
+    var sess = cx.hostLobby.start(makeSettings(2));
+    check(sess, 'IR-2 ホスト start() 成功');
+    if (sess) {
+      var st = 0;
+      var reached = false;
+      while (st < 200 && !reached) {
+        pump(); cx.hostLobby.tick(); pump(); cx.gl.lobby.tick(); pump(); clk.v = clk.v + 33; st = st + 1;
+        if (cx.gl.lobby.state().status === 'playing') { reached = true; }
+      }
+      check(reached, 'IR-2 ゲスト status=playing（steps=' + st + '）');
+      if (reached) {
+        var handle = cx.gl.lobby.takeMatch(function () { return 0; }, { keepRoom: true });
+        check(handle, 'IR-2 takeMatch(keepRoom:true) 成功');
+        if (handle) {
+          var r = runHostGuestMatch(sess, handle, clk, 40000);
+          check(r.ended === true, 'IR-2 1試合目終了まで到達（ticks=' + r.ticks + '）');
+          if (r.ended) { handle.destroy(); }
+          sess.destroy();
+
+          // ゲストはまだ taken（控室に戻らない）
+          check(cx.gl.lobby.state().status === 'playing', 'IR-2 ゲスト まだ status=playing');
+
+          // ホスト：控室復帰 → skipWhenAllIn で開始予約。ゲスト未控室なので予告(5秒)が届く
+          check(cx.hostLobby.returnToRoom() === true, 'IR-2 ホスト returnToRoom()===true');
+          check(cx.hostLobby.requestStart(makeSettings(2), { skipWhenAllIn: true }) === true,
+            'IR-2 ホスト requestStart(skipWhenAllIn:true)===true');
+          pump();
+          var st2 = cx.gl.lobby.state();
+          check(st2.startNoticeSec === 5,
+            'IR-2 ゲスト startNoticeSec===5（実際=' + String(st2.startNoticeSec) + '）');
+
+          // 期限の手前(4999ms)まで進めても launch されない
+          var t0 = clk.v;
+          clk.v = t0 + 4999;
+          for (var k = 0; k < 20; k++) { pump(); cx.hostLobby.tick(); pump(); cx.gl.lobby.tick(); pump(); }
+          check(cx.hostLobby.state().status === 'starting',
+            'IR-2 4999ms 時点でも starting（実際=' + cx.hostLobby.state().status + '）');
+
+          // ゲストが控室に戻る → waiting、inRoom 送信
+          check(cx.gl.lobby.returnToRoom() === true, 'IR-2 ゲスト returnToRoom()===true');
+          check(cx.gl.lobby.state().status === 'waiting', 'IR-2 ゲスト status=waiting');
+          pump();  // inRoom 到着 → 予告打ち切り
+          check(counter.count() === 1, 'IR-2 notifyInRoom が 1 回（実際=' + counter.count() + '回）');
+
+          // 時計を進めずにホストの次の tick で launch（5000ms 期限前に開始）
+          pump();
+          cx.hostLobby.tick();
+          pump();
+          check(cx.hostLobby.state().status === 'playing', 'IR-2 ホスト launch（期限前に開始）');
+          check(clk.v === t0 + 4999, 'IR-2 時計は進んでいない（実際=' + clk.v + '）');
+
+          // ゲスト：init 受信 → hasNewMatch、startNoticeSec は null に戻る
+          var sess2 = cx.hostLobby.takeSession();
+          check(sess2, 'IR-2 takeSession() 成功');
+          if (sess2) {
+            var initReceived = false;
+            for (var k = 0; k < 500 && !initReceived; k++) {
+              pump(); sess2.tick(); pump(); cx.gl.lobby.tick(); pump(); clk.v = clk.v + 33;
+              if (cx.gl.lobby.hasNewMatch()) { initReceived = true; }
+            }
+            check(initReceived, 'IR-2 ゲスト init 受信');
+            check(cx.gl.lobby.hasNewMatch() === true, 'IR-2 hasNewMatch()===\'true\'');
+            var st3 = cx.gl.lobby.state();
+            check(typeof st3.startNoticeSec !== 'number',
+              'IR-2 init 受信後 startNoticeSec は数値になっていない');
+            var handle2 = cx.gl.lobby.takeMatch(function () { return 0; }, { keepRoom: true });
+            check(handle2, 'IR-2 2試合目 takeMatch(keepRoom:true) 成功');
+            if (handle2) { handle2.destroy(); }
+            sess2.destroy();
+          }
+        }
+      }
+    }
+    cx.hostLobby.destroy();
+    cx.gl.lobby.destroy();
+  } finally {
+    counter.restore();
+  }
+});
+
+// ----- IR-3 新しい試合が先に届いているときは inRoom を送らない -----
+countGroup('IR-3 新しい試合が先に届いているときは inRoom を送らない', function () {
+  var counter = beginNotifyInRoomCount();
+  try {
+    var clk = { v: 0 };
+    var hostLobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2, now: function () { return clk.v; }, random: function () { return 0; },
+      Peer: FakePeer, onChange: function () {}
+    });
+    var cx = connectGuestForH(hostLobby, clk, 'g0', 200);
+    check(cx.gl.lobby.state().status === 'waiting', 'IR-3 ゲスト status=waiting');
+
+    // 1 試合目
+    LTS.rng.setSource(mulberry32(53));
+    var sess = cx.hostLobby.start(makeSettings(2));
+    check(sess, 'IR-3 ホスト start() 成功');
+    if (sess) {
+      var st = 0;
+      var reached = false;
+      while (st < 200 && !reached) {
+        pump(); cx.hostLobby.tick(); pump(); cx.gl.lobby.tick(); pump(); clk.v = clk.v + 33; st = st + 1;
+        if (cx.gl.lobby.state().status === 'playing') { reached = true; }
+      }
+      check(reached, 'IR-3 ゲスト status=playing（steps=' + st + '）');
+      if (reached) {
+        var handle = cx.gl.lobby.takeMatch(function () { return 0; }, { keepRoom: true });
+        check(handle, 'IR-3 takeMatch(keepRoom:true) 成功');
+        if (handle) {
+          var r = runHostGuestMatch(sess, handle, clk, 40000);
+          check(r.ended === true, 'IR-3 1試合目終了まで到達（ticks=' + r.ticks + '）');
+          if (r.ended) { handle.destroy(); }
+          sess.destroy();
+
+          // ゲストはまだ taken（控室に戻らない）
+          check(cx.gl.lobby.state().status === 'playing', 'IR-3 ゲスト まだ status=playing');
+
+          // ホスト：控室復帰 → skipWhenAllIn で開始予約。ゲスト未控室なので予告→期限後に launch
+          check(cx.hostLobby.returnToRoom() === true, 'IR-3 ホスト returnToRoom()===true');
+          check(cx.hostLobby.requestStart(makeSettings(2), { skipWhenAllIn: true }) === true,
+            'IR-3 ホスト requestStart(skipWhenAllIn:true)===true');
+          var launched3 = false;
+          for (var k = 0; k < 500 && !launched3; k++) {
+            pump(); cx.hostLobby.tick(); pump(); cx.gl.lobby.tick(); pump(); clk.v = clk.v + 33;
+            if (cx.hostLobby.state().status === 'playing') { launched3 = true; }
+          }
+          check(launched3, 'IR-3 ホスト launch 完了');
+
+          var sess2 = cx.hostLobby.takeSession();
+          check(sess2, 'IR-3 takeSession() 成功');
+          if (sess2) {
+            // ゲストへ init を届ける（taken の間は lobby.tick() は動かないが hasNewMatch は観測できる）
+            var initReceived = false;
+            for (var k = 0; k < 500 && !initReceived; k++) {
+              pump(); sess2.tick(); pump(); clk.v = clk.v + 33;
+              if (cx.gl.lobby.hasNewMatch()) { initReceived = true; }
+            }
+            check(initReceived, 'IR-3 ゲスト init 受信（hasNewMatch===true）');
+            check(cx.gl.lobby.hasNewMatch() === true, 'IR-3 hasNewMatch()===\'true\'');
+
+            // ゲスト：控室に戻る → status 'playing'（新しい試合あり）、inRoom は送らない
+            check(cx.gl.lobby.returnToRoom() === true, 'IR-3 ゲスト returnToRoom()===true');
+            check(cx.gl.lobby.state().status === 'playing', 'IR-3 ゲスト status=playing（待機には戻らない）');
+            check(counter.count() === 0, 'IR-3 notifyInRoom は呼ばれていない（実際=' + counter.count() + '回）');
+
+            sess2.destroy();
+          }
+        }
+      }
+    }
+    cx.hostLobby.destroy();
+    cx.gl.lobby.destroy();
+  } finally {
+    counter.restore();
+  }
+});
+
+// ----- IR-4 returnToRoom が false の場合は inRoom を送らない -----
+// ケース: taken でない(takeMatch 前) / failed / destroy 後(closed) / client.linkState==='hostDead'
+// 状況の作り方は既存の H-7、H-7E に合わせる。
+countGroup('IR-4 returnToRoom が false の場合は inRoom を送らない', function () {
+
+  // ---- IR-4a taken でない (takeMatch 前) ----
+  (function () {
+    var clk = { v: 0 };
+    var hostLobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2, now: function () { return clk.v; }, random: function () { return 0; },
+      Peer: FakePeer, onChange: function () {}
+    });
+    var counter = beginNotifyInRoomCount();
+    try {
+      var cx = connectGuestForH(hostLobby, clk, 'g0', 200);
+      check(cx.gl.lobby.state().status === 'waiting', 'IR-4a ゲスト status=waiting');
+      check(counter.count() === 0, 'IR-4a これまで inRoom 送信なし（実際=' + counter.count() + '回）');
+      check(cx.gl.lobby.returnToRoom() === false, 'IR-4a taken===false の間 returnToRoom()===false');
+      check(counter.count() === 0, 'IR-4a inRoom 送信なし（実際=' + counter.count() + '回）');
+    } finally {
+      counter.restore();
+    }
+    cx.hostLobby.destroy();
+    cx.gl.lobby.destroy();
+  })();
+
+  // ---- IR-4b failed（マッチング中のゲスト、ホスト消失）----
+  (function () {
+    var clk = { v: 0 };
+    var hostLobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2, now: function () { return clk.v; }, random: function () { return 0; },
+      Peer: FakePeer, onChange: function () {}
+    });
+    var counter = beginNotifyInRoomCount();
+    try {
+      var cx = connectGuestForH(hostLobby, clk, 'g0', 200);
+      check(cx.gl.lobby.state().status === 'waiting', 'IR-4b ゲスト status=waiting');
+      cx.hostLobby.destroy();
+      var failed = false;
+      for (var k = 0; k < 200 && !failed; k++) {
+        pump(); cx.gl.lobby.tick(); pump(); clk.v = clk.v + 33;
+        if (cx.gl.lobby.state().status === 'failed') { failed = true; }
+      }
+      check(failed, 'IR-4b ゲスト failed 到達（実際=' + cx.gl.lobby.state().status + '）');
+      check(cx.gl.lobby.state().status === 'failed', 'IR-4b status=failed');
+      check(cx.gl.lobby.returnToRoom() === false, 'IR-4b failed 後 returnToRoom()===false');
+      check(counter.count() === 0, 'IR-4b inRoom 送信なし（実際=' + counter.count() + '回）');
+    } finally {
+      counter.restore();
+    }
+  })();
+
+  // ---- IR-4c destroy 後（status も closed）----
+  (function () {
+    var clk = { v: 0 };
+    var hostLobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2, now: function () { return clk.v; }, random: function () { return 0; },
+      Peer: FakePeer, onChange: function () {}
+    });
+    var counter = beginNotifyInRoomCount();
+    try {
+      var cx = connectGuestForH(hostLobby, clk, 'g0', 200);
+      check(cx.gl.lobby.state().status === 'waiting', 'IR-4c ゲスト status=waiting');
+      cx.gl.lobby.destroy();
+      check(cx.gl.lobby.state().status === 'closed', 'IR-4c destroy 後 status=closed');
+      check(cx.gl.lobby.returnToRoom() === false, 'IR-4c destroy 後 returnToRoom()===false');
+      check(counter.count() === 0, 'IR-4c inRoom 送信なし（実際=' + counter.count() + '回）');
+    } finally {
+      counter.restore();
+    }
+    hostLobby.destroy();
+  })();
+
+  // ---- IR-4d client.linkState==='hostDead'（試合後の控室復帰直後にホスト消失）----
+  (function () {
+    var clk = { v: 0 };
+    var hostLobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2, now: function () { return clk.v; }, random: function () { return 0; },
+      Peer: FakePeer, onChange: function () {}
+    });
+    var counter = beginNotifyInRoomCount();
+    try {
+      var cx = connectGuestForH(hostLobby, clk, 'g0', 200);
+      check(cx.gl.lobby.state().status === 'waiting', 'IR-4d ゲスト status=waiting');
+      LTS.rng.setSource(mulberry32(56));
+      var sess = cx.hostLobby.start(makeSettings(2));
+      check(sess, 'IR-4d ホスト start() 成功');
+      if (sess) {
+        var st = 0;
+        var reached = false;
+        while (st < 200 && !reached) {
+          pump(); cx.hostLobby.tick(); pump(); cx.gl.lobby.tick(); pump(); clk.v = clk.v + 33; st = st + 1;
+          if (cx.gl.lobby.state().status === 'playing') { reached = true; }
+        }
+        check(reached, 'IR-4d ゲスト status=playing（steps=' + st + '）');
+        if (reached) {
+          var handle = cx.gl.lobby.takeMatch(function () { return 0; }, { keepRoom: true });
+          check(handle, 'IR-4d takeMatch(keepRoom:true) 成功');
+          if (handle) {
+            var r = runHostGuestMatch(sess, handle, clk, 40000);
+            check(r.ended === true, 'IR-4d 1試合目終了まで到達（ticks=' + r.ticks + '）');
+            if (r.ended) { handle.destroy(); }
+            sess.destroy();
+
+            check(cx.gl.lobby.returnToRoom() === true, 'IR-4d ゲスト returnToRoom()===true（1 回目）');
+            check(cx.gl.lobby.state().status === 'waiting', 'IR-4d ゲスト status=waiting');
+            check(counter.count() === 1, 'IR-4d 1 回目の inRoom 送信（実際=' + counter.count() + '回）');
+
+            cx.hostLobby.destroy();
+            var hostDead = false;
+            for (var k = 0; k < 400 && !hostDead; k++) {
+              pump(); cx.gl.lobby.tick(); pump(); clk.v = clk.v + 33;
+              if (cx.gl.lobby.state().status === 'failed') { hostDead = true; }
+            }
+            check(hostDead, 'IR-4d ゲスト failed(hostDead) 到達（実際=' + cx.gl.lobby.state().status + '）');
+            check(cx.gl.lobby.returnToRoom() === false, 'IR-4d hostDead 後 returnToRoom()===false');
+            check(counter.count() === 1, 'IR-4d inRoom 追加送信なし（計=' + counter.count() + '回）');
+          }
+        }
+      }
+    } finally {
+      counter.restore();
+    }
+  })();
+
+});
+
+// ----- IR-5 notifyInRoom が false を返しても returnToRoom は成功し onChange は 1 回だけ -----
+countGroup('IR-5 notifyInRoom が false を返しても returnToRoom は成功し onChange は 1 回だけ', function () {
+  var counter = beginNotifyInRoomCount(true);  // notifyInRoom は常に false を返す
+  try {
+    var clk = { v: 0 };
+    var hostLobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2, now: function () { return clk.v; }, random: function () { return 0; },
+      Peer: FakePeer, onChange: function () {}
+    });
+    pump(); pump();
+    var roomId = hostLobby.state().roomId;
+    check(typeof roomId === 'string', 'IR-5 ホスト roomId は文字列');
+    var onChangeRec = [];
+    var gl = LTS.netlobby.createGuestLobby({
+      roomCode: roomId, name: 'g0', Peer: FakePeer, now: function () { return clk.v; },
+      onChange: function (s) { onChangeRec.push({ status: s.status, startNoticeSec: s.startNoticeSec }); },
+      onEvent: function () {}
+    });
+    var steps = waitUntilWaiting(hostLobby, gl, clk, 200);
+    check(gl.state().status === 'waiting', 'IR-5 ゲスト waiting（steps=' + steps + '）');
+
+    LTS.rng.setSource(mulberry32(58));
+    var sess = hostLobby.start(makeSettings(2));
+    check(sess, 'IR-5 ホスト start() 成功');
+    if (sess) {
+      var st = 0;
+      var reached = false;
+      while (st < 200 && !reached) {
+        pump(); hostLobby.tick(); pump(); gl.tick(); pump(); clk.v = clk.v + 33; st = st + 1;
+        if (gl.state().status === 'playing') { reached = true; }
+      }
+      check(reached, 'IR-5 ゲスト status=playing（steps=' + st + '）');
+      if (reached) {
+        var handle = gl.takeMatch(function () { return 0; }, { keepRoom: true });
+        check(handle, 'IR-5 takeMatch(keepRoom:true) 成功');
+        if (handle) {
+          var r = runHostGuestMatch(sess, handle, clk, 40000);
+          check(r.ended === true, 'IR-5 1試合目終了まで到達（ticks=' + r.ticks + '）');
+          if (r.ended) { handle.destroy(); }
+          sess.destroy();
+
+          var before = onChangeRec.length;
+          check(gl.returnToRoom() === true, 'IR-5 returnToRoom()===true（notifyInRoom は false を返す）');
+          check(gl.state().status === 'waiting', 'IR-5 status=waiting');
+          check(onChangeRec.length === before + 1,
+            'IR-5 onChange は 1 回だけ増える（before=' + before + ' after=' + onChangeRec.length + '）');
+          check(counter.count() === 1, 'IR-5 notifyInRoom 呼び出しは 1 回（実際=' + counter.count() + '回）');
+        }
+      }
+    }
+    hostLobby.destroy();
+    gl.destroy();
+  } finally {
+    counter.restore();
+  }
+});
+
+// ----- IR-6 3 試合連続、毎回即時開始（startNotice なし、initCount 1,2,3、inRoom 2 回） -----
+countGroup('IR-6 3 試合連続、毎回即時開始（startNotice なし、initCount 1,2,3、inRoom 2 回）', function () {
+  var counter = beginNotifyInRoomCount();
+  try {
+    var clk = { v: 0 };
+    var hostLobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2, now: function () { return clk.v; }, random: function () { return 0; },
+      Peer: FakePeer, onChange: function () {}
+    });
+    pump(); pump();
+    var roomId = hostLobby.state().roomId;
+    check(typeof roomId === 'string', 'IR-6 ホスト roomId は文字列');
+    var noticeHistory = [];
+    var gl = LTS.netlobby.createGuestLobby({
+      roomCode: roomId, name: 'g0', Peer: FakePeer, now: function () { return clk.v; },
+      onChange: function (s) { noticeHistory.push(s.startNoticeSec); },
+      onEvent: function () {}
+    });
+    var steps = waitUntilWaiting(hostLobby, gl, clk, 200);
+    check(gl.state().status === 'waiting', 'IR-6 ゲスト waiting（steps=' + steps + '）');
+    var guestSession = counter.guest();
+    check(guestSession, 'IR-6 ゲストセッション取得');
+
+    // 1 試合を走らせて終了させる（host sess と guest handle を破棄）
+    function finishMatch(sess, handle) {
+      var r = runHostGuestMatch(sess, handle, clk, 40000);
+      check(r.ended === true, '試合終了まで到達（ticks=' + r.ticks + '）');
+      if (r.ended) { handle.destroy(); }
+      sess.destroy();
+      return r.ended;
+    }
+
+    // ----- 1 試合目（ホスト start()） -----
+    LTS.rng.setSource(mulberry32(61));
+    var sess1 = hostLobby.start(makeSettings(2));
+    check(sess1, 'IR-6 1試合目 ホスト start() 成功');
+    if (sess1) {
+      var st = 0;
+      var reached = false;
+      while (st < 200 && !reached) {
+        pump(); hostLobby.tick(); pump(); gl.tick(); pump(); clk.v = clk.v + 33; st = st + 1;
+        if (gl.state().status === 'playing') { reached = true; }
+      }
+      check(reached, 'IR-6 ゲスト status=playing（steps=' + st + '）');
+      if (reached) {
+        check(guestSession.client().initCount === 1,
+          'IR-6 1試合目 initCount===1（実際=' + guestSession.client().initCount + '）');
+        var handle1 = gl.takeMatch(function () { return 0; }, { keepRoom: true });
+        check(handle1, 'IR-6 1試合目 takeMatch(keepRoom:true) 成功');
+        if (handle1) {
+          finishMatch(sess1, handle1);
+          check(gl.state().status === 'playing', 'IR-6 1試合目後 ゲスト status=playing');
+          check(gl.returnToRoom() === true, 'IR-6 1試合目後 ゲスト returnToRoom()===true');
+          check(gl.state().status === 'waiting', 'IR-6 1試合目後 ゲスト status=waiting');
+          pump();  // inRoom をホストへ（2試合目前の 1 回目）
+          check(typeof gl.state().startNoticeSec !== 'number',
+            'IR-6 1試合目後 startNoticeSec は数値になっていない');
+// ホスト：控室復帰 → 即時開始予約（2 試合目）
+          check(hostLobby.returnToRoom() === true, 'IR-6 ホスト returnToRoom()===true（2試合目前）');
+          check(hostLobby.requestStart(makeSettings(2), { skipWhenAllIn: true }) === true,
+            'IR-6 ホスト requestStart(skipWhenAllIn:true)===true（2試合目）');
+          pump();
+          var launched2 = false;
+          for (var k = 0; k < 10 && !launched2; k++) {
+            pump(); hostLobby.tick(); pump();
+            if (hostLobby.state().status === 'playing') { launched2 = true; }
+          }
+          check(launched2, 'IR-6 2試合目 launch（即時）');
+          var sess2 = hostLobby.takeSession();
+          check(sess2, 'IR-6 takeSession() 成功（2試合目）');
+          if (sess2) {
+            var initReceived = false;
+            for (var k = 0; k < 500 && !initReceived; k++) {
+              pump(); sess2.tick(); pump(); gl.tick(); pump(); clk.v = clk.v + 33;
+              if (gl.hasNewMatch()) { initReceived = true; }
+            }
+            check(initReceived, 'IR-6 2試合目 ゲスト init 受信');
+            check(gl.hasNewMatch() === true, 'IR-6 2試合目 hasNewMatch()===\'true\'');
+            check(guestSession.client().initCount === 2,
+              'IR-6 2試合目 initCount===2（実際=' + guestSession.client().initCount + '）');
+            check(typeof gl.state().startNoticeSec !== 'number', 'IR-6 2試合目 startNoticeSec は数値になっていない');
+            var handle2 = gl.takeMatch(function () { return 0; }, { keepRoom: true });
+            check(handle2, 'IR-6 2試合目 takeMatch(keepRoom:true) 成功');
+            if (handle2) {
+              finishMatch(sess2, handle2);
+              check(gl.returnToRoom() === true, 'IR-6 2試合目後 ゲスト returnToRoom()===true');
+              check(gl.state().status === 'waiting', 'IR-6 2試合目後 ゲスト status=waiting');
+              pump();  // inRoom をホストへ（3試合目前の 2 回目）
+              check(counter.count() === 2, 'IR-6 notifyInRoom が 2 回（実際=' + counter.count() + '回）');
+              check(typeof gl.state().startNoticeSec !== 'number',
+                'IR-6 2試合目後 startNoticeSec は数値になっていない');
+
+              // ホスト：控室復帰 → 即時開始予約（3 試合目）
+              check(hostLobby.returnToRoom() === true, 'IR-6 ホスト returnToRoom()===true（3試合目前）');
+              check(hostLobby.requestStart(makeSettings(2), { skipWhenAllIn: true }) === true,
+                'IR-6 ホスト requestStart(skipWhenAllIn:true)===true（3試合目）');
+              pump();
+              var launched3 = false;
+              for (var k = 0; k < 10 && !launched3; k++) {
+                pump(); hostLobby.tick(); pump();
+                if (hostLobby.state().status === 'playing') { launched3 = true; }
+              }
+              check(launched3, 'IR-6 3試合目 launch（即時）');
+              var sess3 = hostLobby.takeSession();
+              check(sess3, 'IR-6 takeSession() 成功（3試合目）');
+              if (sess3) {
+                var initReceived3 = false;
+                for (var k = 0; k < 500 && !initReceived3; k++) {
+                  pump(); sess3.tick(); pump(); gl.tick(); pump(); clk.v = clk.v + 33;
+                  if (gl.hasNewMatch()) { initReceived3 = true; }
+                }
+                check(initReceived3, 'IR-6 3試合目 ゲスト init 受信');
+                check(gl.hasNewMatch() === true, 'IR-6 3試合目 hasNewMatch()===\'true\'');
+                check(guestSession.client().initCount === 3,
+                  'IR-6 3試合目 initCount===3（実際=' + guestSession.client().initCount + '）');
+                check(typeof gl.state().startNoticeSec !== 'number',
+                  'IR-6 3試合目 startNoticeSec は数値になっていない');
+                var handle3 = gl.takeMatch(function () { return 0; }, { keepRoom: true });
+                check(handle3, 'IR-6 3試合目 takeMatch(keepRoom:true) 成功');
+                if (handle3) {
+                  finishMatch(sess3, handle3);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 総括：startNoticeSec が一度も数値になっていない、inRoom は 2 回
+    var allNoticeNotNumber = true;
+    var i = 0;
+    while (i < noticeHistory.length) {
+      if (typeof noticeHistory[i] === 'number') { allNoticeNotNumber = false; }
+      i = i + 1;
+    }
+    check(allNoticeNotNumber, 'IR-6 startNoticeSec 履歴すべて数値でない（予告なし）');
+    check(counter.count() === 2, 'IR-6 notifyInRoom 総計 2 回（2・3試合目の前）');
+    check(JSON.stringify(gl.yourIds()) === '[1]',
+      'IR-6 yourIds()===[1]（実際=' + JSON.stringify(gl.yourIds()) + ')');
+
+    hostLobby.destroy();
+    gl.destroy();
+  } finally {
+    counter.restore();
+  }
+});
+
 console.log('検証項目数=' + checked + ' 違反=' + violations);
 if (violations === 0) {
   console.log('✔ netguestlobby OK');

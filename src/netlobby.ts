@@ -916,6 +916,8 @@ LTS.netlobby = (function () {
         // startNoticeSec は変更しない
         refreshState();
         emitChange();
+        // 5-11g-3: 控室(waiting)に戻ったときだけホストへ知らせる。新しい試合がすでに届いている('playing')ときは送らない。
+        if (status === 'waiting' && guest !== null) { guest.notifyInRoom(); }
         return true;
       },
       // 自分の担当プレイヤーIDのコピーを返す。

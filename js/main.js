@@ -165,8 +165,8 @@ LTS.main = (function () {
             beginHostMatch(sess, d);
         }
         else {
-            // 2試合目以降：予告を出して部屋を維持したまま開始を予約する
-            if (!hostLobby.requestStart(settingsCopy)) {
+            // 2試合目以降：全ゲストが控室にいれば予告なしで、いなければ予告つきで、部屋を維持したまま開始を予約する
+            if (!hostLobby.requestStart(settingsCopy, { skipWhenAllIn: true })) {
                 LTS.ui.updateHostPanel(hostLobby.state());
                 return;
             }
