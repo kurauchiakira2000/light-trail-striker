@@ -161,10 +161,24 @@ LTS.peerlink = (function () {
       try { peer.destroy(); } catch (e) {}
     }
 
+    // シグナリング切断後に、同じ ID での再登録を試みる（PeerJS 1.5.5 の挙動、lib/peerjs.min.js より根拠）:
+    // 成功時は同じ ID で 'open' が再発火し、失敗時は 'error' のあと必ず 'disconnected' が発火する。
+    // destroyed なら false。それ以外は peer.reconnect() を試行し、例外なら false を返す（例外は投げない）。
+    function reconnect(): boolean {
+      if (destroyed) { return false; }
+      try {
+        peer.reconnect();
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
+
     return {
       host: host,
       id: function (): string | null { return myId; },
-      destroy: destroyHandle
+      destroy: destroyHandle,
+      reconnect: reconnect
     };
   }
 

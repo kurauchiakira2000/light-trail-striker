@@ -870,7 +870,9 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     onOpen?: (id: string) => void;                // シグナリングサーバーに登録できた
     onError?: (e: PeerLinkError) => void;
   }
-  interface PeerLinkHostHandle { host: PeerLinkHost; id(): string | null; destroy(): void; }
+  // シグナリング切断後に、同じ ID での再登録を試みる。試行を開始できたら true。
+  // 破棄済み、または切断状態でないなど開始できないときは false（例外は投げない）。結果は onOpen / onError で届く
+  interface PeerLinkHostHandle { host: PeerLinkHost; id(): string | null; destroy(): void; reconnect(): boolean; }
   interface PeerLinkConnectOptions {
     hostId: string;
     Peer?: any;

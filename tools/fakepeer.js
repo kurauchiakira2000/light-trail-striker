@@ -14,6 +14,7 @@ function FakeNet() {
   this.queue = [];      // 処理待ちイベント（関数）
   this.log = [];        // newPeer / connect の引数記録
   this.nextId = 0;
+  this.signalingDown = false;  // true の間、再接続は失敗する
 }
 FakeNet.prototype.pump = function () {
   'use strict';
@@ -45,10 +46,16 @@ FakeNet.prototype.step = function () {
     console.log('✘ step イベント例外: ' + String(e));
   }
 };
-FakeNet.prototype.dropSignaling = function (peer) {
+FakeNet.prototype.dropSignaling = function (peer, opts) {
   'use strict';
   if (!peer || peer.destroyed) { return; }
+  peer.disconnected = true;
   peer._emit('disconnected');
+  if (opts && opts.releaseId === true && net.peers[peer.id] === peer) {
+    // サーバーが ID を解放した状態を再現
+    delete net.peers[peer.id];
+  }
+  // opts なしの呼び出しは、従来どおり 'disconnected' だけを発火し net.peers から削除しない
 };
 
 // peer.conns と peer.incoming の全 DC を dead にする（close イベントは発火させない）。
@@ -75,6 +82,7 @@ function FakePeer(idOrOpts, opts) {
   this.conns = [];    // 自分から connect して作った dc
   this.incoming = []; // 相手から connect されて作った dc
   this.destroyed = false;
+  this.disconnected = false;  // シグナリング切断中なら true
 
   var id;
   if (typeof idOrOpts === 'string') {
@@ -166,6 +174,43 @@ FakePeer.prototype.destroy = function () {
     i++;
   }
   this._emit('close');
+};
+
+// 実際の PeerJS に合わせた reconnect:
+//   destroyed なら Error を投げる。
+//   disconnected でなければ Error を投げる。
+//   disconnected = false にして net.queue に処理を積む。その処理は:
+//     peer が destroyed なら何もしない。
+//     net.signalingDown が true なら error('network') のあと disconnected=true で 'disconnected'。
+//     net.peers[id] が別のピアなら error('unavailable-id') のあと disconnected=true で 'disconnected'。
+//     そうでなければ net.peers[id] = this にして 'open'(id)。
+FakePeer.prototype.reconnect = function () {
+  'use strict';
+  if (this.destroyed) {
+    throw new Error('reconnect: destroyed');
+  }
+  if (!this.disconnected) {
+    throw new Error('reconnect: not disconnected');
+  }
+  var self = this;
+  this.disconnected = false;
+  net.queue.push(function () {
+    if (self.destroyed) { return; }
+    if (net.signalingDown) {
+      self._emit('error', { type: 'network', message: 'Lost connection to server.' });
+      self.disconnected = true;
+      self._emit('disconnected');
+      return;
+    }
+    if (net.peers[self.id] !== undefined && net.peers[self.id] !== self) {
+      self._emit('error', { type: 'unavailable-id', message: 'unavailable-id: ' + self.id });
+      self.disconnected = true;
+      self._emit('disconnected');
+      return;
+    }
+    net.peers[self.id] = self;
+    self._emit('open', self.id);
+  });
 };
 
 
