@@ -119,6 +119,9 @@ LTS.config = (function () {
     var WAIT_HOLD_INTERVAL_FRAMES = 10; // ホスト待機中に健全なピアへ hold を送る間隔(frame)
     var KEEPALIVE_INTERVAL_SEC = 1; // 部屋およびキック後ピアへの生存確認の周期(秒)
     var ROOM_KICK_SEC = 5; // 部屋: 生存確認の応答が滞ったゲストをキックする秒数(秒)
+    // 5-12d-2: シグナリング切断後の再接続（ホストロビー）。n 回目の試行は、前回の失敗から delays[n-1] 秒後。最大 8 回。
+    var SIGNALING_RETRY_DELAYS_SEC = [1, 2, 4, 8, 15, 30, 30, 30];
+    var SIGNALING_ATTEMPT_TIMEOUT_SEC = 10; // 再接続試行のタイムアウト(秒)
     var VANISH_NOTICE_SEC = 3; // 「{名前}消失」の表示時間(秒)
     var MAX_MSG_BYTES_UP = 4096; // ゲスト→ホストのメッセージ最大サイズ(JSON文字列長)
     var MAX_MSG_BYTES_DOWN = 262144; // ホスト→ゲストのメッセージ最大サイズ
@@ -204,6 +207,8 @@ LTS.config = (function () {
         WAIT_HOLD_INTERVAL_FRAMES: WAIT_HOLD_INTERVAL_FRAMES,
         KEEPALIVE_INTERVAL_SEC: KEEPALIVE_INTERVAL_SEC,
         ROOM_KICK_SEC: ROOM_KICK_SEC,
+        SIGNALING_RETRY_DELAYS_SEC: SIGNALING_RETRY_DELAYS_SEC,
+        SIGNALING_ATTEMPT_TIMEOUT_SEC: SIGNALING_ATTEMPT_TIMEOUT_SEC,
         VANISH_NOTICE_SEC: VANISH_NOTICE_SEC,
         MAX_MSG_BYTES_UP: MAX_MSG_BYTES_UP,
         MAX_MSG_BYTES_DOWN: MAX_MSG_BYTES_DOWN,

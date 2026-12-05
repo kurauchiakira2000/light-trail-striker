@@ -64,6 +64,12 @@ LTS.netlobby = (function () {
     // 5-12g-1: ホストから全ゲストへの定期 keepAlive 送信用。now() 基準の偽時計でも動作する。
     var keepAliveSeq: number = 0;        // keepAlive の連番（単調増加）
     var lastKeepAliveAt: number | null = null;  // 前回送信時刻(ms)。null ＝ 未送信
+    // 5-12d-2: シグナリング切断後の再接続状態
+    var sigLost: boolean = false;        // シグナリング切断中か（status は変わらない）
+    var sigAttempts: number = 0;         // 失敗した再接続試行の回数
+    var sigNextAt: number = 0;           // 次の再接続試行時刻(ms)
+    var sigInFlight: boolean = false;    // 再接続試行中か
+    var sigStartedAt: number = 0;        // 現在の試行の開始時刻(ms)
     var noticeSec: number; // 5-11d-3: 開始予告秒数（上記オプション処理で 5 または opts.noticeSec を代入済み）
     var pendingSettings: any | null = null; // 5-11d-3: requestStart で保持した設定（launch までの間不変）
     var startAt: number = 0; // 5-11d-3: 開始予定時刻(ms)＝now() + noticeSec*1000
@@ -77,7 +83,8 @@ LTS.netlobby = (function () {
       status: status,
       roomId: roomId,
       guests: guests,
-      error: error
+      error: error,
+      signalingLost: sigLost
     };
 
     function emitChange(): void {
@@ -92,20 +99,37 @@ LTS.netlobby = (function () {
         status: status,
         roomId: roomId,
         guests: guests.slice(),
-        error: error
+        error: error,
+        signalingLost: sigLost
       };
     }
 
     function setFailed(err: string): void {
       status = 'failed';
       error = err;
+      // 5-12d-2 / 5-12d-2-8: setFailed 後は再接続を試行しないため、sigLost 関連を整合させる
+      sigLost = false;
+      sigAttempts = 0;
+      sigInFlight = false;
       refreshState();
       emitChange();
     }
 
     function onLinkOpen(id: string): void {
       if (destroyed) { return; }
-      if (status !== 'opening') { return; }
+      if (status !== 'opening') {
+        // 5-12d-2: 開設後に 'open' が再発火（シグナリング再接続の成功）。同じ ID なら復帰を完了する。
+        // 開設時の処理（roomId の確定・peerT/join の作成・status='open' など）は二度と走らせない。
+        // id が元の roomId と違うときは無視する（念のため）。
+        if (roomId !== null && id === roomId && sigLost) {
+          sigLost = false;
+          sigAttempts = 0;
+          sigInFlight = false;
+          refreshState();
+          emitChange();
+        }
+        return;
+      }
       roomId = id;
       // linkHandle は startLink で直前に設定済みのため非 null（peerlink.createHost の戻り値）
       peerT = LTS.peertransport.createHostTransport({ host: linkHandle!.host, firstPeerId: 100 });
@@ -140,7 +164,6 @@ LTS.netlobby = (function () {
 
     function onLinkError(e: LTS.PeerLinkError): void {
       if (destroyed) { return; }
-      if (status === 'playing') { return; } // 試合中のシグナリング切断は既存接続に影響しないため無視
       if (status === 'opening') {
         if (e.type === 'unavailable-id') {
           attempt = attempt + 1;
@@ -162,12 +185,72 @@ LTS.netlobby = (function () {
         setFailed(e.type);
         return;
       }
-      // status === 'open'
+      // 開設後（open / starting / playing）
       if (e.type === 'disconnected') {
-        setFailed('signaling-disconnected');
+        // 5-12d-2: シグナリング切断。即座に failed にせず、指数バックオフで再接続を試行する。
+        // playing 中も sigLost は立てる（上限到達時は playing なら failed にしない）。
+        onSignalingDisconnected();
         return;
       }
-      setFailed(e.type);
+      // network / unavailable-id / socket-error などは開設後は無視する。
+      // 必ず 'disconnected' が続くので、そちらで処理する。status は変えない。
+      return;
+    }
+
+    // 次の再接続試行時刻を sigAttempts から設定する（上限は配列の最後の要素＝30秒）
+    function sigScheduleNext(): void {
+      var delays: number[] = C.SIGNALING_RETRY_DELAYS_SEC;
+      var idx: number = sigAttempts < delays.length ? sigAttempts : delays.length - 1;
+      sigNextAt = now() + delays[idx] * 1000;
+    }
+
+    // 5-12d-2: 開設後の 'disconnected' を受けたときの処理。
+    // 即座に failed にせず sigLost を立て、sigNextAt を設定する。状態が変わったら onChange を呼ぶ。
+    function onSignalingDisconnected(): void {
+      var prevLost: boolean = sigLost;
+      if (sigInFlight) {
+        // 試行中の切断＝その試行の失敗
+        sigAttempts = sigAttempts + 1;
+        sigInFlight = false;
+      } else if (!sigLost) {
+        // 最初の切断
+        sigLost = true;
+        sigAttempts = 0;
+      }
+      sigScheduleNext();
+      if (sigLost !== prevLost) {
+        refreshState();
+        emitChange();
+      }
+    }
+
+    // 5-12d-2: シグナリング切断後の再接続試行を 1 回分処理する。
+    // playing 中も動作し、上限到達後は playing 以外で failed にする（playing 中は 30 秒間隔で続行）。
+    function tickSignaling(): void {
+      if (!sigLost) { return; }
+      var nowMs: number = now();
+      // 試行中のタイムアウト（応答なしで 10 秒超過＝失敗扱い）
+      if (sigInFlight && nowMs - sigStartedAt >= C.SIGNALING_ATTEMPT_TIMEOUT_SEC * 1000) {
+        sigInFlight = false;
+        sigAttempts = sigAttempts + 1;
+        sigScheduleNext();
+      }
+      // 再接続試行
+      if (!sigInFlight && nowMs >= sigNextAt && linkHandle) {
+        var retried: boolean = linkHandle.reconnect();
+        if (retried) {
+          sigInFlight = true;
+          sigStartedAt = nowMs;
+        } else {
+          // 試行を開始できなかった＝失敗
+          sigAttempts = sigAttempts + 1;
+          sigScheduleNext();
+        }
+      }
+      // 上限到達：playing 中は failed にせず 30 秒間隔で再接続を続ける（returnToRoom で open に戻れば次の tick で failed になる）
+      if (sigAttempts >= C.SIGNALING_RETRY_DELAYS_SEC.length && status !== 'playing') {
+        setFailed('signaling-disconnected');
+      }
     }
 
     function startLink(id: string): void {
@@ -460,6 +543,8 @@ LTS.netlobby = (function () {
       },
       tick: function (): void {
         if (destroyed) { return; }
+        // 5-12d-2: シグナリング切断後の再接続試行。status に関わらず（playing 中も）毎 tick 行うため、status 判定より前に置く。
+        tickSignaling();
         // 5-11d-3: 予告中（status==='starting'）も、参加・離脱・名簿送付を処理するため tick を続ける
         if (status !== 'open' && status !== 'starting') { return; }
         if (!join || !peerT) { return; }
@@ -637,6 +722,10 @@ LTS.netlobby = (function () {
       destroy: function (): void {
         if (destroyed) { return; }
         destroyed = true;
+        // 5-12d-2: シグナリング再接続状態をすべて停止する（destroy 後は reconnect を呼ばない）
+        sigLost = false;
+        sigAttempts = 0;
+        sigInFlight = false;
         // 5-11d-3: 予告から launch され、まだ takeSession されていない session はここで破棄する。
         // start() で直接返した session の破棄は従来どおり呼び出し側（match.destroy）が行う。
         if (heldSession) {

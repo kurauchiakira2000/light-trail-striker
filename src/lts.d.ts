@@ -128,6 +128,8 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     WAIT_HOLD_INTERVAL_FRAMES: number;       // ホスト待機中に健全なピアへ hold を送る間隔(frame)
     KEEPALIVE_INTERVAL_SEC: number;          // 部屋およびキック後ピアへの生存確認の周期(秒)
     ROOM_KICK_SEC: number;                   // 部屋: 生存確認の応答が滞ったゲストをキックする秒数(秒)
+    SIGNALING_RETRY_DELAYS_SEC: number[];    // 5-12d-2: シグナリング切断後の再接続試行間隔(秒)。n 回目は delays[n-1]、最大 delays.length 回
+    SIGNALING_ATTEMPT_TIMEOUT_SEC: number;   // 5-12d-2: 再接続試行のタイムアウト(秒)
     VANISH_NOTICE_SEC: number;               // 「{名前}消失」の表示時間(秒)
     MAX_MSG_BYTES_UP: number;                // ゲスト→ホストのメッセージ最大サイズ(JSON文字列長)
     MAX_MSG_BYTES_DOWN: number;              // ホスト→ゲストのメッセージ最大サイズ
@@ -729,6 +731,8 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     roomId: string | null;
     guests: { peerId: number; name: string }[];
     error: string | null;
+    // 5-12d-2: シグナリング切断中か（再接続試行中も true）。status は open/starting/playing のまま変わらない。
+    signalingLost: boolean;
   }
   interface NetHostLobby {
     state(): NetHostLobbyState;

@@ -19,6 +19,43 @@ var FakePeer = fakepeer.FakePeer;
 var pump = fakepeer.pump;
 var dropSignaling = fakepeer.dropSignaling;
 
+// 5-12d-2: シグナリング再接続テスト用ヘルパー
+
+// FakePeer.reconnect のラッパー。host 側の reconnect() 呼び出し回数を数える。
+// 返す関数で現在の呼び出し回数を取得する。使用後は endReconnectCount() で元に戻すこと。
+var origFakePeerReconnect = FakePeer.prototype.reconnect;
+function beginReconnectCount() {
+  var n = 0;
+  FakePeer.prototype.reconnect = function () {
+    n = n + 1;
+    return origFakePeerReconnect.apply(this, arguments);
+  };
+  return function () { return n; };
+}
+function endReconnectCount() {
+  FakePeer.prototype.reconnect = origFakePeerReconnect;
+}
+
+// signalingDown 下でホストのシグナリングを切断し、再接続を 8 回失敗させて failed('signaling-disconnected') にする。
+// C.SIGNALING_RETRY_DELAYS_SEC = [1,2,4,8,15,30,30,30] の間隔だけ clk を「前進の差分だけ」進め、
+// 各 tick で reconnect() を 1 回ずつ試行し、8 回目の失敗後の 1 tick で setFailed する。
+// 呼び出し側は fakepeer.net.signalingDown = true を事前に設定し、使用後は false に戻すこと。
+function failSignaling8(lobby, clk) {
+  var hostPeer = fakepeer.net.peers[lobby.state().roomId];
+  dropSignaling(hostPeer, { releaseId: true });
+  pump();
+  var delays = C.SIGNALING_RETRY_DELAYS_SEC;
+  var i = 0;
+  while (i < delays.length) {
+    clk.v = clk.v + delays[i] * 1000;
+    lobby.tick();
+    pump();
+    i = i + 1;
+  }
+  // 8 回目の失敗後の 1 tick で setFailed される
+  lobby.tick();
+}
+
 var C = LTS.config;
 
 var violations = 0;
@@ -1001,6 +1038,7 @@ countGroup('L-8 エラー', function () {
   var clk = { v: 0 };
 
   (function () {
+    var clk = { v: 250000 };  // 5-12d-2: 時計は非ゼロ始点
     var lobby = LTS.netlobby.createHostLobby({
       maxGuests: 2,
       now: function () { return clk.v; },
@@ -1010,18 +1048,43 @@ countGroup('L-8 エラー', function () {
     });
     pump(); pump();
     check(lobby.state().status === 'open', 'L-8a status=open (実際=' + lobby.state().status + ')');
+    check(lobby.state().signalingLost === false, 'L-8a 切断前 signalingLost===false');
 
     var hostPeer = fakepeer.net.peers[lobby.state().roomId];
     check(hostPeer !== undefined, 'L-8a hostPeer 非 undefined (roomId=' + String(lobby.state().roomId) + ')');
-    hostPeer._emit('disconnected');
+    dropSignaling(hostPeer, { releaseId: true });
     pump();
-    check(lobby.state().status === 'failed', 'L-8a 切断後 status=failed (実際=' + lobby.state().status + ')');
-    check(lobby.state().error === 'signaling-disconnected', 'L-8a error=signaling-disconnected (実際=' + String(lobby.state().error) + ')');
+    check(lobby.state().status === 'open', 'L-8a 切断後 status=open (実際=' + lobby.state().status + ')');
+    check(lobby.state().error === null, 'L-8a 切断後 error=null (実際=' + String(lobby.state().error) + ')');
+    check(lobby.state().signalingLost === true, 'L-8a 切断後 signalingLost===true (実際=' + String(lobby.state().signalingLost) + ')');
+    check(fakepeer.net.peers[lobby.state().roomId] === undefined, 'L-8a releaseId で net.peers から削除');
+
+    var reconnectCount = beginReconnectCount();
+    try {
+      // sigNextAt（disconnect 時刻 + 1秒）の 1ms 前では再接続されない
+      clk.v = clk.v + 1000 - 1;
+      lobby.tick();
+      pump();
+      check(reconnectCount() === 0, 'L-8a 1ms 前では reconnect 呼び出しなし (回数=' + reconnectCount() + ')');
+      check(lobby.state().signalingLost === true, 'L-8a 1ms 前では signalingLost のまま');
+
+      // 1 秒進めて tick → 再接続の試行（reconnect 呼び出し回数 1）
+      clk.v = clk.v + 1;
+      lobby.tick();
+      check(reconnectCount() === 1, 'L-8a 1 秒後 tick で reconnect 1回 (回数=' + reconnectCount() + ')');
+      pump();
+      // open 再発火 → 復帰（同じ roomId、net.peers に登録）
+      check(lobby.state().signalingLost === false, 'L-8a open 再発火後 signalingLost===false (実際=' + String(lobby.state().signalingLost) + ')');
+      check(lobby.state().roomId === 'LTS-AAAA', 'L-8a roomId 同じ (実際=' + String(lobby.state().roomId) + ')');
+      check(fakepeer.net.peers[lobby.state().roomId] !== undefined, 'L-8a net.peers[roomId] 登録済み');
+    } finally {
+      endReconnectCount();
+    }
     lobby.destroy();
   })();
 
   (function () {
-    var clk2 = { v: 0 };
+    var clk2 = { v: 250000 };  // 5-12d-2: 時計は非ゼロ始点
     var lobby = LTS.netlobby.createHostLobby({
       maxGuests: 2,
       now: function () { return clk2.v; },
@@ -1045,6 +1108,7 @@ countGroup('L-8 エラー', function () {
     hostPeer2._emit('disconnected');
     pump();
     check(lobby.state().status === 'playing', 'L-8b playing 中切断後も status=playing (実際=' + lobby.state().status + ')');
+    check(lobby.state().signalingLost === true, 'L-8b playing 中切断後 signalingLost===true (実際=' + String(lobby.state().signalingLost) + ')');
 
     sess.destroy();
     lobby.destroy();
@@ -1574,9 +1638,10 @@ countGroup('R-5 open/opening/failed/closed では returnToRoom → false で状�
     lobby.destroy();
   })();
 
-  // failed のとき（ネットワーク切断）
+  // failed のとき（シグナリング切断：signalingDown 下で 8 回失敗）
   (function () {
-    var clk = { v: 0 };
+    var clk = { v: 250000 };  // 5-12d-2: 時計は非ゼロ始点
+    fakepeer.net.signalingDown = true;
     var lobby = LTS.netlobby.createHostLobby({
       maxGuests: 2,
       now: function () { return clk.v; },
@@ -1588,12 +1653,13 @@ countGroup('R-5 open/opening/failed/closed では returnToRoom → false で状�
     check(lobby.state().status === 'open', 'R-5(c) 前提 status=open (実際=' + lobby.state().status + ')');
     var hostPeer = fakepeer.net.peers[lobby.state().roomId];
     check(hostPeer !== undefined, 'R-5(c) hostPeer 非 undefined');
-    hostPeer._emit('disconnected');
-    pump();
+    failSignaling8(lobby, clk);  // signalingDown 下で 8 回失敗させて failed にする
     check(lobby.state().status === 'failed', 'R-5(c) 前提 status=failed (実際=' + lobby.state().status + ')');
+    check(lobby.state().error === 'signaling-disconnected', 'R-5(c) error=signaling-disconnected (実際=' + String(lobby.state().error) + ')');
     var ret = lobby.returnToRoom();
     check(ret === false, 'R-5(c) failed 時 returnToRoom===false');
     check(lobby.state().status === 'failed', 'R-5(c) 状態不変 failed');
+    fakepeer.net.signalingDown = false;
     lobby.destroy();
   })();
 
@@ -3466,8 +3532,9 @@ countGroup('V-2 対象外の状態では送信しない', function () {
   try { lobby2.heartbeat(); } catch (e) { ex = e; }
   check(!ex, 'V-2b destroy 後 heartbeat 例外なし');
 
-  // (c) failed 後（ゲスト接続済みでも送信しない＝状態判定の有無がここに現れる）
-  var clk3 = { v: 0 };
+  // (c) failed 後（シグナリング切断：signalingDown 下で 8 回失敗。ゲスト接続済みでも送信しない）
+  var clk3 = { v: 250000 };  // 5-12d-2: 時計は非ゼロ始点
+  fakepeer.net.signalingDown = true;
   var lobby3 = LTS.netlobby.createHostLobby({
     maxGuests: 2,
     now: function () { return clk3.v; },
@@ -3480,17 +3547,16 @@ countGroup('V-2 対象外の状態では送信しない', function () {
   var g3 = rawGuest(lobby3.state().roomId, clk3, 'g3');
   check(waitJoinAll(lobby3, 1, 200) < 200, 'V-2c ゲスト join 完了');
   check(lobby3.state().guests.length === 1, 'V-2c guests 1件');
-  var hostPeer3 = fakepeer.net.peers[lobby3.state().roomId];
-  check(hostPeer3 !== undefined, 'V-2c hostPeer 非 undefined');
-  hostPeer3._emit('disconnected');
-  pump();
+  failSignaling8(lobby3, clk3);  // signalingDown 下で 8 回失敗させて failed にする
   check(lobby3.state().status === 'failed', 'V-2c 切断後 status=failed (実際=' + lobby3.state().status + ')');
+  check(lobby3.state().error === 'signaling-disconnected', 'V-2c error=signaling-disconnected');
   lobby3.heartbeat();
   pump();
   check(keepAlivesOf(g3).length === 0, 'V-2c failed 後 keepAlive 送信なし (実際=' + keepAlivesOf(g3).length + ')');
   var ex = null;
   try { lobby3.heartbeat(); } catch (e) { ex = e; }
   check(!ex, 'V-2c failed 後 heartbeat 例外なし');
+  fakepeer.net.signalingDown = false;
   lobby3.destroy();
 });
 
@@ -3653,6 +3719,603 @@ countGroup('V-6 keepAlive が checkDown を通る', function () {
   var vr = LTS.validate.checkDown(msg, bytes);
   check(vr.ok, 'V-6 checkDown ok:true (reason=' + vr.reason + ')');
 
+  lobby.destroy();
+});
+
+// ============================================================
+// SG-1 シグナリング切断後の再接続試行時刻（1/2/4/8/15/30/30/30秒後）
+// ============================================================
+countGroup('SG-1 シグナリング再接続の試行時刻（1/2/4/8/15/30/30/30秒後）', function () {
+  var delays = C.SIGNALING_RETRY_DELAYS_SEC;
+  var clk = { v: 250000 };  // 非ゼロ始点、前進のみ
+  fakepeer.net.signalingDown = true;
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'SG-1 status=open (実際=' + lobby.state().status + ')');
+  var hostPeer = fakepeer.net.peers[lobby.state().roomId];
+  check(hostPeer !== undefined, 'SG-1 hostPeer 非 undefined');
+  dropSignaling(hostPeer, { releaseId: true });
+  pump();
+  check(lobby.state().signalingLost === true, 'SG-1 切断後 signalingLost===true');
+  check(lobby.state().status === 'open', 'SG-1 切断後 status=open');
+
+  var reconnectCount = beginReconnectCount();
+  try {
+    var i = 0;
+    while (i < delays.length) {
+      var d = delays[i];
+      // 境界の -1ms では試行されない
+      var before = reconnectCount();
+      clk.v = clk.v + d * 1000 - 1;
+      lobby.tick();
+      pump();
+      check(reconnectCount() === before, 'SG-1 ' + (i + 1) + ' 回目 ' + d + '秒前の -1ms では試行なし (回数=' + reconnectCount() + ')');
+      // ちょうどで試行される（boundary inclusive）
+      before = reconnectCount();
+      clk.v = clk.v + 1;
+      lobby.tick();
+      check(reconnectCount() === before + 1, 'SG-1 ' + (i + 1) + ' 回目 ちょうど ' + d + '秒後で試行 (回数=' + reconnectCount() + ')');
+      pump(); // signalingDown で失敗し、次の sigNextAt が設定される
+      i = i + 1;
+    }
+    check(reconnectCount() === 8, 'SG-1 reconnect 合計 8回 (回数=' + reconnectCount() + ')');
+    check(lobby.state().status === 'open', 'SG-1 8 回後も status=open');
+    check(lobby.state().signalingLost === true, 'SG-1 8 回後も signalingLost===true');
+  } finally {
+    endReconnectCount();
+  }
+  fakepeer.net.signalingDown = false;
+  lobby.destroy();
+});
+
+// ============================================================
+// SG-2 8 回失敗で failed（7 回目までは failed にならない）
+// ============================================================
+countGroup('SG-2 8 回失敗で failed（7 回目までは failed にならない）', function () {
+  var clk = { v: 250000 };
+  fakepeer.net.signalingDown = true;
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'SG-2 status=open (実際=' + lobby.state().status + ')');
+  var hostPeer = fakepeer.net.peers[lobby.state().roomId];
+  check(hostPeer !== undefined, 'SG-2 hostPeer 非 undefined');
+  dropSignaling(hostPeer, { releaseId: true });
+  pump();
+  check(lobby.state().signalingLost === true, 'SG-2 切断後 signalingLost===true');
+
+  var delays = C.SIGNALING_RETRY_DELAYS_SEC;
+  var reconnectCount = beginReconnectCount();
+  try {
+    var i = 0;
+    while (i < 7) {
+      clk.v = clk.v + delays[i] * 1000;
+      lobby.tick(); pump();
+      check(lobby.state().status === 'open', 'SG-2 ' + (i + 1) + ' 回目失敗後も status=open（failed にならない）');
+      i = i + 1;
+    }
+    check(lobby.state().status === 'open', 'SG-2 7 回目後 failed にならない');
+    clk.v = clk.v + delays[7] * 1000;
+    lobby.tick(); pump();
+    check(lobby.state().status === 'open', 'SG-2 8 回目失敗直後はまだ open');
+    lobby.tick();
+    check(lobby.state().status === 'failed', 'SG-2 8 回目の次の tick で failed');
+    check(lobby.state().error === 'signaling-disconnected', 'SG-2 error=signaling-disconnected (実際=' + String(lobby.state().error) + ')');
+    check(reconnectCount() === 8, 'SG-2 reconnect 合計 8回 (回数=' + reconnectCount() + ')');
+  } finally {
+    endReconnectCount();
+  }
+  fakepeer.net.signalingDown = false;
+  lobby.destroy();
+});
+
+// ============================================================
+// SG-3 3 回目で signalingDown を戻すと再接続成功し復帰
+// ============================================================
+countGroup('SG-3 3 回目で signalingDown を戻すと再接続成功し復帰', function () {
+  var clk = { v: 250000 };
+  fakepeer.net.signalingDown = true;
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'SG-3 status=open (実際=' + lobby.state().status + ')');
+  var hostPeer = fakepeer.net.peers[lobby.state().roomId];
+  check(hostPeer !== undefined, 'SG-3 hostPeer 非 undefined');
+  dropSignaling(hostPeer, { releaseId: true });
+  pump();
+  check(lobby.state().signalingLost === true, 'SG-3 切断後 signalingLost===true');
+
+  var reconnectCount = beginReconnectCount();
+  try {
+    clk.v = clk.v + 1000;
+    lobby.tick(); pump();
+    check(reconnectCount() === 1, 'SG-3 1 回目 reconnect (回数=' + reconnectCount() + ')');
+    check(lobby.state().signalingLost === true, 'SG-3 1 回目後 signalingLost のまま');
+    clk.v = clk.v + 2000;
+    lobby.tick(); pump();
+    check(reconnectCount() === 2, 'SG-3 2 回目 reconnect (回数=' + reconnectCount() + ')');
+    check(lobby.state().signalingLost === true, 'SG-3 2 回目後 signalingLost のまま');
+    fakepeer.net.signalingDown = false;
+    clk.v = clk.v + 4000;
+    lobby.tick();
+    pump();
+    check(reconnectCount() === 3, 'SG-3 3 回目 reconnect（成功） (回数=' + reconnectCount() + ')');
+    check(lobby.state().signalingLost === false, 'SG-3 復帰後 signalingLost===false (実際=' + String(lobby.state().signalingLost) + ')');
+    check(lobby.state().status === 'open', 'SG-3 復帰後 status=open');
+    check(lobby.state().roomId !== null && lobby.state().roomId.indexOf('LTS-') === 0, 'SG-3 復帰後 roomId 維持 (実際=' + String(lobby.state().roomId) + ')');
+    check(fakepeer.net.peers[lobby.state().roomId] !== undefined, 'SG-3 net.peers[roomId] 登録済み');
+  } finally {
+    endReconnectCount();
+  }
+  lobby.destroy();
+});
+
+// ============================================================
+// SG-4 再接続試行のタイムアウト（10秒、応答なし）。9.999秒では失敗扱いにならない
+// ============================================================
+countGroup('SG-4 再接続試行のタイムアウト（10秒）', function () {
+  var clk = { v: 250000 };
+  fakepeer.net.signalingDown = true;
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'SG-4 status=open (実際=' + lobby.state().status + ')');
+  var hostPeer = fakepeer.net.peers[lobby.state().roomId];
+  check(hostPeer !== undefined, 'SG-4 hostPeer 非 undefined');
+  dropSignaling(hostPeer, { releaseId: true });
+  pump();
+  check(lobby.state().signalingLost === true, 'SG-4 切断後 signalingLost===true');
+
+  var reconnectCount = beginReconnectCount();
+  try {
+    // 1. 1 秒進めて tick（試行 1 回、in-flight、pump しない）
+    clk.v = clk.v + 1000;
+    lobby.tick();
+    check(reconnectCount() === 1, 'SG-4 ステップ1 試行 1回 in-flight (回数=' + reconnectCount() + ')');
+    check(lobby.state().status === 'open', 'SG-4 ステップ1 status=open');
+    check(lobby.state().signalingLost === true, 'SG-4 ステップ1 signalingLost===true');
+
+    // 2. +9.999 秒で tick：回数は 1 のまま
+    clk.v = clk.v + 9999;
+    lobby.tick();
+    check(reconnectCount() === 1, 'SG-4 ステップ2 9.999秒後回数 1 のまま (回数=' + reconnectCount() + ')');
+    check(lobby.state().status === 'open', 'SG-4 ステップ2 status=open');
+
+    // 3. +1ms で tick：ちょうど 10 秒でタイムアウト扱い（回数は 1 のまま）
+    clk.v = clk.v + 1;
+    lobby.tick();
+    check(reconnectCount() === 1, 'SG-4 ステップ3 10秒でタイムアウト扱い 回数=1 (回数=' + reconnectCount() + ')');
+    check(lobby.state().status === 'open', 'SG-4 ステップ3 status=open');
+    check(lobby.state().signalingLost === true, 'SG-4 ステップ3 signalingLost===true');
+
+    // 4. +1.999 秒で tick：失敗扱いの時刻 + 2 秒の 1ms 前、回数 1 のまま
+    clk.v = clk.v + 1999;
+    lobby.tick();
+    check(reconnectCount() === 1, 'SG-4 ステップ4 2秒前の1ms前 回数=1 (回数=' + reconnectCount() + ')');
+    check(lobby.state().status === 'open', 'SG-4 ステップ4 status=open');
+
+    // 5. +1ms で tick：ちょうど 2 秒後、回数 2
+    clk.v = clk.v + 1;
+    lobby.tick();
+    check(reconnectCount() === 2, 'SG-4 ステップ5 2秒後 回数=2 (回数=' + reconnectCount() + ')');
+    check(lobby.state().status === 'open', 'SG-4 ステップ5 status=open');
+  } finally {
+    endReconnectCount();
+  }
+  fakepeer.net.signalingDown = false;
+  lobby.destroy();
+});
+
+// ============================================================
+// SG-5 切断中も heartbeat の keepAlive が届き続け、guests が維持される
+// ============================================================
+countGroup('SG-5 切断中も keepAlive が届き続け guests が維持される', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'SG-5 status=open (実際=' + lobby.state().status + ')');
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  check(waitJoinAll(lobby, 1, 200) < 200, 'SG-5 ゲスト join 完了');
+  check(lobby.state().guests.length === 1, 'SG-5 guests 1件');
+
+  var hostPeer = fakepeer.net.peers[lobby.state().roomId];
+  dropSignaling(hostPeer, { releaseId: true });
+  pump();
+  check(lobby.state().signalingLost === true, 'SG-5 切断後 signalingLost===true');
+  check(lobby.state().status === 'open', 'SG-5 切断後 status=open');
+
+  clk.v = clk.v + 500;
+  lobby.tick(); pump();
+  check(lobby.state().guests.length === 1, 'SG-5 切断後 tick でも guests 1件');
+  check(lobby.state().signalingLost === true, 'SG-5 シグナリング切断中');
+
+  clk.v = clk.v + 1000;
+  lobby.heartbeat(); pump();
+  check(keepAlivesOf(g0).length === 1, 'SG-5 1 通目 keepAlive (実際=' + keepAlivesOf(g0).length + ')');
+  clk.v = clk.v + 1000;
+  lobby.heartbeat(); pump();
+  check(keepAlivesOf(g0).length === 2, 'SG-5 2 通目 keepAlive (実際=' + keepAlivesOf(g0).length + ')');
+
+  check(lobby.state().guests.length === 1, 'SG-5 切断中も guests 維持 (実際=' + lobby.state().guests.length + ')');
+  check(lobby.state().status === 'open', 'SG-5 status=open のまま');
+  check(lobby.state().signalingLost === true, 'SG-5 signalingLost は解除されない');
+
+  lobby.destroy();
+});
+
+// ============================================================
+// SG-6 playing 中も再接続試行が続き、failed にならず、returnToRoom 後に failed
+// ============================================================
+countGroup('SG-6 playing 中も再接続試行が続き failed にならない', function () {
+  LTS.rng.setSource(mulberry32(1));
+  var clk = { v: 250000 };
+  fakepeer.net.signalingDown = true;
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'SG-6 status=open (実際=' + lobby.state().status + ')');
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  check(waitJoinAll(lobby, 1, 200) < 200, 'SG-6 ゲスト join 完了');
+  var sess = lobby.start(makeSettings(2));
+  check(sess !== null, 'SG-6 start セッション非 null');
+  check(lobby.state().status === 'playing', 'SG-6 status=playing');
+  var hostPeer = fakepeer.net.peers[lobby.state().roomId];
+  dropSignaling(hostPeer, { releaseId: true });
+  pump();
+  check(lobby.state().status === 'playing', 'SG-6 切断後も status=playing');
+  check(lobby.state().signalingLost === true, 'SG-6 切断後 signalingLost===true');
+
+  var delays = C.SIGNALING_RETRY_DELAYS_SEC;
+  var reconnectCount = beginReconnectCount();
+  try {
+    var i = 0;
+    while (i < 8) {
+      clk.v = clk.v + delays[i] * 1000;
+      lobby.tick(); pump();
+      check(lobby.state().status === 'playing', 'SG-6 ' + (i + 1) + ' 回目後も playing（failed にならない）');
+      i = i + 1;
+    }
+    check(reconnectCount() === 8, 'SG-6 reconnect 8回 (回数=' + reconnectCount() + ')');
+    check(lobby.state().status === 'playing', 'SG-6 8 回後も failed にならず playing');
+    clk.v = clk.v + 30000;
+    lobby.tick(); pump();
+    check(reconnectCount() === 9, 'SG-6 30 秒後 9 回目試行 (回数=' + reconnectCount() + ')');
+    check(lobby.state().status === 'playing', 'SG-6 9 回目後も playing');
+    check(lobby.returnToRoom() === true, 'SG-6 returnToRoom===true');
+    check(lobby.state().status === 'open', 'SG-6 returnToRoom 後 status=open');
+    lobby.tick();
+    check(lobby.state().status === 'failed', 'SG-6 returnToRoom 後の tick で failed');
+    check(lobby.state().error === 'signaling-disconnected', 'SG-6 error=signaling-disconnected (実際=' + String(lobby.state().error) + ')');
+  } finally {
+    endReconnectCount();
+  }
+  fakepeer.net.signalingDown = false;
+  sess.destroy();
+  lobby.destroy();
+});
+
+// ============================================================
+// SG-7 切断中も既存ゲストのデータチャネル送受信が続く（guests 減らない）
+// ============================================================
+countGroup('SG-7 切断中もゲストのデータチャネル送受信が続く', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'SG-7 status=open (実際=' + lobby.state().status + ')');
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  check(waitJoinAll(lobby, 1, 200) < 200, 'SG-7 ゲスト join 完了');
+  check(lobby.state().guests.length === 1, 'SG-7 guests 1件');
+
+  var hostPeer = fakepeer.net.peers[lobby.state().roomId];
+  dropSignaling(hostPeer, { releaseId: true });
+  pump();
+  check(lobby.state().signalingLost === true, 'SG-7 切断後 signalingLost===true');
+
+  clk.v = clk.v + 500;
+  lobby.tick(); pump();
+  check(lobby.state().guests.length === 1, 'SG-7 切断後 tick でも guests 1件');
+
+  var sendOk = false;
+  try { g0.transport.send({ type: 'ping-from-guest', payload: 'hello' }); sendOk = true; } catch (e) { sendOk = false; }
+  pump();
+  check(sendOk === true, 'SG-7 ゲスト送信 例外なし');
+  check(lobby.state().guests.length === 1, 'SG-7 送信後も guests 1件');
+
+  clk.v = clk.v + 1000;
+  lobby.heartbeat(); pump();
+  check(keepAlivesOf(g0).length === 1, 'SG-7 切断中も keepAlive 1 通届く');
+
+  check(lobby.state().status === 'open', 'SG-7 status=open のまま');
+  check(lobby.state().signalingLost === true, 'SG-7 signalingLost のまま');
+  lobby.destroy();
+});
+
+// ============================================================
+// SG-8 destroy 後は reconnect が呼ばれない
+// ============================================================
+countGroup('SG-8 destroy 後は reconnect が呼ばれない', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'SG-8 status=open (実際=' + lobby.state().status + ')');
+  var hostPeer = fakepeer.net.peers[lobby.state().roomId];
+  dropSignaling(hostPeer, { releaseId: true });
+  pump();
+  check(lobby.state().signalingLost === true, 'SG-8 切断後 signalingLost===true');
+
+  var reconnectCount = beginReconnectCount();
+  try {
+    clk.v = clk.v + 2000;  // sigNextAt を通過
+    lobby.destroy();
+    check(lobby.state().status === 'closed', 'SG-8 destroy 後 status=closed');
+    lobby.tick();  // destroyed なら何もしない
+    pump();
+    check(reconnectCount() === 0, 'SG-8 destroy 後 reconnect 呼び出しなし (回数=' + reconnectCount() + ')');
+  } finally {
+    endReconnectCount();
+  }
+});
+
+// ============================================================
+// SG-9 開設中（opening）の disconnected は従来どおり failed
+// ============================================================
+countGroup('SG-9 開設中（opening）の disconnected は従来どおり failed', function () {
+  var clk = { v: 250000 };
+  var instancesBefore = fakepeer.net.instances.length;
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  var hostPeer = fakepeer.net.instances[instancesBefore];
+  check(hostPeer !== undefined, 'SG-9 hostPeer 非 undefined (作成直後のピア)');
+  check(lobby.state().status === 'opening', 'SG-9 直後 status=opening');
+  hostPeer._emit('disconnected');
+  pump();
+  check(lobby.state().status === 'failed', 'SG-9 開設中切断後 status=failed (実際=' + lobby.state().status + ')');
+  check(lobby.state().error === 'disconnected', 'SG-9 error=disconnected (実際=' + String(lobby.state().error) + ')');
+  lobby.destroy();
+});
+
+// ============================================================
+// SG-10 開設後の network / unavailable-id / socket-error の error だけでは status も signalingLost も変わらない
+// ============================================================
+countGroup('SG-10 開設後の error は無視', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'SG-10 status=open (実際=' + lobby.state().status + ')');
+  var hostPeer = fakepeer.net.peers[lobby.state().roomId];
+  check(hostPeer !== undefined, 'SG-10 hostPeer 非 undefined');
+  var types = ['network', 'unavailable-id', 'socket-error'];
+  var i = 0;
+  while (i < types.length) {
+    hostPeer._emit('error', { type: types[i], message: 'test error' });
+    pump();
+    check(lobby.state().status === 'open', 'SG-10 ' + types[i] + ' 後 status=open (実際=' + lobby.state().status + ')');
+    check(lobby.state().signalingLost === false, 'SG-10 ' + types[i] + ' 後 signalingLost===false');
+    check(lobby.state().error === null, 'SG-10 ' + types[i] + ' 後 error=null (実際=' + String(lobby.state().error) + ')');
+    i = i + 1;
+  }
+  lobby.destroy();
+});
+
+// ============================================================
+// SG-11 onChange の発火（切断・復帰・失敗）
+// ============================================================
+countGroup('SG-11 onChange の発火', function () {
+  // ロビー A: 切断 → 再接続試行中（発火なし） → 復帰
+  {
+    var clk = { v: 250000 };
+    fakepeer.net.signalingDown = true;
+    var changeCalls = 0;
+    var lostValues = [];  // 各発火時の state().signalingLost のコピー
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function (s) {
+        changeCalls = changeCalls + 1;
+        lostValues.push(s.signalingLost);
+      }
+    });
+    pump(); pump();
+    check(lobby.state().status === 'open', 'SG-11a status=open');
+    var baseline = changeCalls;
+    check(baseline >= 1, 'SG-11a 開設後 onChange 1 回以上 (回数=' + baseline + ')');
+
+    // 切断：dropSignaling + pump で signalingLost=true になり発火 1 回増
+    var hostPeer = fakepeer.net.peers[lobby.state().roomId];
+    check(hostPeer !== undefined, 'SG-11a hostPeer 非 undefined');
+    dropSignaling(hostPeer, { releaseId: true });
+    pump();
+    check(changeCalls === baseline + 1, 'SG-11a 切断で onChange 1 回増 (前=' + baseline + ' 後=' + changeCalls + ')');
+    check(lostValues[lostValues.length - 1] === true, 'SG-11a 切断時 signalingLost===true');
+    check(lobby.state().signalingLost === true, 'SG-11a 切断後 state().signalingLost===true');
+
+    // 再接続試行中・失敗中（signalingDown のまま、試行回数を増やす）は発火が増えない
+    var reconnectCount = beginReconnectCount();
+    try {
+      clk.v = clk.v + 1000;
+      lobby.tick(); pump();
+      check(reconnectCount() === 1, 'SG-11b 1 回目 reconnect (回数=' + reconnectCount() + ')');
+      check(changeCalls === baseline + 1, 'SG-11b 試行中 onChange 不変 (回数=' + changeCalls + ')');
+      check(lobby.state().signalingLost === true, 'SG-11b 試行中 signalingLost のまま');
+
+      clk.v = clk.v + 2000;
+      lobby.tick(); pump();
+      check(reconnectCount() === 2, 'SG-11b 2 回目 reconnect (回数=' + reconnectCount() + ')');
+      check(changeCalls === baseline + 1, 'SG-11b 2 回目後 onChange 不変 (回数=' + changeCalls + ')');
+    } finally {
+      endReconnectCount();
+    }
+
+    // signalingDown を戻して再接続成功：発火 1 回増、signalingLost===false
+    fakepeer.net.signalingDown = false;
+    clk.v = clk.v + 4000;
+    lobby.tick(); pump();
+    check(changeCalls === baseline + 2, 'SG-11c 復帰で onChange 1 回増 (前=' + (baseline + 1) + ' 後=' + changeCalls + ')');
+    check(lostValues[lostValues.length - 1] === false, 'SG-11c 復帰時 signalingLost===false');
+    check(lobby.state().signalingLost === false, 'SG-11c 復帰後 state().signalingLost===false');
+    check(lobby.state().status === 'open', 'SG-11c 復帰後 status=open');
+    lobby.destroy();
+  }
+
+  // ロビー B: 上限到達で failed へ。failed 遷移で発火 1 回増、status==='failed'、signalingLost===false
+  {
+    var clk = { v: 250000 };
+    fakepeer.net.signalingDown = true;
+    var changeCalls = 0;
+    var lostValues = [];
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function (s) {
+        changeCalls = changeCalls + 1;
+        lostValues.push(s.signalingLost);
+      }
+    });
+    pump(); pump();
+    var baseline = changeCalls;
+    var hostPeer = fakepeer.net.peers[lobby.state().roomId];
+    dropSignaling(hostPeer, { releaseId: true });
+    pump();
+    check(changeCalls === baseline + 1, 'SG-11d 切断で onChange 1 回増 (前=' + baseline + ' 後=' + changeCalls + ')');
+
+    var reconnectCount = beginReconnectCount();
+    try {
+      var delays = C.SIGNALING_RETRY_DELAYS_SEC;
+      var i = 0;
+      while (i < delays.length) {
+        clk.v = clk.v + delays[i] * 1000;
+        lobby.tick(); pump();
+        i = i + 1;
+      }
+      // 8 回目の失敗後の 1 tick で setFailed
+      lobby.tick();
+    } finally {
+      endReconnectCount();
+    }
+    check(lobby.state().status === 'failed', 'SG-11d 8 回失敗後 status=failed (実際=' + lobby.state().status + ')');
+    check(lobby.state().error === 'signaling-disconnected', 'SG-11d error=signaling-disconnected');
+    check(changeCalls === baseline + 2, 'SG-11d failed 遷移で onChange 1 回増 (前=' + (baseline + 1) + ' 後=' + changeCalls + ')');
+    check(lostValues[lostValues.length - 1] === false, 'SG-11d failed 時 signalingLost===false');
+    check(lobby.state().signalingLost === false, 'SG-11d failed 後 state().signalingLost===false');
+    lobby.destroy();
+    fakepeer.net.signalingDown = false;
+  }
+});
+
+// ============================================================
+// SG-12 タイムアウト後に遅れて 'open' が来たら復帰する
+// ============================================================
+countGroup('SG-12 タイムアウト後に遅れて open が来たら復帰', function () {
+  var clk = { v: 250000 };
+  fakepeer.net.signalingDown = true;
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'SG-12 status=open (実際=' + lobby.state().status + ')');
+  var hostPeer = fakepeer.net.peers[lobby.state().roomId];
+  check(hostPeer !== undefined, 'SG-12 hostPeer 非 undefined');
+  var roomId = lobby.state().roomId;
+  dropSignaling(hostPeer, { releaseId: true });
+  pump();
+  check(lobby.state().signalingLost === true, 'SG-12 切断後 signalingLost===true');
+
+  var reconnectCount = beginReconnectCount();
+  try {
+    // 1. 1 秒進めて tick（試行 1 回、in-flight、pump しない）
+    clk.v = clk.v + 1000;
+    lobby.tick();
+    check(reconnectCount() === 1, 'SG-12 ステップ1 試行 1回 in-flight (回数=' + reconnectCount() + ')');
+    check(lobby.state().signalingLost === true, 'SG-12 ステップ1 signalingLost===true');
+
+    // 2. +10 秒で tick（タイムアウト扱い。signalingLost は true のまま）
+    clk.v = clk.v + 10000;
+    lobby.tick();
+    check(reconnectCount() === 1, 'SG-12 ステップ2 10秒でタイムアウト扱い 回数=1 (回数=' + reconnectCount() + ')');
+    check(lobby.state().signalingLost === true, 'SG-12 ステップ2 signalingLost のまま');
+
+    // 3. signalingDown = false に戻して pump（キューにある先の reconnect が成功として解決される）
+    fakepeer.net.signalingDown = false;
+    pump();
+
+    // 4. 復帰確認
+    check(lobby.state().signalingLost === false, 'SG-12 ステップ4 復帰後 signalingLost===false (実際=' + String(lobby.state().signalingLost) + ')');
+    check(lobby.state().status === 'open', 'SG-12 ステップ4 復帰後 status=open');
+    check(lobby.state().roomId === roomId, 'SG-12 ステップ4 復帰後 roomId 同一 (実際=' + String(lobby.state().roomId) + ')');
+    check(fakepeer.net.peers[roomId] !== undefined, 'SG-12 ステップ4 net.peers[roomId] 登録済み');
+
+    // 5. その後の tick で reconnect が呼ばれない（回数が増えない）
+    var countAtRecovery = reconnectCount();
+    clk.v = clk.v + 5000;
+    lobby.tick(); pump();
+    check(reconnectCount() === countAtRecovery, 'SG-12 ステップ5 復帰後 reconnect 呼び出しなし (前=' + countAtRecovery + ' 後=' + reconnectCount() + ')');
+  } finally {
+    endReconnectCount();
+  }
+  fakepeer.net.signalingDown = false;
   lobby.destroy();
 });
 
