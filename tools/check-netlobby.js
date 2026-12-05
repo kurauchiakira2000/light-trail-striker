@@ -3365,6 +3365,298 @@ countGroup('U-11 skipWhenAllIn destroy 後 inRoom 無視', function () {
 });
 
 // ============================================================
+// 段階5-12g-1: ホスト → ゲスト 定期 keepAlive（heartbeat）
+// 時計は偽の now()（clk.v）、乱数は固定。rawGuest でゲストを接続し受信メッセージを記録する。
+// ============================================================
+
+// 受信した keepAlive を {seq: n} の配列にして返す（履歴のコピー。参照を返さない）
+function keepAlivesOf(guest) {
+  return guest.received.filter(function (m) { return m.type === 'keepAlive'; }).map(function (m) { return { seq: m.seq }; });
+}
+
+// 全ゲストが join 完了するまで pump+lobby.tick を回す（clk.v は進めない）
+function waitJoinAll(lobby, guestCount, maxSteps) {
+  var steps = 0;
+  while (steps < maxSteps && lobby.state().guests.length < guestCount) {
+    pump();
+    lobby.tick();
+    pump();
+    steps = steps + 1;
+  }
+  return steps;
+}
+
+// ----- V-1: 1 秒間隔と seq -----
+countGroup('V-1 keepAlive 間隔と seq', function () {
+  LTS.rng.setSource(mulberry32(1));
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0.09; },   // 'LTS-DDDD'（既存の LTS-AAAA 等と衝突させない）
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'V-1 status=open (実際=' + lobby.state().status + ')');
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  check(waitJoinAll(lobby, 1, 200) < 200, 'V-1 ゲスト join 完了');
+  check(lobby.state().guests.length === 1, 'V-1 guests 1件');
+
+  // 1 回目の heartbeat → keepAlive seq=1 が 1 通届く
+  lobby.heartbeat();
+  pump();
+  check(keepAlivesOf(g0).length === 1, 'V-1 1 回目 keepAlive 1通 (実際=' + keepAlivesOf(g0).length + ')');
+  check(keepAlivesOf(g0)[0].seq === 1, 'V-1 1 回目 seq===1 (実際=' + String(keepAlivesOf(g0)[0].seq) + ')');
+
+  // 時計を進めずに再度呼んでも送られない
+  lobby.heartbeat();
+  pump();
+  check(keepAlivesOf(g0).length === 1, 'V-1 時計未進捗で追加送信なし');
+
+  // 999ms 進めても送られない
+  clk.v = clk.v + 999;
+  lobby.heartbeat();
+  pump();
+  check(keepAlivesOf(g0).length === 1, 'V-1 999ms 進めても追加送信なし');
+
+  // 1000ms 進めて seq=2 が届く
+  clk.v = clk.v + 1000;
+  lobby.heartbeat();
+  pump();
+  check(keepAlivesOf(g0).length === 2, 'V-1 1000ms 進めて 2 通目 (実際=' + keepAlivesOf(g0).length + ')');
+  check(keepAlivesOf(g0)[1].seq === 2, 'V-1 2 通目 seq===2 (実際=' + String(keepAlivesOf(g0)[1].seq) + ')');
+
+  lobby.destroy();
+});
+
+// ----- V-2: 対象外の状態（opening / destroy 後 / failed）では何も送らず例外もしない -----
+countGroup('V-2 対象外の状態では送信しない', function () {
+  // (a) opening: 作成直後（pump 前）は status='opening'、peerT=null
+  LTS.rng.setSource(mulberry32(2));
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0.24; },   // 'LTS-HHHH'
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  check(lobby.state().status === 'opening', 'V-2a 作成直後 status=opening (実際=' + lobby.state().status + ')');
+  var ex = null;
+  try { lobby.heartbeat(); } catch (e) { ex = e; }
+  check(!ex, 'V-2a opening で heartbeat 例外なし');
+  check(lobby.state().status === 'opening', 'V-2a opening 後も status 変更なし');
+  lobby.destroy();
+
+  // (b) destroy 後
+  var clk2 = { v: 0 };
+  var lobby2 = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk2.v; },
+    random: function () { return 0.31; },   // 'LTS-KKKK'
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby2.state().status === 'open', 'V-2b status=open (実際=' + lobby2.state().status + ')');
+  lobby2.destroy();
+  check(lobby2.state().status === 'closed', 'V-2b destroy 後 status=closed (実際=' + lobby2.state().status + ')');
+  ex = null;
+  try { lobby2.heartbeat(); } catch (e) { ex = e; }
+  check(!ex, 'V-2b destroy 後 heartbeat 例外なし');
+
+  // (c) failed 後（ゲスト接続済みでも送信しない＝状態判定の有無がここに現れる）
+  var clk3 = { v: 0 };
+  var lobby3 = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk3.v; },
+    random: function () { return 0.35; },   // 'LTS-LLLL'
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby3.state().status === 'open', 'V-2c 開設後 status=open (実際=' + lobby3.state().status + ')');
+  var g3 = rawGuest(lobby3.state().roomId, clk3, 'g3');
+  check(waitJoinAll(lobby3, 1, 200) < 200, 'V-2c ゲスト join 完了');
+  check(lobby3.state().guests.length === 1, 'V-2c guests 1件');
+  var hostPeer3 = fakepeer.net.peers[lobby3.state().roomId];
+  check(hostPeer3 !== undefined, 'V-2c hostPeer 非 undefined');
+  hostPeer3._emit('disconnected');
+  pump();
+  check(lobby3.state().status === 'failed', 'V-2c 切断後 status=failed (実際=' + lobby3.state().status + ')');
+  lobby3.heartbeat();
+  pump();
+  check(keepAlivesOf(g3).length === 0, 'V-2c failed 後 keepAlive 送信なし (実際=' + keepAlivesOf(g3).length + ')');
+  var ex = null;
+  try { lobby3.heartbeat(); } catch (e) { ex = e; }
+  check(!ex, 'V-2c failed 後 heartbeat 例外なし');
+  lobby3.destroy();
+});
+
+// ----- V-3: starting / playing でも送信し seq は増え続ける -----
+countGroup('V-3 starting / playing でも送信し seq は増える', function () {
+  LTS.rng.setSource(mulberry32(3));
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0.39; },   // 'LTS-MMMM'
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  check(waitJoinAll(lobby, 1, 200) < 200, 'V-3 ゲスト join 完了');
+  check(lobby.state().guests.length === 1, 'V-3 guests 1件');
+
+  // requestStart → status='starting'
+  check(lobby.requestStart(makeSettings(3)) === true, 'V-3 requestStart true');
+  check(lobby.state().status === 'starting', 'V-3 status=starting (実際=' + lobby.state().status + ')');
+
+  // starting 中：1000ms 進めて heartbeat → seq=1、さらに 1000ms → seq=2
+  clk.v = clk.v + 1000;
+  lobby.heartbeat();
+  pump();
+  check(keepAlivesOf(g0).length === 1, 'V-3 starting 1 通目 (実際=' + keepAlivesOf(g0).length + ')');
+  check(keepAlivesOf(g0)[0].seq === 1, 'V-3 starting seq===1 (実際=' + String(keepAlivesOf(g0)[0].seq) + ')');
+  clk.v = clk.v + 1000;
+  lobby.heartbeat();
+  pump();
+  check(keepAlivesOf(g0).length === 2, 'V-3 starting 2 通目 (実際=' + keepAlivesOf(g0).length + ')');
+  check(keepAlivesOf(g0)[1].seq === 2, 'V-3 starting seq===2 (実際=' + String(keepAlivesOf(g0)[1].seq) + ')');
+
+  // 予告期限到達で status='playing'（tick 内で launch、heartbeat は tick から呼ばれない）
+  waitPlaying(clk, lobby, 2000);
+  check(lobby.state().status === 'playing', 'V-3 status=playing (実際=' + lobby.state().status + ')');
+  var sess = lobby.takeSession();
+  check(!!sess, 'V-3 takeSession 取得可');
+
+  // playing 中：1000ms 進めて heartbeat → seq=3、さらに 1000ms → seq=4
+  clk.v = clk.v + 1000;
+  lobby.heartbeat();
+  pump();
+  check(keepAlivesOf(g0).length === 3, 'V-3 playing 3 通目 (実際=' + keepAlivesOf(g0).length + ')');
+  check(keepAlivesOf(g0)[2].seq === 3, 'V-3 playing seq===3 (実際=' + String(keepAlivesOf(g0)[2].seq) + ')');
+  clk.v = clk.v + 1000;
+  lobby.heartbeat();
+  pump();
+  check(keepAlivesOf(g0).length === 4, 'V-3 playing 4 通目 (実際=' + keepAlivesOf(g0).length + ')');
+  check(keepAlivesOf(g0)[3].seq === 4, 'V-3 playing seq===4 (実際=' + String(keepAlivesOf(g0)[3].seq) + ')');
+
+  if (sess) { sess.destroy(); }
+  lobby.destroy();
+});
+
+// ----- V-4: 2 ゲストに同じ seq / 1 人切断でももう 1 人に届く -----
+countGroup('V-4 2 ゲストに同じ seq / 1 人切断でももう 1 人に届く', function () {
+  LTS.rng.setSource(mulberry32(4));
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0.43; },   // 'LTS-NNNN'
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  check(waitJoinAll(lobby, 2, 200) < 200, 'V-4 2 ゲスト join 完了');
+  check(lobby.state().guests.length === 2, 'V-4 guests 2件 (実際=' + lobby.state().guests.length + ')');
+
+  lobby.heartbeat();
+  pump();
+  check(keepAlivesOf(g0).length === 1, 'V-4 g0 1 通目 (実際=' + keepAlivesOf(g0).length + ')');
+  check(keepAlivesOf(g1).length === 1, 'V-4 g1 1 通目 (実際=' + keepAlivesOf(g1).length + ')');
+  check(keepAlivesOf(g0)[0].seq === keepAlivesOf(g1)[0].seq, 'V-4 同じ seq (g0=' + String(keepAlivesOf(g0)[0].seq) + ' g1=' + String(keepAlivesOf(g1)[0].seq) + ')');
+
+  // g1 を切断し、guests から外れるまで処理
+  g1.conn.close();
+  pump();
+  lobby.tick();
+  pump();
+  check(lobby.state().guests.length === 1, 'V-4 g1 切断後 guests 1件 (実際=' + lobby.state().guests.length + ')');
+  check(lobby.state().guests[0].name === 'g0', 'V-4 残るゲストは g0 (実際=' + String(lobby.state().guests[0].name) + ')');
+
+  // 1000ms 進めて heartbeat → g0 に届く、例外なし、g1 には新規追加なし
+  var g1Before = keepAlivesOf(g1).length;
+  clk.v = clk.v + 1000;
+  var ex = null;
+  try { lobby.heartbeat(); } catch (e) { ex = e; }
+  pump();
+  check(!ex, 'V-4 切断後 heartbeat 例外なし');
+  check(keepAlivesOf(g0).length === 2, 'V-4 g0 に 2 通目 (実際=' + keepAlivesOf(g0).length + ')');
+  check(keepAlivesOf(g0)[1].seq === 2, 'V-4 g0 2 通目 seq===2 (実際=' + String(keepAlivesOf(g0)[1].seq) + ')');
+  check(keepAlivesOf(g1).length === g1Before, 'V-4 g1 に新規追加なし (前=' + g1Before + ' 後=' + keepAlivesOf(g1).length + ')');
+
+  lobby.destroy();
+});
+
+// ----- V-5: heartbeat は onChange を呼ばず、state() の参照も変えない -----
+countGroup('V-5 onChange 不発 / state() 参照不変', function () {
+  LTS.rng.setSource(mulberry32(5));
+  var clk = { v: 0 };
+  var changeCount = 0;
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0.47; },   // 'LTS-PPPP'
+    Peer: FakePeer,
+    onChange: function () { changeCount = changeCount + 1; }
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  check(waitJoinAll(lobby, 1, 200) < 200, 'V-5 ゲスト join 完了');
+  check(lobby.state().guests.length === 1, 'V-5 guests 1件');
+
+  var countBefore = changeCount;
+  var refBefore = lobby.state();
+  clk.v = clk.v + 1000;
+  lobby.heartbeat();
+  pump();
+  check(changeCount === countBefore, 'V-5 1 回目 heartbeat で onChange 呼び出しなし (前=' + countBefore + ' 後=' + changeCount + ')');
+  check(lobby.state() === refBefore, 'V-5 1 回目 heartbeat 後 state() 参照不変');
+
+  // 間隔を満たす 2 回目でも onChange 不発
+  clk.v = clk.v + 1000;
+  lobby.heartbeat();
+  pump();
+  check(changeCount === countBefore, 'V-5 2 回目 heartbeat でも onChange 呼び出しなし (回数=' + changeCount + ')');
+
+  lobby.destroy();
+});
+
+// ----- V-6: 届いた keepAlive が validate.checkDown を通る（ok:true） -----
+countGroup('V-6 keepAlive が checkDown を通る', function () {
+  LTS.rng.setSource(mulberry32(6));
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0.51; },   // 'LTS-QQQQ'
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  check(waitJoinAll(lobby, 1, 200) < 200, 'V-6 ゲスト join 完了');
+
+  clk.v = clk.v + 1000;
+  lobby.heartbeat();
+  pump();
+  var kms = g0.received.filter(function (m) { return m.type === 'keepAlive'; });
+  check(kms.length === 1, 'V-6 keepAlive 1 通届く (実際=' + kms.length + ')');
+  var msg = kms[0];
+  check(msg.type === 'keepAlive' && typeof msg.seq === 'number', 'V-6 メッセージ {type:\"keepAlive\", seq:n}');
+  var bytes = JSON.stringify(msg).length;
+  var vr = LTS.validate.checkDown(msg, bytes);
+  check(vr.ok, 'V-6 checkDown ok:true (reason=' + vr.reason + ')');
+
+  lobby.destroy();
+});
+
+// ============================================================
 // サマリー
 // ============================================================
 console.log('検証項目数=' + checked + ' 違反=' + violations);

@@ -731,6 +731,10 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
   interface NetHostLobby {
     state(): NetHostLobbyState;
     tick(): void;
+    // 5-12g-1: 1秒間隔（C.KEEPALIVE_INTERVAL_SEC）で、全ゲストへ {type:'keepAlive', seq} を送る。
+    // 呼び出しは何度でもよく、間隔に満たなければ何もしない。status が open / starting / playing のときだけ有効。
+    // 状態の通知（onChange）は行わない
+    heartbeat(): void;
     start(settings: any): NetHostSession | null;
     // 5-11d-3: 開始予告付きで試合を開始する。条件を満たすと status='starting' にし true を返す。
     // 予告中も部屋は開いたまま。予告終了後に launch された session は takeSession() で受け取る。

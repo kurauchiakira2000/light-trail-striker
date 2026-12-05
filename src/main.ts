@@ -14,6 +14,7 @@ LTS.main = (function () {
   var display: MatchDisplay | null = null;    // 現在の試合の表示設定。試合間のみ保持。
   var viewports: LTS.Viewport[] = [];
   var hostLobby: LTS.NetHostLobby | null = null;   // ホスト側ロビー（部屋を開いた間のみ非 null）
+  var hostLobbyTimer: number | null = null;        // 5-12g-1: hostLobby.heartbeat() の定期タイマー ID（1000ms）
   var hostPendingDisplay: MatchDisplay | null = null;   // requestStart から launch までの間、表示設定を保持する
   var guestLobby: LTS.NetGuestLobby | null = null; // ゲスト側ロビー（参加中〜試合引き渡しまで非 null）
   var guestControl: string = 'arrows';               // ゲスト側の操作タイプ（arrows / swipe / dpad 等）
@@ -145,6 +146,9 @@ LTS.main = (function () {
       onEvent: onGameEvent               // (ev, frame) は onGameEvent と同シグネチャ
     });
     hostLobby = lobby;
+    // 5-12g-1: requestAnimationFrame が止まっても keepAlive を送り続けるため、1 秒間隔で heartbeat を呼ぶ。
+    // openHost は hostLobby !== null で二重起動をガードするため、タイマーも 1 本だけになる。
+    hostLobbyTimer = setInterval(function () { if (hostLobby !== null) { hostLobby.heartbeat(); } }, 1000);
     LTS.ui.showHostPanel();
     LTS.ui.updateHostPanel(lobby.state());
   }
@@ -205,6 +209,7 @@ LTS.main = (function () {
   // ホスト側ロビーを破棄してパネルを閉じる。冪等。
   function disposeHost(): void {
     if (hostLobby === null) return;
+    if (hostLobbyTimer !== null) { clearInterval(hostLobbyTimer); hostLobbyTimer = null; }
     hostLobby.destroy();
     hostLobby = null;
     hostPendingDisplay = null;
@@ -386,6 +391,9 @@ LTS.main = (function () {
     requestAnimationFrame(loop);
     if (hostLobby !== null) {
       hostLobby.tick();
+      // 5-12g-1: 定期 keepAlive（setInterval でも送るが、loop 側からも呼んで送り漏らしを防ぐ。
+      // 間隔未達時は heartbeat 内部で何もしない）。
+      hostLobby.heartbeat();
       LTS.ui.setHostCountdown(hostLobby.startCountdown());
       var held = hostLobby.takeSession();
       if (held !== null) {

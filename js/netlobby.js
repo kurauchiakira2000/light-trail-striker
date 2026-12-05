@@ -56,6 +56,9 @@ LTS.netlobby = (function () {
         var attempt = 0;
         var maxAttempts = 3;
         var roundsPlayed = 0; // 開始した試合の数（returnToRoom 後も継続）
+        // 5-12g-1: ホストから全ゲストへの定期 keepAlive 送信用。now() 基準の偽時計でも動作する。
+        var keepAliveSeq = 0; // keepAlive の連番（単調増加）
+        var lastKeepAliveAt = null; // 前回送信時刻(ms)。null ＝ 未送信
         var noticeSec; // 5-11d-3: 開始予告秒数（上記オプション処理で 5 または opts.noticeSec を代入済み）
         var pendingSettings = null; // 5-11d-3: requestStart で保持した設定（launch までの間不変）
         var startAt = 0; // 5-11d-3: 開始予定時刻(ms)＝now() + noticeSec*1000
@@ -556,6 +559,35 @@ LTS.netlobby = (function () {
                             g = g + 1;
                         }
                     }
+                }
+            },
+            // 5-12g-1: 全ゲストへ {type:'keepAlive', seq} を 1 秒間隔で送る。
+            // destroyed / 対象外の status / peerT なし / 間隔未達 は何もしない（例外を投げない）。
+            // tick() からは呼ばず、main.ts の loop / setInterval から呼び出す。
+            heartbeat: function () {
+                if (destroyed) {
+                    return;
+                }
+                if (status !== 'open' && status !== 'starting' && status !== 'playing') {
+                    return;
+                }
+                if (!peerT) {
+                    return;
+                }
+                var t = now();
+                if (lastKeepAliveAt !== null && t - lastKeepAliveAt < C.KEEPALIVE_INTERVAL_SEC * 1000) {
+                    return;
+                }
+                lastKeepAliveAt = t;
+                keepAliveSeq = keepAliveSeq + 1;
+                var g = 0;
+                while (g < guests.length) {
+                    var peerId = guests[g].peerId;
+                    try {
+                        peerT.send(peerId, { type: 'keepAlive', seq: keepAliveSeq });
+                    }
+                    catch (e) { }
+                    g = g + 1;
                 }
             },
             // TODO(type): settings は game/settings と同じ構造（netlobby では players と count のみ使用）
