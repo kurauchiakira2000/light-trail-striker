@@ -248,6 +248,38 @@ LTS.netutil = (function () {
     return String(name).normalize('NFKC').toLowerCase();
   }
 
+  // (10) ホスト控室の状態文言を組み立てる（段階5-12d-3：ui.ts から移譲。純粋関数、DOM 非依存）
+  // signalingLost===true かつ status が open / starting のときだけ、文言の末尾に追加文言を足す。
+  var HOST_STATUS_SIGNALING_SUFFIX: string = '（通信サーバーに再接続中。新しい参加者は、再接続まで入れません）';
+
+  function buildHostStatusText(state: LTS.NetHostLobbyState): string {
+    var statusText: string;
+    if (state.status === 'opening') {
+      statusText = '部屋を開設しています…';
+    } else if (state.status === 'open') {
+      if (state.guests.length === 0) {
+        statusText = 'ゲストの参加を待っています';
+      } else {
+        statusText = 'ゲスト ' + state.guests.length + ' 人が参加中。オンライン対戦を開始できます';
+      }
+    } else if (state.status === 'starting') {
+      statusText = 'まもなく試合を開始します…';
+    } else if (state.status === 'playing') {
+      statusText = '試合中です';
+    } else if (state.status === 'failed') {
+      statusText = '部屋を開設できませんでした';
+    } else if (state.status === 'closed') {
+      statusText = '閉じました';
+    } else {
+      statusText = '';
+    }
+    // 5-12d-3: シグナリング再接続中は open / starting の状態文言の末尾に追加文言を足す
+    if (state.signalingLost && (state.status === 'open' || state.status === 'starting')) {
+      statusText = statusText + HOST_STATUS_SIGNALING_SUFFIX;
+    }
+    return statusText;
+  }
+
   return {
     generateRoomCode: generateRoomCode,
     isValidRoomCode: isValidRoomCode,
@@ -257,7 +289,8 @@ LTS.netutil = (function () {
     createRttAverager: createRttAverager,
     pingBars: pingBars,
     checkName: checkName,
-    nameKey: nameKey
+    nameKey: nameKey,
+    buildHostStatusText: buildHostStatusText
   };
 })();
 

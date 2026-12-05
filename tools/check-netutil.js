@@ -566,6 +566,54 @@ var nI = countGroup('(I) ソース走査（js/netutil.js）', function () {
 console.log('(I) 件数=' + nI);
 
 // ============================================================
+// (J) buildHostStatusText（段階5-12d-3：ui.ts から netutil.ts へ移譲）
+// ============================================================
+var nJ = countGroup('(J) buildHostStatusText', function () {
+  var N = LTS.netutil;
+
+  // 期待文言は ui.ts と同一のリテラル。関数の出力から期待値を作らない。
+  var OPENING = '部屋を開設しています…';
+  var OPEN_ZERO = 'ゲストの参加を待っています';
+  var OPEN_ONE = 'ゲスト 1 人が参加中。オンライン対戦を開始できます';
+  var OPEN_TWO = 'ゲスト 2 人が参加中。オンライン対戦を開始できます';
+  var STARTING = 'まもなく試合を開始します…';
+  var PLAYING = '試合中です';
+  var FAILED = '部屋を開設できませんでした';
+  var CLOSED = '閉じました';
+  var SIGNALING_SUFFIX = '（通信サーバーに再接続中。新しい参加者は、再接続まで入れません）';
+
+  function st(status, guests, signalingLost, error, roomId) {
+    return { status: status, guests: guests, error: error, roomId: roomId, signalingLost: signalingLost };
+  }
+
+  // 全 status × signalingLost の完全一致（12通り）
+  check(N.buildHostStatusText(st('opening', [], false, null, null)) === OPENING, '(J) opening/false');
+  check(N.buildHostStatusText(st('opening', [], true, null, null)) === OPENING, '(J) opening/true は追加文言なし');
+  check(N.buildHostStatusText(st('open', [], false, null, null)) === OPEN_ZERO, '(J) open 0人/false');
+  check(N.buildHostStatusText(st('open', [], true, null, null)) === OPEN_ZERO + SIGNALING_SUFFIX, '(J) open 0人/true');
+  check(N.buildHostStatusText(st('open', [{ peerId: 1, name: 'ゲストA' }], false, null, null)) === OPEN_ONE, '(J) open 1人/false');
+  check(N.buildHostStatusText(st('open', [{ peerId: 1, name: 'ゲストA' }], true, null, null)) === OPEN_ONE + SIGNALING_SUFFIX, '(J) open 1人/true');
+  check(N.buildHostStatusText(st('open', [{ peerId: 1, name: 'ゲストA' }, { peerId: 2, name: 'ゲストB' }], false, null, null)) === OPEN_TWO, '(J) open 2人/false');
+  check(N.buildHostStatusText(st('open', [{ peerId: 1, name: 'ゲストA' }, { peerId: 2, name: 'ゲストB' }], true, null, null)) === OPEN_TWO + SIGNALING_SUFFIX, '(J) open 2人/true');
+  check(N.buildHostStatusText(st('starting', [], false, null, null)) === STARTING, '(J) starting/false');
+  check(N.buildHostStatusText(st('starting', [], true, null, null)) === STARTING + SIGNALING_SUFFIX, '(J) starting/true');
+  check(N.buildHostStatusText(st('playing', [], false, null, null)) === PLAYING, '(J) playing/false');
+  check(N.buildHostStatusText(st('playing', [], true, null, null)) === PLAYING, '(J) playing/true は追加文言なし');
+  check(N.buildHostStatusText(st('failed', [], false, null, null)) === FAILED, '(J) failed/false');
+  check(N.buildHostStatusText(st('failed', [], true, null, null)) === FAILED, '(J) failed/true は追加文言なし');
+  check(N.buildHostStatusText(st('closed', [], false, null, null)) === CLOSED, '(J) closed/false');
+  check(N.buildHostStatusText(st('closed', [], true, null, null)) === CLOSED, '(J) closed/true は追加文言なし');
+
+  // 追加文言が付くときの末尾が、定数と一致（open / starting の true のみ）
+  check(N.buildHostStatusText(st('open', [], true, null, null)).slice(-SIGNALING_SUFFIX.length) === SIGNALING_SUFFIX, '(J) open/true 末尾＝追加文言定数');
+  check(N.buildHostStatusText(st('starting', [], true, null, null)).slice(-SIGNALING_SUFFIX.length) === SIGNALING_SUFFIX, '(J) starting/true 末尾＝追加文言定数');
+
+  // error / roomId の値は結果に影響しない
+  check(N.buildHostStatusText(st('open', [], false, 'some error', 'LTS-XXXX')) === OPEN_ZERO, '(J) open/false error/roomId 非依存');
+});
+console.log('(J) 件数=' + nJ);
+
+// ============================================================
 // サマリー
 // ============================================================
 console.log('検証項目数=' + checked + ' 違反=' + violations);

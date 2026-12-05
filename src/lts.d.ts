@@ -628,6 +628,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     pingBars(avgMs: number | null | undefined, silentMs?: number, thresholds?: number[]): 0 | 1 | 2 | 3 | 4;
     checkName(name: unknown): NameCheck;
     nameKey(name: string): string;
+    buildHostStatusText(state: LTS.NetHostLobbyState): string;
   }
 
   // 参加ハンドシェイク（段階5-7a。未使用・挙動不変）

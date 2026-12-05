@@ -618,35 +618,8 @@ LTS.ui = (function () {
     function updateHostPanel(state) {
         // a) 部屋コード
         els.hostRoomCode.value = state.roomId !== null ? state.roomId : '';
-        // b) 状態文言（NetHostLobbyState['status'] の全6値を列挙して網羅）
-        var statusText;
-        if (state.status === 'opening') {
-            statusText = '部屋を開設しています…';
-        }
-        else if (state.status === 'open') {
-            if (state.guests.length === 0) {
-                statusText = 'ゲストの参加を待っています';
-            }
-            else {
-                statusText = 'ゲスト ' + state.guests.length + ' 人が参加中。オンライン対戦を開始できます';
-            }
-        }
-        else if (state.status === 'starting') {
-            statusText = 'まもなく試合を開始します…';
-        }
-        else if (state.status === 'playing') {
-            statusText = '試合中です';
-        }
-        else if (state.status === 'failed') {
-            statusText = '部屋を開設できませんでした';
-        }
-        else if (state.status === 'closed') {
-            statusText = '閉じました';
-        }
-        else {
-            statusText = '';
-        }
-        els.hostStatus.textContent = statusText;
+        // b) 状態文言（NetHostLobbyState['status'] の全6値を列挙して網羅。文言の組み立ては LTS.netutil に委譲）
+        els.hostStatus.textContent = LTS.netutil.buildHostStatusText(state);
         // c) エラー文言
         els.hostError.textContent = state.error !== null ? hostErrorText(state.error) : '';
         // d) ゲスト一覧（li を作り直し、表示は「スロット名: ゲスト名」。ゲスト名は textContent で設定）
