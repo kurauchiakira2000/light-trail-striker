@@ -51,6 +51,21 @@ FakeNet.prototype.dropSignaling = function (peer) {
   peer._emit('disconnected');
 };
 
+// peer.conns と peer.incoming の全 DC を dead にする（close イベントは発火させない）。
+// 通信を黙って捨てる状態を再現する（段階5-12g-2 用）。
+FakeNet.prototype.blackhole = function (peer) {
+  'use strict';
+  if (!peer || peer.destroyed) { return; }
+  var conns = peer.conns.concat(peer.incoming);
+  var i = 0;
+  while (i < conns.length) {
+    var dc = conns[i];
+    dc.dead = true;
+    if (dc.remoteDc) { dc.remoteDc.dead = true; }
+    i = i + 1;
+  }
+};
+
 function FakePeer(idOrOpts, opts) {
   'use strict';
   var self = this;
@@ -265,4 +280,4 @@ FakeNet.prototype._processConnect = function (localPeer, dc) {
 
 var net = new FakeNet();
 
-module.exports = { FakeNet: FakeNet, FakePeer: FakePeer, FakeDC: FakeDC, net: net, pump: net.pump.bind(net), step: net.step.bind(net), dropSignaling: net.dropSignaling.bind(net) };
+module.exports = { FakeNet: FakeNet, FakePeer: FakePeer, FakeDC: FakeDC, net: net, pump: net.pump.bind(net), step: net.step.bind(net), dropSignaling: net.dropSignaling.bind(net), blackhole: net.blackhole.bind(net) };

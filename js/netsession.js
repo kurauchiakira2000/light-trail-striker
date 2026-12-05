@@ -255,7 +255,8 @@ LTS.netsession = (function () {
                     onEvent: wrappedOnEvent,
                     onLinkChange: wrappedOnLinkChange,
                     onKickedMatchEnd: wrappedOnKickedMatchEnd,
-                    onHostLost: wrappedOnHostLost
+                    onHostLost: wrappedOnHostLost,
+                    lobbyWatch: true
                 };
                 if (opts.onLobbyMessage !== undefined) {
                     clientOpts.onLobbyMessage = wrappedOnLobbyMessage;

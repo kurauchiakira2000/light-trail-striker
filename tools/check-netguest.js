@@ -553,11 +553,12 @@ countGroup('G-5 destroy', function () {
 });
 
 // ============================================================
-// G-6 ロビー待ち（welcome 後 60 秒待機）
+// G-6 ロビー待ち（welcome 後 60 秒待機：ホストは 1 秒ごとに keepAlive を送信）
 // ============================================================
 countGroup('G-6 ロビー待ち', function () {
   LTS.rng.setSource(mulberry32(1 * 100 + 3));
   var env = setupHostSide();
+  env.clk.v = 250000;  // 時計は 0 以外から始める（相対時刻の動作を確かめる）
   addGuest(env, 'g0');
   addGuest(env, 'g1');
   stepJoin(env);
@@ -567,9 +568,21 @@ countGroup('G-6 ロビー待ち', function () {
   check(env.guests[1].c.hostLost === 0, 'G-6 ゲスト1 onHostLost 0 (待機前)');
   check(env.guests[0].guest.client().linkState === 'ok', 'G-6 ゲスト0 linkState ok (待機前)');
   check(env.guests[1].guest.client().linkState === 'ok', 'G-6 ゲスト1 linkState ok (待機前)');
-  // 60秒以上待機（60000ms / 33ms ≈ 1818.2 → 1819 ステップ + 1 で 60秒を超える）
+  // 60秒以上待機。ホスト役はテスト用トランスポート経由で、1秒ごとに
+  // { type: 'keepAlive', seq: n }（n は 1 から増える）を両ゲストへ送る。
   var i = 0;
-  while (i < Math.ceil(60000 / 33) + 1) { stepJoin(env); i++; }
+  var lastKeepAliveAt = env.clk.v;
+  var keepAliveSeq = 0;
+  while (i < Math.ceil(60000 / 33) + 1) {
+    if (env.clk.v - lastKeepAliveAt >= 1000) {
+      keepAliveSeq++;
+      env.ml.clientEnd(env.guests[0].index).emitData(JSON.stringify({ type: 'keepAlive', seq: keepAliveSeq }));
+      env.ml.clientEnd(env.guests[1].index).emitData(JSON.stringify({ type: 'keepAlive', seq: keepAliveSeq }));
+      lastKeepAliveAt = env.clk.v;
+    }
+    stepJoin(env);
+    i++;
+  }
   check(env.guests[0].guest.status() === 'waiting', 'G-6 ゲスト0 60秒後 status waiting (実際=' + env.guests[0].guest.status() + ')');
   check(env.guests[1].guest.status() === 'waiting', 'G-6 ゲスト1 60秒後 status waiting (実際=' + env.guests[1].guest.status() + ')');
   check(env.guests[0].c.hostLost === 0 && env.guests[1].c.hostLost === 0, 'G-6 60秒後 onHostLost 0 (g0=' + env.guests[0].c.hostLost + ' g1=' + env.guests[1].c.hostLost + ')');
@@ -586,6 +599,36 @@ countGroup('G-6 ロビー待ち', function () {
   check(env.guests[1].guest.client().aborted === false, 'G-6 ゲスト1 aborted===false');
   check(env.guests[0].guest.client().rejectedMsgs === 0, 'G-6 ゲスト0 rejectedMsgs===0 (実際=' + env.guests[0].guest.client().rejectedMsgs + ')');
   check(env.guests[1].guest.client().rejectedMsgs === 0, 'G-6 ゲスト1 rejectedMsgs===0 (実際=' + env.guests[1].guest.client().rejectedMsgs + ')');
+});
+
+// ============================================================
+// G-6b ロビー待ち: keepAlive なしで LOBBY_HOST_DEAD_SEC の境界を確認
+// ============================================================
+countGroup('G-6b ロビー待ち keepAlive なし hostDead 境界', function () {
+  LTS.rng.setSource(mulberry32(2 * 100 + 3));
+  var env = setupHostSide();
+  env.clk.v = 250000;  // G-6 と同じ設定（時計は 0 以外から始める）
+  addGuest(env, 'g0');
+  addGuest(env, 'g1');
+  stepJoin(env);
+  stepJoin(env);
+  check(env.guests[0].guest.status() === 'waiting' && env.guests[1].guest.status() === 'waiting', 'G-6b welcome 後 両ゲスト waiting');
+  check(env.guests[0].c.hostLost === 0, 'G-6b onHostLost 0 (待機前)');
+  check(env.guests[1].c.hostLost === 0, 'G-6b ゲスト1 onHostLost 0 (待機前)');
+  check(env.guests[0].guest.client().linkState === 'ok', 'G-6b ゲスト0 linkState ok (待機前)');
+  check(env.guests[1].guest.client().linkState === 'ok', 'G-6b ゲスト1 linkState ok (待機前)');
+  // keepAlive は一切送らない（ホストから完全に無音）
+  var t0 = env.clk.v;
+  // 9.9秒経過しても hostDead にならない
+  while (env.clk.v - t0 < 9900) { stepJoin(env); }
+  check(env.guests[0].c.hostLost === 0, 'G-6b ゲスト0 9.9秒 onHostLost 0 (実際=' + env.guests[0].c.hostLost + ')');
+  check(env.guests[1].c.hostLost === 0, 'G-6b ゲスト1 9.9秒 onHostLost 0 (実際=' + env.guests[1].c.hostLost + ')');
+  // 10秒（LOBBY_HOST_DEAD_SEC）経過で hostDead になる（境界）
+  while (env.clk.v - t0 < 10100) { stepJoin(env); }
+  check(env.guests[0].c.hostLost === 1, 'G-6b ゲスト0 10秒 onHostLost 1 (実際=' + env.guests[0].c.hostLost + ')');
+  check(env.guests[1].c.hostLost === 1, 'G-6b ゲスト1 10秒 onHostLost 1 (実際=' + env.guests[1].c.hostLost + ')');
+  check(env.guests[0].guest.client().linkState === 'hostDead', 'G-6b ゲスト0 linkState hostDead (実際=' + env.guests[0].guest.client().linkState + ')');
+  check(env.guests[1].guest.client().linkState === 'hostDead', 'G-6b ゲスト1 linkState hostDead (実際=' + env.guests[1].guest.client().linkState + ')');
 });
 
 // ============================================================

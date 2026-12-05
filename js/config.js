@@ -115,6 +115,7 @@ LTS.config = (function () {
     var CLIENT_LOST_MSG_SEC = 1; // ゲスト: ホストの sync/hold が無音でこの秒数続いたら「通信が途切れました」表示(秒)
     var CLIENT_KICKED_SEC = 2; // ゲスト: 同上の無音がこの秒数続いたらキックされたと判断(秒)
     var CLIENT_HOST_DEAD_SEC = 5; // ゲスト: ホストからの何らかの信号が無音でこの秒数続いたらホスト停止と判断(秒)
+    var LOBBY_HOST_DEAD_SEC = 10; // ゲスト: 控室・結果画面（試合中ではない状態）で、ホストからの信号（keepAlive）が無音でこの秒数続いたらホスト停止と判断(秒)
     var WAIT_HOLD_INTERVAL_FRAMES = 10; // ホスト待機中に健全なピアへ hold を送る間隔(frame)
     var KEEPALIVE_INTERVAL_SEC = 1; // 部屋およびキック後ピアへの生存確認の周期(秒)
     var ROOM_KICK_SEC = 5; // 部屋: 生存確認の応答が滞ったゲストをキックする秒数(秒)
@@ -199,6 +200,7 @@ LTS.config = (function () {
         CLIENT_LOST_MSG_SEC: CLIENT_LOST_MSG_SEC,
         CLIENT_KICKED_SEC: CLIENT_KICKED_SEC,
         CLIENT_HOST_DEAD_SEC: CLIENT_HOST_DEAD_SEC,
+        LOBBY_HOST_DEAD_SEC: LOBBY_HOST_DEAD_SEC,
         WAIT_HOLD_INTERVAL_FRAMES: WAIT_HOLD_INTERVAL_FRAMES,
         KEEPALIVE_INTERVAL_SEC: KEEPALIVE_INTERVAL_SEC,
         ROOM_KICK_SEC: ROOM_KICK_SEC,

@@ -889,6 +889,230 @@ function makeHandSync(env) {
 
   ok(eChecks > 0, '(E) ロビーメッセージグループで check が呼ばれた (count=' + eChecks + ')');
 }
+// ---- (LW) lobbyWatch -----
+{
+  var lwChecks = 0;
+  function lwCheck(cond, msg) { check(cond, msg); lwChecks++; }
+
+  function makeLWClient(clk, lobbyWatch) {
+    var hub = LTS.transport.createLoopbackHub();
+    var conn = hub.connect();
+    var client = LTS.client.create({
+      transport: conn.transport,
+      sendAck: false,
+      extrapolate: false,
+      now: function () { return clk.v; },
+      onLinkChange: function () {},
+      onHostLost: function () {},
+      onKickedMatchEnd: function () {},
+      lobbyWatch: lobbyWatch
+    });
+    client.yourIds = [0];
+    return { hub: hub, conn: conn, client: client };
+  }
+
+  // ==== (LW-1) lobbyWatch 未指定：ended 後も 60 秒無音でも ok ====
+  {
+    var clk = { v: 250000 };
+    var env = makeLWClient(clk, undefined);
+    env.hub.host.send(env.conn.peerId, {
+      type: 'init', version: '1.0.0',
+      players: [{ id: 0, name: 'CPU-1', colorIdx: 0, color: '#FF0055', isHuman: false }],
+      yourIds: [0], showPersonality: false
+    });
+    env.hub.pump();
+    lwCheck(env.client.inited === true, '(LW-1) inited===true');
+
+    var endedSync = {
+      type: 'sync', cycle: 1, frame: 100, playFrame: 50, countFrame: 0,
+      phase: 'ended', ended: true, winnerId: null,
+      full: true, players: [], events: []
+    };
+    env.hub.host.send(env.conn.peerId, endedSync);
+    env.hub.pump();
+    env.client.tick();
+    env.hub.pump();
+    lwCheck(env.client.view.ended === true, '(LW-1) view.ended===true');
+
+    clk.v = clk.v + 60000;
+    env.client.tick();
+    env.hub.pump();
+    lwCheck(env.client.linkState === 'ok', '(LW-1) 60秒無音後 linkState=ok (実際=' + env.client.linkState + ')');
+  }
+
+  // ==== (LW-2) lobbyWatch:true：init 前、keepAlive ありなら120秒でもok、なしなら10秒でhostDead ====
+  {
+    // keepAlive あり
+    {
+      var clk = { v: 250000 };
+      var env = makeLWClient(clk, true);
+      lwCheck(env.client.inited === false, '(LW-2a) inited===false');
+
+      var base = clk.v;
+      for (var i = 0; i <= 120; i++) {
+        clk.v = base + i * 1000;
+        env.hub.host.send(env.conn.peerId, { type: 'keepAlive', seq: i });
+        env.hub.pump();
+        env.client.tick();
+        env.hub.pump();
+      }
+      lwCheck(env.client.linkState === 'ok', '(LW-2a) keepAlive あり120秒後 linkState=ok (実際=' + env.client.linkState + ')');
+    }
+
+    // keepAlive なし
+    {
+      var clk = { v: 250000 };
+      var env = makeLWClient(clk, true);
+      lwCheck(env.client.inited === false, '(LW-2b) inited===false');
+
+      clk.v = clk.v + 10000;
+      env.client.tick();
+      env.hub.pump();
+      lwCheck(env.client.linkState === 'hostDead', '(LW-2b) keepAlive なし10秒後 linkState=hostDead (実際=' + env.client.linkState + ')');
+    }
+  }
+
+  // ==== (LW-3) lobbyWatch:true：試合終了後、keepAlive ありならok、なしなら10秒でhostDead ====
+  {
+    // keepAlive あり
+    {
+      var clk = { v: 250000 };
+      var env = makeLWClient(clk, true);
+      env.hub.host.send(env.conn.peerId, {
+        type: 'init', version: '1.0.0',
+        players: [{ id: 0, name: 'CPU-1', colorIdx: 0, color: '#FF0055', isHuman: false }],
+        yourIds: [0], showPersonality: false
+      });
+      env.hub.pump();
+      lwCheck(env.client.inited === true, '(LW-3a) inited===true');
+
+      var endedSync = {
+        type: 'sync', cycle: 1, frame: 100, playFrame: 50, countFrame: 0,
+        phase: 'ended', ended: true, winnerId: null,
+        full: true, players: [], events: []
+      };
+      env.hub.host.send(env.conn.peerId, endedSync);
+      env.hub.pump();
+      env.client.tick();
+      env.hub.pump();
+      lwCheck(env.client.view.ended === true, '(LW-3a) view.ended===true');
+
+      var base = clk.v;
+      for (var i = 0; i <= 120; i++) {
+        clk.v = base + i * 1000;
+        env.hub.host.send(env.conn.peerId, { type: 'keepAlive', seq: i });
+        env.hub.pump();
+        env.client.tick();
+        env.hub.pump();
+      }
+      lwCheck(env.client.linkState === 'ok', '(LW-3a) keepAlive あり ended後120秒 linkState=ok (実際=' + env.client.linkState + ')');
+    }
+
+    // keepAlive なし
+    {
+      var clk = { v: 250000 };
+      var env = makeLWClient(clk, true);
+      env.hub.host.send(env.conn.peerId, {
+        type: 'init', version: '1.0.0',
+        players: [{ id: 0, name: 'CPU-1', colorIdx: 0, color: '#FF0055', isHuman: false }],
+        yourIds: [0], showPersonality: false
+      });
+      env.hub.pump();
+      lwCheck(env.client.inited === true, '(LW-3b) inited===true');
+
+      var endedSync = {
+        type: 'sync', cycle: 1, frame: 100, playFrame: 50, countFrame: 0,
+        phase: 'ended', ended: true, winnerId: null,
+        full: true, players: [], events: []
+      };
+      env.hub.host.send(env.conn.peerId, endedSync);
+      env.hub.pump();
+      env.client.tick();
+      env.hub.pump();
+      lwCheck(env.client.view.ended === true, '(LW-3b) view.ended===true');
+
+      clk.v = clk.v + 10000;
+      env.client.tick();
+      env.hub.pump();
+      lwCheck(env.client.linkState === 'hostDead', '(LW-3b) keepAlive なし ended後10秒 linkState=hostDead (実際=' + env.client.linkState + ')');
+    }
+  }
+
+  // ==== (LW-4) init 前の keepAlive が validate.checkDown を通り、rejectedMsgs を増やさない ====
+  {
+    var clk = { v: 250000 };
+    var env = makeLWClient(clk, true);
+    lwCheck(env.client.inited === false, '(LW-4) inited===false');
+
+    var rejectedBefore = env.client.rejectedMsgs;
+    env.hub.host.send(env.conn.peerId, { type: 'keepAlive', seq: 1 });
+    env.hub.pump();
+    env.client.tick();
+    env.hub.pump();
+    lwCheck(env.client.rejectedMsgs === rejectedBefore, '(LW-4) keepAlive 受信で rejectedMsgs 増なし (rejected=' + env.client.rejectedMsgs + ')');
+
+    var r = LTS.validate.checkDown({ type: 'keepAlive', seq: 1 }, JSON.stringify({ type: 'keepAlive', seq: 1 }).length);
+    lwCheck(r.ok === true, '(LW-4) validate.checkDown(keepAlive) ok=true (reason=' + r.reason + ')');
+  }
+
+  // ==== (LW-5) lobbyWatch:true：now()=250000作成時、無音で9.9秒はok、10秒でhostDead（init前・終了後）====
+  {
+    // (a) init 前
+    {
+      var clk5a = { v: 250000 };
+      var env5a = makeLWClient(clk5a, true);
+      lwCheck(env5a.client.inited === false, '(LW-5a) inited===false');
+      lwCheck(env5a.client.linkState === 'ok', '(LW-5a) 作成直後 linkState=ok (実際=' + env5a.client.linkState + ')');
+
+      clk5a.v = 250000 + 9900;
+      env5a.client.tick();
+      env5a.hub.pump();
+      lwCheck(env5a.client.linkState === 'ok', '(LW-5a) 9.9秒後 linkState=ok (実際=' + env5a.client.linkState + ')');
+
+      clk5a.v = 250000 + 10000;
+      env5a.client.tick();
+      env5a.hub.pump();
+      lwCheck(env5a.client.linkState === 'hostDead', '(LW-5a) 10秒後 linkState=hostDead (実際=' + env5a.client.linkState + ')');
+    }
+
+    // (b) 試合終了後
+    {
+      var clk5b = { v: 250000 };
+      var env5b = makeLWClient(clk5b, true);
+      env5b.hub.host.send(env5b.conn.peerId, {
+        type: 'init', version: '1.0.0',
+        players: [{ id: 0, name: 'CPU-1', colorIdx: 0, color: '#FF0055', isHuman: false }],
+        yourIds: [0], showPersonality: false
+      });
+      env5b.hub.pump();
+      lwCheck(env5b.client.inited === true, '(LW-5b) inited===true');
+
+      var endedSync = {
+        type: 'sync', cycle: 1, frame: 100, playFrame: 50, countFrame: 0,
+        phase: 'ended', ended: true, winnerId: null,
+        full: true, players: [], events: []
+      };
+      env5b.hub.host.send(env5b.conn.peerId, endedSync);
+      env5b.hub.pump();
+      env5b.client.tick();
+      env5b.hub.pump();
+      lwCheck(env5b.client.view.ended === true, '(LW-5b) view.ended===true');
+      lwCheck(env5b.client.linkState === 'ok', '(LW-5b) 終了直後 linkState=ok (実際=' + env5b.client.linkState + ')');
+
+      clk5b.v = 250000 + 9900;
+      env5b.client.tick();
+      env5b.hub.pump();
+      lwCheck(env5b.client.linkState === 'ok', '(LW-5b) 9.9秒後 linkState=ok (実際=' + env5b.client.linkState + ')');
+
+      clk5b.v = 250000 + 10000;
+      env5b.client.tick();
+      env5b.hub.pump();
+      lwCheck(env5b.client.linkState === 'hostDead', '(LW-5b) 10秒後 linkState=hostDead (実際=' + env5b.client.linkState + ')');
+    }
+  }
+
+  ok(lwChecks > 0, '(LW) lobbyWatch グループで check が呼ばれた (count=' + lwChecks + ')');
+}
 // ---- 結果 ----
 console.log('検証項目数=' + checks + ' 違反=' + violations);
 if (violations === 0) {

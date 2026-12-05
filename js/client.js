@@ -28,7 +28,8 @@ LTS.client = (function () {
         // 最後に sync/hold/init を受けた時刻(ms)。lost/kicked 判定用
         var lastSignalAt = 0;
         // 最後に何らかの信号(keepAlive を含む)を受けた時刻(ms)。hostDead 判定用
-        var lastAnyAt = 0;
+        // nowFn は直上で定義済みなので、ここで nowFn() を評価して初期化する（巻き上げで打ち消されない）。
+        var lastAnyAt = nowFn();
         // kicked 中に ended の sync を受けて onKickedMatchEnd を通知済みか（1回だけ通知するため）
         var kickedMatchEndNotified = false;
         // linkState を遷移させる（後戻りしない。同じ状態なら何もしない）。
@@ -41,6 +42,21 @@ LTS.client = (function () {
             (_a = opts.onLinkChange) === null || _a === void 0 ? void 0 : _a.call(opts, s);
             if (s === 'hostDead') {
                 (_b = opts.onHostLost) === null || _b === void 0 ? void 0 : _b.call(opts);
+            }
+        }
+        // lobbyWatch: init 前と試合終了後（試合中でない状態）で、keepAlive を含む
+        // 無音が LOBBY_HOST_DEAD_SEC 続いたら hostDead にする。
+        // opts.lobbyWatch !== true のときは何もしない（ホスト端末自身のクライアントなど）。
+        // linkState が 'hostDead' なら何もしない（後戻りしない）。
+        function lobbyWatch() {
+            if (!opts.lobbyWatch)
+                return;
+            if (client.linkState === 'hostDead')
+                return;
+            var C = LTS.config;
+            var EPS = 1e-6;
+            if (nowFn() - lastAnyAt >= C.LOBBY_HOST_DEAD_SEC * 1000 - EPS) {
+                setLink('hostDead');
             }
         }
         // view は同一参照を保ち、中身だけ更新する。
@@ -76,8 +92,10 @@ LTS.client = (function () {
                 // rel === 0 は無視
             },
             tick: function () {
-                if (!client.inited)
+                if (!client.inited) {
+                    lobbyWatch();
                     return;
+                }
                 tickCount++;
                 var C = LTS.config;
                 var EPS = 1e-6;
@@ -92,6 +110,9 @@ LTS.client = (function () {
                     else if (client.linkState === 'ok' && tNow - lastSignalAt >= C.CLIENT_LOST_MSG_SEC * 1000 - EPS) {
                         setLink('lost');
                     }
+                }
+                else if (client.view.ended) {
+                    lobbyWatch();
                 }
                 if (gotSyncThisFrame) {
                     gotSyncThisFrame = false;
@@ -184,6 +205,11 @@ LTS.client = (function () {
                     }
                     return;
                 }
+                if (msg.type === 'keepAlive') {
+                    // 着信あり：lastAnyAt だけリセット（lastSignalAt は戻さない）。init 前でも有効。
+                    lastAnyAt = nowFn();
+                    return;
+                }
                 if (msg.type === 'init') {
                     // --- init を受信 ---
                     var initMsg = msg;
@@ -237,11 +263,6 @@ LTS.client = (function () {
                     if (client.linkState === 'lost') {
                         setLink('ok');
                     }
-                    return;
-                }
-                if (msg.type === 'keepAlive') {
-                    // 着信あり：lastAnyAt だけリセット（lastSignalAt は戻さない）。
-                    lastAnyAt = nowFn();
                     return;
                 }
                 if (msg.type !== 'sync') {

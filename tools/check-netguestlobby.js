@@ -2188,15 +2188,17 @@ countGroup('G-6 init で startNoticeSec 初期化', function () {
 
   var initReceived = false;
   var j = 0;
-  while (j < 200 && !initReceived) {
-    pump();
-    sess.tick();
-    pump();
-    cx.gl.lobby.tick();
-    pump();
-    clk.v = clk.v + 33;
-    j++;
-    if (cx.gl.lobby.state().startNoticeSec === null) { initReceived = true; }
+  if (sess !== null) {
+    while (j < 200 && !initReceived) {
+      pump();
+      sess.tick();
+      pump();
+      cx.gl.lobby.tick();
+      pump();
+      clk.v = clk.v + 33;
+      j++;
+      if (cx.gl.lobby.state().startNoticeSec === null) { initReceived = true; }
+    }
   }
   check(initReceived, 'G-6 startNoticeSec が null に戻った (j=' + j + ')');
   check(cx.gl.lobby.state().startNoticeSec === null, 'G-6 startNoticeSec===null');
@@ -2368,8 +2370,10 @@ countGroup('H-3 ホスト returnToRoom→requestStart→2 試合目', function (
           var sess2 = cx.hostLobby.takeSession();
           check(sess2 !== null, 'H-3 takeSession() 非 null');
           var initSteps = 0;
-          while (initSteps < 500 && cx.gl.lobby.state().startNoticeSec !== null) {
-            pump(); sess2.tick(); pump(); cx.gl.lobby.tick(); pump(); clk.v = clk.v + 33; initSteps = initSteps + 1;
+          if (sess2 !== null) {
+            while (initSteps < 500 && cx.gl.lobby.state().startNoticeSec !== null) {
+              pump(); sess2.tick(); pump(); cx.gl.lobby.tick(); pump(); clk.v = clk.v + 33; initSteps = initSteps + 1;
+            }
           }
           check(cx.gl.lobby.state().startNoticeSec === null, 'H-3 ゲスト startNoticeSec===null (initSteps=' + initSteps + ')');
           check(cx.gl.lobby.hasNewMatch() === true, 'H-3 ゲスト hasNewMatch()===\'true\'');
@@ -3468,6 +3472,424 @@ countGroup('IR-6 3 試合連続、毎回即時開始（startNotice なし、init
   } finally {
     counter.restore();
   }
+});
+
+// ============================================================
+// W-1〜W-5 ゲスト控室・結果画面でのホスト消失（keepAlive 無音検出）
+// 段階5-12g-2: 試合中でない状態（init 前・試合終了後）でも keepAlive 無音で hostDead
+// ============================================================
+
+countGroup('W-1 控室：keepAlive ありで120秒待機、blackhole後10秒でhost-lost', function () {
+  var instancesBefore = net.instances.length;
+  var clk = { v: 250000 };
+  var hostLobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var roomId = hostLobby.state().roomId;
+  check(roomId !== null, 'W-1 host roomId 非 null');
+
+  var gl = createGuestLobby(roomId, clk, 'g0');
+  var steps = waitUntilWaiting(hostLobby, gl.lobby, clk, 200);
+  check(gl.lobby.state().status === 'waiting', 'W-1 ゲスト waiting (steps=' + steps + ')');
+
+  // heartbeat を呼び続けて 120 秒進めても waiting のまま
+  var t0 = clk.v;
+  var i = 0;
+  while (clk.v - t0 < 120 * 1000) {
+    hostLobby.heartbeat();
+    pump();
+    hostLobby.tick();
+    pump();
+    gl.lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    i = i + 1;
+    check(gl.lobby.state().status === 'waiting', 'W-1 待機中 status=waiting (i=' + i + ')');
+  }
+
+  // 最後に1回 heartbeat を送って lastAnyAt を最新にする（loop の最後の heartbeat から最大1秒のズレを吸収）
+  clk.v = clk.v + 1000;
+  hostLobby.heartbeat();
+  pump();
+  hostLobby.tick();
+  pump();
+  gl.lobby.tick();
+  pump();
+
+  // ホストの Peer を blackhole（close イベントなしで通信を黙って捨てる）
+  var hostPeer = net.instances[instancesBefore];
+  check(hostPeer !== undefined, 'W-1 ホスト Peer 特定');
+  net.blackhole(hostPeer);
+  pump();
+
+  var tBlackhole = clk.v;
+
+  // 9.9 秒進めても waiting のまま
+  clk.v = tBlackhole + 9900;
+  pump();
+  gl.lobby.tick();
+  pump();
+  check(gl.lobby.state().status === 'waiting',
+    'W-1 9.9秒後 status=waiting (実際=' + gl.lobby.state().status + ')');
+
+  // 10 秒で failed / host-lost
+  clk.v = tBlackhole + 10000;
+  pump();
+  gl.lobby.tick();
+  pump();
+  check(gl.lobby.state().status === 'failed',
+    'W-1 10秒後 status=failed (実際=' + gl.lobby.state().status + ')');
+  check(gl.lobby.state().error === 'host-lost',
+    'W-1 エラー=host-lost (実際=' + String(gl.lobby.state().error) + ')');
+
+  hostLobby.destroy();
+  gl.lobby.destroy();
+});
+
+countGroup('W-2 1試合目終了後控室：keepAlive ありで120秒待機、blackhole後10秒でhost-lost', function () {
+  var instancesBefore = net.instances.length;
+  var clk = { v: 250000 };
+  var hostLobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var roomId = hostLobby.state().roomId;
+  check(roomId !== null, 'W-2 host roomId 非 null');
+
+  var gl = createGuestLobby(roomId, clk, 'g0');
+  var steps = waitUntilWaiting(hostLobby, gl.lobby, clk, 200);
+  check(gl.lobby.state().status === 'waiting', 'W-2 ゲスト waiting (steps=' + steps + ')');
+
+  LTS.rng.setSource(mulberry32(21));
+  var sess = hostLobby.start(makeSettings(2));
+  check(sess !== null, 'W-2 ホスト start() 非 null');
+  if (sess !== null) {
+    var st = 0;
+    var reached = false;
+    while (st < 200 && !reached) {
+      pump(); hostLobby.tick(); pump(); gl.lobby.tick(); pump(); clk.v = clk.v + 33; st = st + 1;
+      if (gl.lobby.state().status === 'playing') { reached = true; }
+    }
+    check(reached, 'W-2 ゲスト playing 到達 (steps=' + st + ')');
+    if (reached) {
+      var handle = gl.lobby.takeMatch(function () { return 0; }, { keepRoom: true });
+      check(handle !== null, 'W-2 takeMatch(keepRoom:true) 非 null');
+      if (handle !== null) {
+        var r = runHostGuestMatch(sess, handle, clk, 40000);
+        check(r.ended === true, 'W-2 1試合目終了まで到達 (ticks=' + r.ticks + ')');
+        if (r.ended) {
+          handle.destroy();
+          sess.destroy();
+
+          check(gl.lobby.returnToRoom() === true, 'W-2 ゲスト returnToRoom()===true');
+          check(gl.lobby.state().status === 'waiting', 'W-2 ゲスト status=waiting');
+
+          // heartbeat を呼び続けて 120 秒進めても waiting のまま
+          var t0 = clk.v;
+          var i = 0;
+          while (clk.v - t0 < 120 * 1000) {
+            hostLobby.heartbeat();
+            pump();
+            hostLobby.tick();
+            pump();
+            gl.lobby.tick();
+            pump();
+            clk.v = clk.v + 33;
+            i = i + 1;
+            check(gl.lobby.state().status === 'waiting', 'W-2 待機中 status=waiting (i=' + i + ')');
+          }
+
+          // 最後に1回 heartbeat を送って lastAnyAt を最新にする
+          clk.v = clk.v + 1000;
+          hostLobby.heartbeat();
+          pump();
+          hostLobby.tick();
+          pump();
+          gl.lobby.tick();
+          pump();
+
+          // ホストの Peer を blackhole
+          var hostPeer = net.instances[instancesBefore];
+          check(hostPeer !== undefined, 'W-2 ホスト Peer 特定');
+          net.blackhole(hostPeer);
+          pump();
+
+          var tBlackhole = clk.v;
+
+          // 10 秒未満は waiting のまま
+          clk.v = tBlackhole + 9900;
+          pump();
+          gl.lobby.tick();
+          pump();
+          check(gl.lobby.state().status === 'waiting',
+            'W-2 9.9秒後 status=waiting (実際=' + gl.lobby.state().status + ')');
+
+          // 10 秒で failed / host-lost
+          clk.v = tBlackhole + 10000;
+          pump();
+          gl.lobby.tick();
+          pump();
+          check(gl.lobby.state().status === 'failed',
+            'W-2 10秒後 status=failed (実際=' + gl.lobby.state().status + ')');
+          check(gl.lobby.state().error === 'host-lost',
+            'W-2 エラー=host-lost (実際=' + String(gl.lobby.state().error) + ')');
+        }
+      }
+    }
+    hostLobby.destroy();
+  }
+  gl.lobby.destroy();
+});
+
+countGroup('W-3 1試合目終了後結果画面：blackhole後10秒でhostDead、returnToRoomはfalse', function () {
+  var instancesBefore = net.instances.length;
+  var clk = { v: 250000 };
+  var hostLobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var roomId = hostLobby.state().roomId;
+  check(roomId !== null, 'W-3 host roomId 非 null');
+
+  var gl = createGuestLobby(roomId, clk, 'g0');
+  var steps = waitUntilWaiting(hostLobby, gl.lobby, clk, 200);
+  check(gl.lobby.state().status === 'waiting', 'W-3 ゲスト waiting (steps=' + steps + ')');
+
+  LTS.rng.setSource(mulberry32(22));
+  var sess = hostLobby.start(makeSettings(2));
+  check(sess !== null, 'W-3 ホスト start() 非 null');
+  if (sess !== null) {
+    var st = 0;
+    var reached = false;
+    while (st < 200 && !reached) {
+      pump(); hostLobby.tick(); pump(); gl.lobby.tick(); pump(); clk.v = clk.v + 33; st = st + 1;
+      if (gl.lobby.state().status === 'playing') { reached = true; }
+    }
+    check(reached, 'W-3 ゲスト playing 到達 (steps=' + st + ')');
+    if (reached) {
+      var handle = gl.lobby.takeMatch(function () { return 0; }, { keepRoom: true });
+      check(handle !== null, 'W-3 takeMatch(keepRoom:true) 非 null');
+      if (handle !== null) {
+        var r = runHostGuestMatch(sess, handle, clk, 40000);
+        check(r.ended === true, 'W-3 1試合目終了まで到達 (ticks=' + r.ticks + ')');
+        if (r.ended) {
+          // 試合後、returnToRoom は呼ばない（結果画面のまま）
+          // 直前に sync が届いているため lastAnyAt は新しい。host を blackhole して消失を再現。
+          var hostPeer = net.instances[instancesBefore];
+          check(hostPeer !== undefined, 'W-3 ホスト Peer 特定');
+          net.blackhole(hostPeer);
+          pump();
+
+          // handle.tick() + pump のみで偽時計を進める（lobby.tick() は taken なので呼ばれない）
+          var t0 = clk.v;
+          var linkBefore = handle.linkState();
+          check(linkBefore === 'ok', 'W-3 blackhole直前 linkState=ok (実際=' + linkBefore + ')');
+
+          // 9.9 秒では linkState === 'ok'
+          clk.v = t0 + 9900;
+          pump();
+          handle.tick();
+          pump();
+          check(handle.linkState() === 'ok',
+            'W-3 9.9秒後 linkState=ok (実際=' + handle.linkState() + ')');
+
+          // 10 秒で hostDead
+          clk.v = t0 + 10000;
+          pump();
+          handle.tick();
+          pump();
+          check(handle.linkState() === 'hostDead',
+            'W-3 10秒後 linkState=hostDead (実際=' + handle.linkState() + ')');
+
+          // returnToRoom は false（hostDead なので）
+          check(gl.lobby.returnToRoom() === false, 'W-3 hostDead 後 returnToRoom()===false');
+          check(gl.lobby.state().status === 'playing',
+            'W-3 returnToRoom 後 status 不変 (実際=' + gl.lobby.state().status + ')');
+
+          // ホストセッション・ロビーを破棄（テスト後処理）
+          sess.destroy();
+          hostLobby.destroy();
+          handle.destroy();
+          handle.destroy();
+        }
+      }
+    }
+    gl.lobby.destroy();
+  }
+});
+
+countGroup('W-4 heartbeat なしで控室ゲストは10秒でhost-lost', function () {
+  var clk = { v: 250000 };
+  var hostLobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var roomId = hostLobby.state().roomId;
+  check(roomId !== null, 'W-4 host roomId 非 null');
+
+  var gl = createGuestLobby(roomId, clk, 'g0');
+  var steps = waitUntilWaiting(hostLobby, gl.lobby, clk, 200);
+  check(gl.lobby.state().status === 'waiting', 'W-4 ゲスト waiting (steps=' + steps + ')');
+
+  // heartbeat を一度も呼ばない。10 秒で failed/host-lost になるはず。
+  var hostLost = false;
+  var k = 0;
+  while (k < 500 && !hostLost) {
+    pump();
+    gl.lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    k = k + 1;
+    if (gl.lobby.state().status === 'failed' && gl.lobby.state().error === 'host-lost') {
+      hostLost = true;
+    }
+  }
+  check(hostLost, 'W-4 10秒以内で failed/host-lost (k=' + k + ' clk.v=' + clk.v + ')');
+  check(gl.lobby.state().status === 'failed', 'W-4 status=failed (実際=' + gl.lobby.state().status + ')');
+  check(gl.lobby.state().error === 'host-lost', 'W-4 エラー=host-lost (実際=' + String(gl.lobby.state().error) + ')');
+
+  hostLobby.destroy();
+  gl.lobby.destroy();
+});
+
+countGroup('W-5 試合中は従来どおりCLIENT_HOST_DEAD_SEC(5秒)でhostDead', function () {
+  var instancesBefore = net.instances.length;
+  var clk = { v: 250000 };
+  var hostLobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var roomId = hostLobby.state().roomId;
+  check(roomId !== null, 'W-5 host roomId 非 null');
+
+  var gl = createGuestLobby(roomId, clk, 'g0');
+  var steps = waitUntilWaiting(hostLobby, gl.lobby, clk, 200);
+  check(gl.lobby.state().status === 'waiting', 'W-5 ゲスト waiting (steps=' + steps + ')');
+
+  LTS.rng.setSource(mulberry32(23));
+  var sess = hostLobby.start(makeSettings(2));
+  check(sess !== null, 'W-5 ホスト start() 非 null');
+  if (sess !== null) {
+    var st = 0;
+    var reached = false;
+    while (st < 200 && !reached) {
+      pump(); hostLobby.tick(); pump(); gl.lobby.tick(); pump(); clk.v = clk.v + 33; st = st + 1;
+      if (gl.lobby.state().status === 'playing') { reached = true; }
+    }
+    check(reached, 'W-5 ゲスト playing 到達 (steps=' + st + ')');
+    if (reached) {
+      // 最後に1回 heartbeat を送って lastAnyAt を最新にする
+      clk.v = clk.v + 1000;
+      hostLobby.heartbeat();
+      pump();
+      hostLobby.tick();
+      pump();
+      gl.lobby.tick();
+      pump();
+
+      // 試合中（init 受信後、終了前）に blackhole。5 秒前後で hostDead（10 秒ではない）。
+      var hostPeer = net.instances[instancesBefore];
+      check(hostPeer !== undefined, 'W-5 ホスト Peer 特定');
+      net.blackhole(hostPeer);
+      pump();
+
+      var tBlackhole = clk.v;
+
+      // 4.9 秒では playing のまま（まだ hostDead ではない）
+      clk.v = tBlackhole + 4900;
+      pump();
+      gl.lobby.tick();
+      pump();
+      check(gl.lobby.state().status === 'playing',
+        'W-5 4.9秒後 status=playing (実際=' + gl.lobby.state().status + ')');
+
+      // 5.0 秒を超えたら failed/host-lost
+      var hostLost = false;
+      for (var j2 = 0; j2 < 200; j2++) {
+        pump();
+        gl.lobby.tick();
+        pump();
+        clk.v = clk.v + 33;
+        if (gl.lobby.state().status === 'failed' && gl.lobby.state().error === 'host-lost') {
+          hostLost = true;
+          break;
+        }
+      }
+      check(hostLost,
+        'W-5 5秒超後 status=failed error=host-lost (実際=' + gl.lobby.state().status + '/' + String(gl.lobby.state().error) + ')');
+
+      sess.destroy();
+    }
+    hostLobby.destroy();
+  }
+  gl.lobby.destroy();
+});
+
+countGroup('W-6 時計250000開始：待機直後は時計未進捗でも待機継続、heartbeat継続でも待機継続', function () {
+  var instancesBefore = net.instances.length;
+  var clk = { v: 250000 };
+  var hostLobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var roomId = hostLobby.state().roomId;
+  check(roomId !== null, 'W-6 host roomId 非 null');
+
+  var gl = createGuestLobby(roomId, clk, 'g0');
+  var steps = waitUntilWaiting(hostLobby, gl.lobby, clk, 200);
+  check(gl.lobby.state().status === 'waiting', 'W-6 ゲスト waiting (実際=' + gl.lobby.state().status + ' steps=' + steps + ')');
+
+  // 時計を進めずに 50 回 tick しても waiting のまま
+  for (var i = 0; i < 50; i++) {
+    pump();
+    gl.lobby.tick();
+    pump();
+    check(gl.lobby.state().status === 'waiting', 'W-6 時計未進捗 ' + (i + 1) + 'tick後 status=waiting (実際=' + gl.lobby.state().status + ')');
+  }
+
+  // ホストが 1 秒ごとに heartbeat を呼び、30 秒進めても waiting のまま
+  var t0 = clk.v;
+  var heartbeatCount = 0;
+  while (clk.v - t0 < 30 * 1000) {
+    hostLobby.heartbeat();
+    heartbeatCount = heartbeatCount + 1;
+    pump();
+    hostLobby.tick();
+    pump();
+    gl.lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    check(gl.lobby.state().status === 'waiting', 'W-6 heartbeat継続中 status=waiting (clk.v=' + clk.v + ')');
+  }
+  check(heartbeatCount >= 1, 'W-6 heartbeat が呼ばれた (count=' + heartbeatCount + ')');
+
+  hostLobby.destroy();
+  gl.lobby.destroy();
 });
 
 console.log('検証項目数=' + checked + ' 違反=' + violations);

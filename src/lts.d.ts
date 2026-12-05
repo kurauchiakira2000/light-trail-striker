@@ -124,6 +124,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     CLIENT_LOST_MSG_SEC: number;             // ゲスト: ホストの sync/hold が無音でこの秒数続いたら「通信が途切れました」表示(秒)
     CLIENT_KICKED_SEC: number;               // ゲスト: 同上の無音がこの秒数続いたらキックされたと判断(秒)
     CLIENT_HOST_DEAD_SEC: number;            // ゲスト: ホストからの何らかの信号が無音でこの秒数続いたらホスト停止と判断(秒)
+    LOBBY_HOST_DEAD_SEC: number;             // ゲスト: 控室・結果画面（試合中ではない状態）で、ホストからの信号（keepAlive）が無音でこの秒数続いたらホスト停止と判断(秒)
     WAIT_HOLD_INTERVAL_FRAMES: number;       // ホスト待機中に健全なピアへ hold を送る間隔(frame)
     KEEPALIVE_INTERVAL_SEC: number;          // 部屋およびキック後ピアへの生存確認の周期(秒)
     ROOM_KICK_SEC: number;                   // 部屋: 生存確認の応答が滞ったゲストをキックする秒数(秒)
@@ -550,6 +551,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     onHostLost?: () => void;                             // hostDead 遷移時に1回通知
     onLobbyMessage?: (msg: { type: 'startNotice'; sec: number } | { type: 'roster'; names: string[] }) => void;  // ロビーメッセージ（startNotice / roster）の受信通知
     now?: () => number;                                  // 時計(ms)。省略時は tick 数由来(tickCount*1000/FPS)。ゲスト端末では performance.now を注入する
+    lobbyWatch?: boolean;                                // true のとき、init 前と試合終了後も、無音（keepAlive 含む）が LOBBY_HOST_DEAD_SEC 続いたら hostDead にする。ホスト端末自身のクライアントでは false（既定）
   }
   interface ClientModule {
     create(opts: ClientOptions): GameClient;
