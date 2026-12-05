@@ -9,6 +9,7 @@ netsim.loadLTS();
 require(path.join(__dirname, '..', 'js', 'peertransport.js'));
 require(path.join(__dirname, '..', 'js', 'netmux.js'));
 require(path.join(__dirname, '..', 'js', 'netsession.js'));
+require(path.join(__dirname, '..', 'js', 'netjoin.js'));
 const { createMemLink } = require('./memlink');
 const { mulberry32 } = netsim;
 
@@ -932,6 +933,229 @@ countGroup('N-8b onInRoom を渡さない既存の呼び方は従来どおり', 
     ml.pump();
   } catch (e) { ex = e; }
   check(ex === null, 'N-8b onInRoom なしで例外なし (ex=' + (ex ? ex.message : 'なし') + ')');
+});
+
+function makeRecordTransport() {
+  var sent = [];
+  var cbs = [];
+  var throwOnSend = false;
+  return {
+    send: function (msg) {
+      if (throwOnSend) throw new Error('transport send failed');
+      sent.push(msg);
+    },
+    onMessage: function (cb) { cbs.push(cb); },
+    onClose: function () {},
+    sent: sent,
+    cbs: cbs,
+    deliverLatest: function (msg) {
+      var cb = cbs[cbs.length - 1];
+      if (cb) cb(msg);
+    },
+    setThrow: function (f) { throwOnSend = f; }
+  };
+}
+
+function initMsg() {
+  return {
+    type: 'init',
+    version: '0.0.0',
+    players: [{ id: 0, name: 'CPU-1', colorIdx: 0, color: '#FF0000', isHuman: false }],
+    yourIds: [1],
+    showPersonality: false
+  };
+}
+
+function inRoomCount(tr) {
+  var n = 0;
+  var k = 0;
+  while (k < tr.sent.length) {
+    if (tr.sent[k].type === 'inRoom') n++;
+    k++;
+  }
+  return n;
+}
+
+function helloCount(tr) {
+  var n = 0;
+  var k = 0;
+  while (k < tr.sent.length) {
+    if (tr.sent[k].type === 'hello') n++;
+    k++;
+  }
+  return n;
+}
+
+countGroup('N-9 ゲスト notifyInRoom（段階5-11g-1c）', function () {
+
+  // N-9a joining（welcome 前）：false、hello のみ 1 通、inRoom は送られない
+  (function () {
+    var tr = makeRecordTransport();
+    var guest = LTS.netsession.createGuest({
+      transport: tr,
+      name: 'ゲストA',
+      version: '0.0.0',
+      now: function () { return 0; },
+      onJoinResult: function () {}
+    });
+    check(guest.status() === 'joining', 'N-9a status===joining');
+    var r = guest.notifyInRoom();
+    check(r === false, 'N-9a joining notifyInRoom===false');
+    check(helloCount(tr) === 1, 'N-9a hello が 1 通 (実際=' + helloCount(tr) + '通)');
+    check(inRoomCount(tr) === 0, 'N-9a inRoom が 0 通 (実際=' + inRoomCount(tr) + '通)');
+  })();
+
+  // N-9b welcome 後・init 前（waiting）：true、send に {type:'inRoom'} が 1 通増える
+  (function () {
+    var tr = makeRecordTransport();
+    var guest = LTS.netsession.createGuest({
+      transport: tr,
+      name: 'ゲストB',
+      version: '0.0.0',
+      now: function () { return 0; },
+      onJoinResult: function () {}
+    });
+    tr.deliverLatest({ type: 'welcome' });
+    check(guest.status() === 'waiting', 'N-9b status===waiting');
+    var before = tr.sent.length;
+    var r = guest.notifyInRoom();
+    check(r === true, 'N-9b waiting notifyInRoom===true');
+    check(tr.sent.length === before + 1, 'N-9b send が 1 通増える (before=' + before + ' after=' + tr.sent.length + ')');
+    check(JSON.stringify(tr.sent[tr.sent.length - 1]) === JSON.stringify({ type: 'inRoom' }), 'N-9b 最後の送信が {type:inRoom}');
+  })();
+
+  // N-9c init 後（playing）：true、{type:'inRoom'} が 1 通送られる
+  (function () {
+    var tr = makeRecordTransport();
+    var guest = LTS.netsession.createGuest({
+      transport: tr,
+      name: 'ゲストC',
+      version: '0.0.0',
+      now: function () { return 0; },
+      onJoinResult: function () {}
+    });
+    tr.deliverLatest({ type: 'welcome' });
+    tr.deliverLatest(initMsg());
+    check(guest.status() === 'playing', 'N-9c status===playing');
+    var r = guest.notifyInRoom();
+    check(r === true, 'N-9c playing notifyInRoom===true');
+    check(inRoomCount(tr) === 1, 'N-9c inRoom が 1 通 (実際=' + inRoomCount(tr) + '通)');
+  })();
+
+  // N-9d 2 回呼ぶと 2 通送られる
+  (function () {
+    var tr = makeRecordTransport();
+    var guest = LTS.netsession.createGuest({
+      transport: tr,
+      name: 'ゲストD',
+      version: '0.0.0',
+      now: function () { return 0; },
+      onJoinResult: function () {}
+    });
+    tr.deliverLatest({ type: 'welcome' });
+    tr.deliverLatest(initMsg());
+    guest.notifyInRoom();
+    guest.notifyInRoom();
+    check(inRoomCount(tr) === 2, 'N-9d 2 回呼びで inRoom が 2 通 (実際=' + inRoomCount(tr) + '通)');
+  })();
+
+  // N-9e destroy 後：false で送られない
+  (function () {
+    var tr = makeRecordTransport();
+    var guest = LTS.netsession.createGuest({
+      transport: tr,
+      name: 'ゲストE',
+      version: '0.0.0',
+      now: function () { return 0; },
+      onJoinResult: function () {}
+    });
+    tr.deliverLatest({ type: 'welcome' });
+    tr.deliverLatest(initMsg());
+    guest.destroy();
+    check(guest.status() === 'destroyed', 'N-9e status===destroyed');
+    var before = tr.sent.length;
+    var r = guest.notifyInRoom();
+    check(r === false, 'N-9e destroyed notifyInRoom===false');
+    check(tr.sent.length === before, 'N-9e destroy 後 send しない (before=' + before + ' after=' + tr.sent.length + ')');
+  })();
+
+  // N-9f failed（reject 後）：false で送られない
+  (function () {
+    var tr = makeRecordTransport();
+    var guest = LTS.netsession.createGuest({
+      transport: tr,
+      name: 'ゲストF',
+      version: '0.0.0',
+      now: function () { return 0; },
+      onJoinResult: function () {}
+    });
+    tr.deliverLatest({ type: 'reject', reason: 'version' });
+    check(guest.status() === 'failed', 'N-9f status===failed');
+    var before = tr.sent.length;
+    var r = guest.notifyInRoom();
+    check(r === false, 'N-9f failed notifyInRoom===false');
+    check(tr.sent.length === before, 'N-9f failed 後 send しない (before=' + before + ' after=' + tr.sent.length + ')');
+  })();
+
+  // N-9g ホスト死亡（client.linkState='hostDead'）：false で送られない
+  (function () {
+    var tr = makeRecordTransport();
+    var guest = LTS.netsession.createGuest({
+      transport: tr,
+      name: 'ゲストG',
+      version: '0.0.0',
+      now: function () { return 0; },
+      onJoinResult: function () {}
+    });
+    tr.deliverLatest({ type: 'welcome' });
+    check(guest.status() === 'waiting', 'N-9g status===waiting');
+    var client = guest.client();
+    client.linkState = 'hostDead';
+    var before = tr.sent.length;
+    var r = guest.notifyInRoom();
+    check(r === false, 'N-9g hostDead notifyInRoom===false');
+    check(tr.sent.length === before, 'N-9g hostDead 後 send しない (before=' + before + ' after=' + tr.sent.length + ')');
+  })();
+
+  // N-9h transport.send が例外を投げる：false を返し、例外を外へ出さない
+  (function () {
+    var tr = makeRecordTransport();
+    var guest = LTS.netsession.createGuest({
+      transport: tr,
+      name: 'ゲストH',
+      version: '0.0.0',
+      now: function () { return 0; },
+      onJoinResult: function () {}
+    });
+    tr.deliverLatest({ type: 'welcome' });
+    tr.setThrow(true);
+    var before = tr.sent.length;
+    var threw = false;
+    var r = false;
+    try { r = guest.notifyInRoom(); } catch (e) { threw = true; }
+    check(threw === false, 'N-9h 例外を外に出さない');
+    check(r === false, 'N-9h send 例外時 notifyInRoom===false');
+    check(tr.sent.length === before, 'N-9h 例外時 send しない (before=' + before + ' after=' + tr.sent.length + ')');
+  })();
+
+  // N-9i 送った {type:'inRoom'} を LTS.validate.checkUp に通すと ok:true
+  (function () {
+    var tr = makeRecordTransport();
+    var guest = LTS.netsession.createGuest({
+      transport: tr,
+      name: 'ゲストI',
+      version: '0.0.0',
+      now: function () { return 0; },
+      onJoinResult: function () {}
+    });
+    tr.deliverLatest({ type: 'welcome' });
+    guest.notifyInRoom();
+    var msg = tr.sent[tr.sent.length - 1];
+    var bytes = JSON.stringify(msg).length;
+    var vr = LTS.validate.checkUp(msg, bytes);
+    check(vr.ok === true, 'N-9i checkUp({type:inRoom}) ok===true (reason=' + vr.reason + ')');
+    check(msg.type === 'inRoom', 'N-9i 送信メッセージ type===inRoom');
+  })();
 });
 
 // ============================================================
