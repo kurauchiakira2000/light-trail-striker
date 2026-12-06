@@ -183,6 +183,25 @@ LTS.netutil = (function () {
             return null;
         return pingBars(Math.round(ping));
     }
+    // (13) 試合中のゲスト自スロットの ping バー表示判断。
+    // kind が 'guest' でなく、ended === true、または linkState !== 'ok' のときは null（描かない）。
+    // pings が配列でない、playerId が整数でない、または範囲外でも null。
+    // それ以外は matchPingBars(pings[playerId]) を返す（0..4 または null）。
+    function matchPingBarsFor(kind, ended, linkState, pings, playerId) {
+        if (kind !== 'guest')
+            return null;
+        if (ended === true)
+            return null;
+        if (linkState !== 'ok')
+            return null;
+        if (!Array.isArray(pings))
+            return null;
+        if (!Number.isInteger(playerId))
+            return null;
+        if (playerId < 0 || playerId >= pings.length)
+            return null;
+        return matchPingBars(pings[playerId]);
+    }
     // (8) 名前検証（サーバ・受信側共通。HTML エスケープは行わない）
     function isSpace(cp) {
         return cp === 0x20 ||
@@ -331,6 +350,7 @@ LTS.netutil = (function () {
         createRttAverager: createRttAverager,
         pingBars: pingBars,
         matchPingBars: matchPingBars,
+        matchPingBarsFor: matchPingBarsFor,
         checkName: checkName,
         nameKey: nameKey,
         describePing: describePing,

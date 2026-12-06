@@ -892,6 +892,24 @@ LTS.render = (function () {
                 drawArrowAt(ctx, pos2, cx, cy, q.color, searchIndicatorSize(d, P.s));
         }
     }
+    /* ---------------- ping バー表示（ゲスト試合中、左下、4段・数字なし） ---------------- */
+    // 各ビューポートの左下に描く。幅4px・間隔2px・高さ4/7/10/13px・下揃え、左端・下端から8px余白。
+    // 点灯色 #4CAF50、消灯色は背景(#02030a)の上で見える薄白半透明。ctx の状態は save/restore で守る。
+    function drawPingBars(ctx, w, h, bars) {
+        var lit = '#4CAF50';
+        var unlit = 'rgba(255,255,255,0.35)';
+        var bw = 4;
+        var gap = 2;
+        var heights = [4, 7, 10, 13];
+        var x0 = 8;
+        var y0 = h - 8;
+        ctx.save();
+        for (var i = 0; i < 4; i++) {
+            ctx.fillStyle = i < bars ? lit : unlit;
+            ctx.fillRect(x0 + i * (bw + gap), y0 - heights[i], bw, heights[i]);
+        }
+        ctx.restore();
+    }
     /* ---------------- ビューポート描画 ---------------- */
     // ViewState を読む。ゲストは自プレイヤーのビューポートのみを持つ(vp.playerId)。
     function drawViewport(state, vp, opts) {
@@ -961,6 +979,13 @@ LTS.render = (function () {
         }
         drawMiniMap(ctx, state, w, h);
         drawIndicators(ctx, P, state, self, w, h);
+        // ping バー：opts.pingBars が number のときだけ描く（null / undefined は描かない）。
+        // HUD の最後。接近警告の矢印（drawIndicators、画面端マージン 24）と左下隅のごく小さい領域で重なりうる（許容）。
+        // 自機が脱落して drawBigMap に切替済みのときはこの関数が早期リターンするため、バーは描かれない。
+        var pb = (opts || {}).pingBars;
+        if (typeof pb === 'number') {
+            drawPingBars(ctx, w, h, pb);
+        }
     }
     // プレイヤーの方向転換イベントを受け取り、表示用の回転エフェクト状態を設定する。
     // dispatchEvents() から呼ばれる。

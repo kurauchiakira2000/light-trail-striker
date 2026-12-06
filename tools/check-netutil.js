@@ -714,6 +714,59 @@ var nL = countGroup('(L) matchPingBars', function () {
 console.log('(L) 件数=' + nL);
 
 // ============================================================
+// (M) matchPingBarsFor（段階5-12e-3b）
+// ============================================================
+var nM = countGroup('(M) matchPingBarsFor', function () {
+  var N = LTS.netutil;
+  var before = checked;
+
+  function base() { return { kind: 'guest', ended: false, linkState: 'ok', pings: [-1, 32, 32], playerId: 1 }; }
+
+  // 通常 → 4
+  var c0 = base(); check(N.matchPingBarsFor(c0.kind, c0.ended, c0.linkState, c0.pings, c0.playerId) === 4, '(M) guest/ok/リンクok pings[1]=32 → 4');
+  // 同じ入力で playerId=0(-1) → null、playerId=2(32) → 4
+  var c1 = base(); c1.playerId = 0; check(N.matchPingBarsFor(c1.kind, c1.ended, c1.linkState, c1.pings, c1.playerId) === null, '(M) playerId=0(pings[0]=-1) → null');
+  var c2 = base(); c2.playerId = 2; check(N.matchPingBarsFor(c2.kind, c2.ended, c2.linkState, c2.pings, c2.playerId) === 4, '(M) playerId=2(pings[2]=32) → 4');
+  // pings=[-1,-2,32] で playerId=1 → 0
+  var c3 = base(); c3.pings = [-1, -2, 32]; check(N.matchPingBarsFor(c3.kind, c3.ended, c3.linkState, c3.pings, c3.playerId) === 0, '(M) pings[1]=-2 → 0');
+  // pings=[-1,120,32] で playerId=1 → 2
+  var c4 = base(); c4.pings = [-1, 120, 32]; check(N.matchPingBarsFor(c4.kind, c4.ended, c4.linkState, c4.pings, c4.playerId) === 2, '(M) pings[1]=120 → 2');
+  // pings=[-1,300,32] で playerId=1 → 1
+  var c5 = base(); c5.pings = [-1, 300, 32]; check(N.matchPingBarsFor(c5.kind, c5.ended, c5.linkState, c5.pings, c5.playerId) === 1, '(M) pings[1]=300 → 1');
+  // kind 種別 → null
+  check(N.matchPingBarsFor('host', false, 'ok', [-1, 32, 32], 1) === null, '(M) kind=host → null');
+  check(N.matchPingBarsFor('local', false, 'ok', [-1, 32, 32], 1) === null, '(M) kind=local → null');
+  check(N.matchPingBarsFor('', false, 'ok', [-1, 32, 32], 1) === null, '(M) kind="" → null');
+  check(N.matchPingBarsFor(undefined, false, 'ok', [-1, 32, 32], 1) === null, '(M) kind=undefined → null');
+  // ended=true → null
+  var c6 = base(); c6.ended = true; check(N.matchPingBarsFor(c6.kind, c6.ended, c6.linkState, c6.pings, c6.playerId) === null, '(M) ended=true → null');
+  // linkState 種別 → null（各1）
+  var c7 = base(); c7.linkState = 'lost'; check(N.matchPingBarsFor(c7.kind, c7.ended, c7.linkState, c7.pings, c7.playerId) === null, '(M) linkState=lost → null');
+  var c8 = base(); c8.linkState = 'kicked'; check(N.matchPingBarsFor(c8.kind, c8.ended, c8.linkState, c8.pings, c8.playerId) === null, '(M) linkState=kicked → null');
+  var c9 = base(); c9.linkState = 'hostDead'; check(N.matchPingBarsFor(c9.kind, c9.ended, c9.linkState, c9.pings, c9.playerId) === null, '(M) linkState=hostDead → null');
+  var c10 = base(); c10.linkState = 'bogus'; check(N.matchPingBarsFor(c10.kind, c10.ended, c10.linkState, c10.pings, c10.playerId) === null, '(M) linkState=bogus → null');
+  // pings が [] → null（範囲外）
+  var c11 = base(); c11.pings = []; check(N.matchPingBarsFor(c11.kind, c11.ended, c11.linkState, c11.pings, c11.playerId) === null, '(M) pings=[] → null');
+  // pings が配列でない → null（各1）
+  check(N.matchPingBarsFor('guest', false, 'ok', null, 1) === null, '(M) pings=null → null');
+  check(N.matchPingBarsFor('guest', false, 'ok', undefined, 1) === null, '(M) pings=undefined → null');
+  check(N.matchPingBarsFor('guest', false, 'ok', 'x', 1) === null, '(M) pings="x" → null');
+  check(N.matchPingBarsFor('guest', false, 'ok', {}, 1) === null, '(M) pings={} → null');
+  check(N.matchPingBarsFor('guest', false, 'ok', { length: 3 }, 1) === null, '(M) pings={length:3} → null');
+  // playerId 種別 → null
+  var c12 = base(); c12.playerId = -1; check(N.matchPingBarsFor(c12.kind, c12.ended, c12.linkState, c12.pings, c12.playerId) === null, '(M) playerId=-1 → null');
+  var c13 = base(); c13.playerId = 1.5; check(N.matchPingBarsFor(c13.kind, c13.ended, c13.linkState, c13.pings, c13.playerId) === null, '(M) playerId=1.5 → null');
+  var c14 = base(); c14.playerId = NaN; check(N.matchPingBarsFor(c14.kind, c14.ended, c14.linkState, c14.pings, c14.playerId) === null, '(M) playerId=NaN → null');
+  var c15 = base(); c15.playerId = '1'; check(N.matchPingBarsFor(c15.kind, c15.ended, c15.linkState, c15.pings, c15.playerId) === null, '(M) playerId="1" → null');
+  var c16 = base(); c16.playerId = 3; check(N.matchPingBarsFor(c16.kind, c16.ended, c16.linkState, c16.pings, c16.playerId) === null, '(M) playerId=3(範囲外) → null');
+  var c17 = base(); c17.playerId = undefined; check(N.matchPingBarsFor(c17.kind, c17.ended, c17.linkState, c17.pings, c17.playerId) === null, '(M) playerId=undefined → null');
+
+  // 空振り防止：グループ内の check 件数が期待どおり（27件 + 本ガードで 28 件）
+  check(checked - before === 27, '(M) チェック件数が期待どおり(27)');
+});
+console.log('(M) 件数=' + nM);
+
+// ============================================================
 // サマリー
 // ============================================================
 console.log('検証項目数=' + checked + ' 違反=' + violations);

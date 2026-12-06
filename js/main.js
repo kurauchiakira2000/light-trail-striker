@@ -483,7 +483,10 @@ LTS.main = (function () {
             // 描画は session.view(ViewState)から。ゲーム状態は host が所有。
             var mv = match.view();
             if (display !== null && mv !== null && mv.frame > 0) {
-                LTS.render.draw(mv, viewports, { showPersonality: display.showPersonality });
+                // ゲスト試合中のみ ping バーを描画（それ以外は matchPingBarsFor が null を返すので描かれない）。
+                // display.playerIds[0] はゲストの自分のプレイヤーID（startMatch 呼出元で playerIds: [ids[0]] と設定済み）。
+                var pb = LTS.netutil.matchPingBarsFor(match.kind, mv.ended, match.linkState(), match.pings(), display.playerIds[0]);
+                LTS.render.draw(mv, viewports, { showPersonality: display.showPersonality, pingBars: pb });
             }
         }
         else {

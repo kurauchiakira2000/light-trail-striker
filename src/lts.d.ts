@@ -276,7 +276,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     createViewports(count: number, container: HTMLElement, playerIds?: number[]): Viewport[];
     layout(viewports: Viewport[], totalW: number, totalH: number): void;
     viewportRects(n: number): { x: number; y: number; w: number; h: number }[];
-    draw(state: ViewState, viewports: Viewport[], opts?: { showPersonality?: boolean }): void;
+    draw(state: ViewState, viewports: Viewport[], opts?: { showPersonality?: boolean; pingBars?: 0 | 1 | 2 | 3 | 4 | null }): void;
     onTurnEvent(id: number, fromDir: number, toDir: number, frame: number): void;
     resetView(): void;
   }
@@ -631,6 +631,8 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     createRttAverager(windowSize?: number): RttAverager;
     pingBars(avgMs: number | null | undefined, silentMs?: number, thresholds?: number[]): 0 | 1 | 2 | 3 | 4;
     matchPingBars(ping: number | null | undefined): 0 | 1 | 2 | 3 | 4 | null;
+    // 試合中のゲスト自スロットの ping バー表示判断（描画しない場合は null）。段階5-12e-3b。
+    matchPingBarsFor(kind: string, ended: boolean, linkState: string, pings: number[], playerId: number): 0 | 1 | 2 | 3 | 4 | null;
     describePing(ms: number | null): PingDescription;
     checkName(name: unknown): NameCheck;
     nameKey(name: string): string;
