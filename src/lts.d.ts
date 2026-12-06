@@ -538,6 +538,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     linkState: LinkState;            // 通信リンク状態（ok / lost / kicked / hostDead。状態は後戻りしない）
     aborted: boolean;                // 試合中断(sync.aborted を受信したら true。init で false に戻る)
     pings: number[];                 // 最後に受信した sync.pings のコピー(playerId 添字。-1=対象外 / -2=応答なし / 0以上=ms)。init で [] に戻る
+    hostRtt: number | null;          // 最後に受信した keepAlive の rtt(ms)。init で null に戻る。不正・無い場合は null
 
     setInput(rel: RelInput): void;   // 入力を保持。0 は無視、-1/1 は上書き(cycle 内で最後の入力が勝つ)
     tick(): void;                    // 1frameに1回、トランスポートの pump 後に呼ぶ
@@ -780,6 +781,8 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     roster: string[];
     // 5-11e-1: ゲストが最後に受信した startNotice の sec（なければ null）
     startNoticeSec: number | null;
+    // 段階5-12e-1b: ホストから受信した keepAlive の rtt(ms)。waiting のときだけ出力、それ以外は null
+    pingMs: number | null;
   }
   interface NetGuestLobby {
     state(): NetGuestLobbyState;

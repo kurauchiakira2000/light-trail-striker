@@ -105,7 +105,13 @@ function addGuest(env, name, version) {
   var index = env.guests.length;
   var conn = env.ml.connect();
   var transport = LTS.peertransport.createClientTransport({ conn: conn });
-  var c = { joinResults: [], linkHistory: [], hostLost: 0, events: [] };
+  var sentAcks = [];  // 段階5-12e-1b: ゲストから返した keepAliveAck の seq を記録
+  var origSend = transport.send;
+  transport.send = function (msg) {
+    if (msg.type === 'keepAliveAck') { sentAcks.push(msg.seq); }
+    origSend.call(transport, msg);
+  };
+  var c = { joinResults: [], linkHistory: [], hostLost: 0, events: [], sentAcks: sentAcks };
   var guest = LTS.netsession.createGuest({
     transport: transport,
     name: name,
@@ -588,6 +594,18 @@ countGroup('G-6 ロビー待ち', function () {
   check(env.guests[0].c.hostLost === 0 && env.guests[1].c.hostLost === 0, 'G-6 60秒後 onHostLost 0 (g0=' + env.guests[0].c.hostLost + ' g1=' + env.guests[1].c.hostLost + ')');
   check(env.guests[0].guest.client().linkState === 'ok', 'G-6 ゲスト0 linkState ok (60秒後)');
   check(env.guests[1].guest.client().linkState === 'ok', 'G-6 ゲスト1 linkState ok (60秒後)');
+  // 段階5-12e-1b: ゲストから keepAliveAck が seq 順に返ること。rejectedMsgs===0 は維持。
+  var expectedAcks = [];
+  var k = 0;
+  while (k < keepAliveSeq) { expectedAcks.push(k + 1); k++; }
+  var g0Acks = JSON.stringify(env.guests[0].c.sentAcks);
+  var g1Acks = JSON.stringify(env.guests[1].c.sentAcks);
+  var expectedJson = JSON.stringify(expectedAcks);
+  check(g0Acks === expectedJson, 'G-6 ゲスト0 keepAliveAck seq 順 (実際=' + g0Acks + ' 期待=' + expectedJson + ')');
+  check(g1Acks === expectedJson, 'G-6 ゲスト1 keepAliveAck seq 順 (実際=' + g1Acks + ' 期待=' + expectedJson + ')');
+  check(expectedAcks.length > 0, 'G-6 空振り防止(keepAliveAck 件数>0)');
+  check(env.guests[0].guest.client().rejectedMsgs === 0, 'G-6 ゲスト0 rejectedMsgs===0 (実際=' + env.guests[0].guest.client().rejectedMsgs + ')');
+  check(env.guests[1].guest.client().rejectedMsgs === 0, 'G-6 ゲスト1 rejectedMsgs===0 (実際=' + env.guests[1].guest.client().rejectedMsgs + ')');
   startMatch(env, [[1], [2]]);
   var res = runMatch(env, 30 * 60 * 20);
   check(res.timedOut === false, 'G-6 timedOut===false');

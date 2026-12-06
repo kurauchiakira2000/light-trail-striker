@@ -82,6 +82,7 @@ LTS.client = (function () {
             rejectedMsgs: 0,
             aborted: false,
             pings: [],
+            hostRtt: null,
             heldInput: 0,
             frameInCycle: 0,
             ackedCycle: 0,
@@ -208,6 +209,17 @@ LTS.client = (function () {
                 if (msg.type === 'keepAlive') {
                     // 着信あり：lastAnyAt だけリセット（lastSignalAt は戻さない）。init 前でも有効。
                     lastAnyAt = nowFn();
+                    // 段階5-12e-1b: keepAlive の rtt を hostRtt に保存。
+                    // validate.checkDown で rtt は「未定義」または「有限の 0 以上の整数」に保証済みのため、
+                    // 未定義なら null、それ以外はそのまま msg.rtt を代入する（追加の型・範囲チェックは不要）。
+                    client.hostRtt = (msg.rtt === undefined) ? null : msg.rtt;
+                    // 同じ seq の keepAliveAck を返す。send の例外は他の処理に影響させない。
+                    try {
+                        transport.send({ type: 'keepAliveAck', seq: msg.seq });
+                    }
+                    catch (e) {
+                        // send 失敗は無害に無視（lastAnyAt / hostRtt の更新は維持する）
+                    }
                     return;
                 }
                 if (msg.type === 'init') {
@@ -243,6 +255,7 @@ LTS.client = (function () {
                     client.initCount++;
                     client.aborted = false;
                     client.pings = [];
+                    client.hostRtt = null; // 新しい試合の開始なので RTT はリセット（控室で測定し直すまで null）
                     extrapolatedSinceSync = 0;
                     client.stalled = false;
                     // リンク状態と時刻を初期化

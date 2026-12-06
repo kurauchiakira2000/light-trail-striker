@@ -921,12 +921,15 @@ LTS.netlobby = (function () {
         // 5-11e-2: takeMatch で消費した client.initCount の値（初期値 0）。
         // hasNewMatch() は client.initCount > consumedInit で新しい試合の有無を判定する。
         var consumedInit = 0;
+        // 段階5-12e-1b: ホストから最後に受信した keepAlive の rtt(ms)。waiting のときだけ出力。
+        var pingMs = null;
         var currentState = {
             status: status,
             roomId: roomId,
             error: error,
             roster: roster,
-            startNoticeSec: startNoticeSec
+            startNoticeSec: startNoticeSec,
+            pingMs: pingMs
         };
         function emitChange() {
             if (destroyed) {
@@ -945,7 +948,8 @@ LTS.netlobby = (function () {
                 roomId: roomId,
                 error: error,
                 roster: roster.slice(),
-                startNoticeSec: startNoticeSec
+                startNoticeSec: startNoticeSec,
+                pingMs: pingMs
             };
         }
         // 5-11e-2: 新しい init が届いていて、まだ takeMatch で受け取っていないか。
@@ -984,6 +988,8 @@ LTS.netlobby = (function () {
         function setFailed(err) {
             status = 'failed';
             error = err;
+            // 段階5-12e-1b: 失敗時は控室の pingMs もクリアする（host-lost 後などに古い RTT を出さない）
+            pingMs = null;
             refreshState();
             releaseResources();
             emitChange();
@@ -1149,6 +1155,24 @@ LTS.netlobby = (function () {
                             emitChange();
                         }
                     }
+                    // 段階5-12e-1b: pingMs を client.hostRtt から反映。
+                    // waiting のときだけ client.hostRtt を出し、それ以外や hostDead では null にする。
+                    // 値が変わったときだけ refreshState + emitChange（毎 tick は呼ばない）。
+                    //   cl3.linkState !== 'hostDead' は到達不能：gst==='waiting'/'playing' の時点で
+                    //   1020-1024行で hostDead なら setFailed('host-lost') で return しており、
+                    //   ここには到達しない。status==='waiting' なら cl3 !== null も常に真
+                    //   （netsession.ts statusString: waiting ⟺ client!==null && !inited）だが、
+                    //   型ガードとして cl3 !== null を残す。
+                    var cl3 = guest.client();
+                    var newPing = null;
+                    if (status === 'waiting' && cl3 !== null) {
+                        newPing = cl3.hostRtt;
+                    }
+                    if (newPing !== pingMs) {
+                        pingMs = newPing;
+                        refreshState();
+                        emitChange();
+                    }
                 }
             },
             // 5-11e-2: hasNewMatch()（createGuestLobby スコープのローカル関数）で新しい試合の有無を判定する。
@@ -1285,6 +1309,7 @@ LTS.netlobby = (function () {
                 releaseResources();
                 // failed のあとでも error は消さない（status のみ closed にする）
                 status = 'closed';
+                pingMs = null; // 段階5-12e-1b: destroy 後は pingMs を null にする
                 refreshState();
                 // destroy 後は onChange を呼ばない
             }

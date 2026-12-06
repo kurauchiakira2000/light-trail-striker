@@ -1113,7 +1113,180 @@ function makeHandSync(env) {
 
   ok(lwChecks > 0, '(LW) lobbyWatch グループで check が呼ばれた (count=' + lwChecks + ')');
 }
-// ---- 結果 ----
+
+// ---- (C) keepAlive ack / hostRtt（段階5-12e-1b）----
+{
+  var cChecks = 0;
+  function cCheck(cond, msg) { check(cond, msg); cChecks++; }
+
+  function makeCEnv() {
+    LTS.rng.setSource(mulberry32(500));
+    var hub = LTS.transport.createLoopbackHub();
+    var conn = hub.connect();
+    var sentAcks = [];
+    var origSend = conn.transport.send;
+    conn.transport.send = function (msg) {
+      if (msg.type === 'keepAliveAck') { sentAcks.push(msg.seq); }
+      origSend.call(conn.transport, msg);
+    };
+    var client = LTS.client.create({
+      transport: conn.transport,
+      sendAck: false,
+      extrapolate: false
+    });
+    client.yourIds = [0];
+    return { hub: hub, conn: conn, client: client, sentAcks: sentAcks };
+  }
+
+  function sendKeepAlive(env, seq, rtt) {
+    var msg = { type: 'keepAlive', seq: seq };
+    if (rtt !== undefined) { msg.rtt = rtt; }
+    env.hub.host.send(env.conn.peerId, msg);
+    env.hub.pump();
+    env.client.tick();
+    env.hub.pump();
+  }
+
+  // ==== C-1: keepAlive 受信で keepAliveAck を 1 通送る（3状態）====
+  {
+    // (a) init 前
+    {
+      var envA = makeCEnv();
+      sendKeepAlive(envA, 7);
+      cCheck(deepEqual(envA.sentAcks, [7]), '(C-1a) init 前 keepAliveAck seq=7 (送信=' + JSON.stringify(envA.sentAcks) + ')');
+      cCheck(envA.client.rejectedMsgs === 0, '(C-1a) init 前 rejectedMsgs===0');
+    }
+    // (b) init 後
+    {
+      var envB = makeCEnv();
+      envB.hub.host.send(envB.conn.peerId, {
+        type: 'init', version: '1.0.0',
+        players: [{ id: 0, name: 'CPU-1', colorIdx: 0, color: '#FF0055', isHuman: false }],
+        yourIds: [0], showPersonality: false
+      });
+      envB.hub.pump();
+      sendKeepAlive(envB, 3);
+      cCheck(deepEqual(envB.sentAcks, [3]), '(C-1b) init 後 keepAliveAck seq=3 (送信=' + JSON.stringify(envB.sentAcks) + ')');
+      cCheck(envB.client.hostRtt === null, '(C-1b) init 後 rttなし → hostRtt=null');
+    }
+    // (c) 試合終了後（ended）
+    {
+      var envC = makeCEnv();
+      envC.hub.host.send(envC.conn.peerId, {
+        type: 'init', version: '1.0.0',
+        players: [{ id: 0, name: 'CPU-1', colorIdx: 0, color: '#FF0055', isHuman: false }],
+        yourIds: [0], showPersonality: false
+      });
+      envC.hub.pump();
+      var endedSync = {
+        type: 'sync', cycle: 1, frame: 100, playFrame: 50, countFrame: 0,
+        phase: 'ended', ended: true, winnerId: null, full: true, players: [], events: []
+      };
+      envC.hub.host.send(envC.conn.peerId, endedSync);
+      envC.hub.pump();
+      envC.client.tick();
+      envC.hub.pump();
+      cCheck(envC.client.view.ended === true, '(C-1c) view.ended===true');
+      sendKeepAlive(envC, 11);
+      cCheck(deepEqual(envC.sentAcks, [11]), '(C-1c) 試合終了後 keepAliveAck seq=11 (送信=' + JSON.stringify(envC.sentAcks) + ')');
+    }
+    ok(cChecks > 0, '(C-1) keepAliveAck 送信チェック (count=' + cChecks + ')');
+  }
+
+  // ==== C-2: keepAlive 以外では keepAliveAck を送らない ====
+  {
+    var envD = makeCEnv();
+    // init してから非keepAliveメッセージを送る（inited でなければ sync は無視されるため）
+    envD.hub.host.send(envD.conn.peerId, {
+      type: 'init', version: '1.0.0',
+      players: [{ id: 0, name: 'CPU-1', colorIdx: 0, color: '#FF0055', isHuman: false }],
+      yourIds: [0], showPersonality: false
+    });
+    envD.hub.pump();
+    envD.hub.host.send(envD.conn.peerId, { type: 'sync', cycle: 1, frame: 0, playFrame: 0, countFrame: 0, phase: 'countdown', ended: false, winnerId: null, full: true, players: [], events: [] });
+    envD.hub.pump();
+    envD.hub.host.send(envD.conn.peerId, { type: 'startNotice', sec: 5 });
+    envD.hub.pump();
+    envD.hub.host.send(envD.conn.peerId, { type: 'roster', names: ['Alice'] });
+    envD.hub.pump();
+    envD.client.tick();
+    envD.hub.pump();
+    cCheck(deepEqual(envD.sentAcks, []), '(C-2) sync/startNotice/roster で keepAliveAck 未送信 (送信=' + JSON.stringify(envD.sentAcks) + ')');
+    cCheck(envD.client.rejectedMsgs === 0, '(C-2) rejectedMsgs===0');
+  }
+
+  // ==== C-3: transport.send 例外でも処理が続く ====
+  {
+    var envE = makeCEnv();
+    var throwOnAck = false;
+    var origSend2 = envE.conn.transport.send;
+    envE.conn.transport.send = function (msg) {
+      if (msg.type === 'keepAliveAck') {
+        envE.sentAcks.push(msg.seq);  // ack 試行を記録（二重カウント防止のため origSend2 は呼ばない）
+        if (throwOnAck) { throw new Error('send error'); }
+        return;
+      }
+      origSend2.call(envE.conn.transport, msg);
+    };
+    sendKeepAlive(envE, 5);
+    throwOnAck = true;
+    sendKeepAlive(envE, 6);
+    throwOnAck = false;
+    cCheck(envE.client.rejectedMsgs === 0, '(C-3) send例外後も rejectedMsgs===0 (実際=' + envE.client.rejectedMsgs + ')');
+    cCheck(envE.client.linkState === 'ok', '(C-3) send例外後も linkState=ok');
+    cCheck(deepEqual(envE.sentAcks, [5, 6]), '(C-3) 例外でも ack は試行されている (送信=' + JSON.stringify(envE.sentAcks) + ')');
+  }
+
+  // ==== C-4: hostRtt の保存 ====
+  {
+    var envF = makeCEnv();
+    sendKeepAlive(envF, 1, 40);
+    cCheck(envF.client.hostRtt === 40, '(C-4a) rtt=40 → hostRtt=40 (実際=' + envF.client.hostRtt + ')');
+    cCheck(deepEqual(envF.sentAcks, [1]), '(C-4a) keepAliveAck seq=1 送信');
+    sendKeepAlive(envF, 2, 0);
+    cCheck(envF.client.hostRtt === 0, '(C-4b) rtt=0 → hostRtt=0（null と区別） (実際=' + envF.client.hostRtt + ')');
+    cCheck(deepEqual(envF.sentAcks, [1, 2]), '(C-4b) keepAliveAck seq=2 送信');
+    sendKeepAlive(envF, 3);
+    cCheck(envF.client.hostRtt === null, '(C-4c) rttなし → hostRtt=null');
+    cCheck(deepEqual(envF.sentAcks, [1, 2, 3]), '(C-4c) keepAliveAck seq=3 送信');
+    var rejectedBeforeF = envF.client.rejectedMsgs;
+    envF.hub.host.send(envF.conn.peerId, { type: 'keepAlive', seq: 4, rtt: -1 });
+    envF.hub.pump();
+    envF.client.tick();
+    envF.hub.pump();
+    cCheck(envF.client.rejectedMsgs === rejectedBeforeF + 1, '(C-4d) 不正 rtt で rejectedMsgs +1 (実際=' + envF.client.rejectedMsgs + ')');
+    cCheck(envF.client.hostRtt === null, '(C-4d) 不正 rtt 後も hostRtt=null（更新されない）');
+    cCheck(deepEqual(envF.sentAcks, [1, 2, 3]), '(C-4d) 不正 rtt では keepAliveAck 未送信 (送信=' + JSON.stringify(envF.sentAcks) + ')');
+  }
+
+  // ==== C-5: ack 返信後も rejectedMsgs / linkState が変わらない ====
+  {
+    var envG = makeCEnv();
+    var rejectedBeforeG = envG.client.rejectedMsgs;
+    var linkBefore = envG.client.linkState;
+    sendKeepAlive(envG, 9);
+    cCheck(envG.client.rejectedMsgs === rejectedBeforeG, '(C-5) ack 後も rejectedMsgs 不変');
+    cCheck(envG.client.linkState === linkBefore, '(C-5) ack 後も linkState 不変');
+    cCheck(deepEqual(envG.sentAcks, [9]), '(C-5) keepAliveAck seq=9 送信');
+  }
+
+  // ==== C-6: init 前に keepAlive(rtt=40) → hostRtt===40 → init → hostRtt===null ====
+  {
+    var envH = makeCEnv();
+    sendKeepAlive(envH, 1, 40);
+    cCheck(envH.client.hostRtt === 40, '(C-6a) init 前 keepAlive(rtt=40) → hostRtt=40 (実際=' + envH.client.hostRtt + ')');
+    envH.hub.host.send(envH.conn.peerId, {
+      type: 'init', version: '1.0.0',
+      players: [{ id: 0, name: 'CPU-1', colorIdx: 0, color: '#FF0055', isHuman: false }],
+      yourIds: [0], showPersonality: false
+    });
+    envH.hub.pump();
+    cCheck(envH.client.inited === true, '(C-6b) init 受信 inited===true');
+    cCheck(envH.client.hostRtt === null, '(C-6b) init 後 hostRtt=null (実際=' + envH.client.hostRtt + ')');
+  }
+
+  ok(cChecks > 0, '(C) keepAlive ack/hostRtt グループで check が呼ばれた (count=' + cChecks + ')');
+}
 console.log('検証項目数=' + checks + ' 違反=' + violations);
 if (violations === 0) {
   console.log('✔ クライアント拡張OK');

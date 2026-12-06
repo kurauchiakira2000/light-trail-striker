@@ -3892,6 +3892,460 @@ countGroup('W-6 時計250000開始：待機直後は時計未進捗でも待機�
   gl.lobby.destroy();
 });
 
+// ============================================================
+// P-1〜P-6 段階5-12e-1b: ゲスト keepAlive ack / pingMs（ロビー状態）
+// ============================================================
+countGroup('P-1 waiting keepAlive rtt=40 で pingMs=40、rtt=60 で pingMs=60、onChange は最初の keepAlive 前後でちょうど +1', function () {
+  var clk = { v: 250000 };
+  var hostIdx = net.instances.length;
+  var hostLobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var roomId = hostLobby.state().roomId;
+  check(roomId !== null, 'P-1 host roomId 非 null');
+
+  var gl = createGuestLobby(roomId, clk, 'g0');
+  waitUntilWaiting(hostLobby, gl.lobby, clk, 200);
+  check(gl.lobby.state().status === 'waiting', 'P-1 ゲスト waiting (実際=' + gl.lobby.state().status + ')');
+
+  // ホスト→ゲストへ keepAlive(rtt=40) を直接送信。fakepeer.js より：FakePeer.connect(149行) で
+  // net._processConnect(295行) が呼ばれ、remote.incoming.push(remoteDc)(306行) で相手（ホスト）側の
+  // incoming にデータチャネルが追加される。よってゲストの接続は net.instances[hostIdx]（ホスト）
+  // の incoming[0] に入る（net.instances[length-1] はゲスト自身になり incoming[0] は undefined）。
+  var hostPeer = net.instances[hostIdx];
+  if (hostPeer === undefined) { check(false, 'P-1 ホスト Peer 特定失敗'); hostLobby.destroy(); gl.lobby.destroy(); return; }
+  var dc = hostPeer.incoming[0];
+  if (dc === undefined) { check(false, 'P-1 ホスト→ゲスト接続なし'); hostLobby.destroy(); gl.lobby.destroy(); return; }
+  dc.send(JSON.stringify({ type: 'keepAlive', seq: 1, rtt: 40 }));
+  pump();
+
+  // ゲストロビーを tick して pingMs を反映。最初の keepAlive で onChange がちょうど +1 になること。
+  var beforeFirst = gl.results.length;
+  gl.lobby.tick();
+  pump();
+  var s1 = gl.lobby.state();
+  check(s1.pingMs === 40, 'P-1 keepAlive(rtt=40) 後 pingMs=40 (実際=' + String(s1.pingMs) + ')');
+  check(gl.results.length === beforeFirst + 1, 'P-1 最初の keepAlive で onChange はちょうど +1 (before=' + beforeFirst + ' after=' + gl.results.length + ')');
+
+  // 同じ値の keepAlive(rtt=40) をもう一度送っても onChange は増えない
+  dc.send(JSON.stringify({ type: 'keepAlive', seq: 2, rtt: 40 }));
+  pump();
+  gl.lobby.tick();
+  pump();
+  var s2 = gl.lobby.state();
+  check(s2.pingMs === 40, 'P-1 同じ rtt 後も pingMs=40 (実際=' + String(s2.pingMs) + ')');
+  check(gl.results.length === beforeFirst + 1, 'P-1 同じ値で onChange 増なし (before=' + (beforeFirst + 1) + ' after=' + gl.results.length + ')');
+
+  // keepAlive(rtt=60) を送って tick → pingMs===60、onChange はちょうど +1
+  var onChangeBeforeSecond = gl.results.length;
+  dc.send(JSON.stringify({ type: 'keepAlive', seq: 3, rtt: 60 }));
+  pump();
+  gl.lobby.tick();
+  pump();
+  var s3 = gl.lobby.state();
+  check(s3.pingMs === 60, 'P-1 keepAlive(rtt=60) 後 pingMs=60 (実際=' + String(s3.pingMs) + ')');
+  check(gl.results.length === onChangeBeforeSecond + 1, 'P-1 rtt=60 への変化で onChange はちょうど +1 (before=' + onChangeBeforeSecond + ' after=' + gl.results.length + ')');
+
+  hostLobby.destroy();
+  gl.lobby.destroy();
+});
+
+countGroup('P-2 rtt なし keepAlive で pingMs=null に戻り onChange 増加', function () {
+  var clk = { v: 250000 };
+  var hostIdx = net.instances.length;
+  var hostLobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var roomId = hostLobby.state().roomId;
+
+  var gl = createGuestLobby(roomId, clk, 'g0');
+  waitUntilWaiting(hostLobby, gl.lobby, clk, 200);
+  check(gl.lobby.state().status === 'waiting', 'P-2 ゲスト waiting');
+
+  // まず rtt=40 を送る（ゲストの接続はホスト側の incoming[0] に入る: fakepeer.js 306行）
+  var hostPeer = net.instances[hostIdx];
+  if (hostPeer === undefined) { check(false, 'P-2 ホスト Peer 特定失敗'); hostLobby.destroy(); gl.lobby.destroy(); return; }
+  var dc = hostPeer.incoming[0];
+  if (dc === undefined) { check(false, 'P-2 ホスト→ゲスト接続なし'); hostLobby.destroy(); gl.lobby.destroy(); return; }
+  dc.send(JSON.stringify({ type: 'keepAlive', seq: 1, rtt: 40 }));
+  pump();
+  gl.lobby.tick();
+  pump();
+  check(gl.lobby.state().pingMs === 40, 'P-2 rtt=40 後 pingMs=40 (実際=' + String(gl.lobby.state().pingMs) + ')');
+  var onChangeCount1 = gl.results.length;
+
+  // rtt なし keepAlive を送る → pingMs=null に戻り onChange 増加
+  dc.send(JSON.stringify({ type: 'keepAlive', seq: 2 }));
+  pump();
+  gl.lobby.tick();
+  pump();
+  check(gl.lobby.state().pingMs === null, 'P-2 rtt なし後 pingMs=null (実際=' + String(gl.lobby.state().pingMs) + ')');
+  check(gl.results.length === onChangeCount1 + 1, 'P-2 onChange 増加 (before=' + onChangeCount1 + ' after=' + gl.results.length + ')');
+
+  hostLobby.destroy();
+  gl.lobby.destroy();
+});
+
+countGroup('P-3 connecting/joining/failed/closed/playing/hostDead で pingMs=null', function () {
+  // (a) connecting: 作成直後は pingMs=null
+  {
+    var clk = { v: 250000 };
+    var gl = LTS.netlobby.createGuestLobby({
+      roomCode: 'LTS-AAAA',
+      name: 'g0',
+      Peer: FakePeer,
+      now: function () { return clk.v; },
+      onChange: function () {},
+      onEvent: function () {}
+    });
+    check(gl.state().status === 'connecting', 'P-3a 直後 status=connecting (実際=' + gl.state().status + ')');
+    check(gl.state().pingMs === null, 'P-3a connecting pingMs=null (実際=' + String(gl.state().pingMs) + ')');
+    gl.destroy();
+  }
+  // (b) joining: welcome 前は pingMs=null
+  {
+    var clk = { v: 250000 };
+    var hostLobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var roomId = hostLobby.state().roomId;
+    var gl = createGuestLobby(roomId, clk, 'g0');
+    var reachedJoining = false;
+    for (var s = 0; s < 10; s++) {
+      step();
+      if (gl.lobby.state().status === 'joining') { reachedJoining = true; break; }
+    }
+    check(reachedJoining, 'P-3b joining に到達 (実際=' + gl.lobby.state().status + ')');
+    check(gl.lobby.state().pingMs === null, 'P-3b joining pingMs=null (実際=' + String(gl.lobby.state().pingMs) + ')');
+    hostLobby.destroy();
+    gl.lobby.destroy();
+  }
+  // (c) failed: 存在しない部屋
+  {
+    var clk = { v: 250000 };
+    var gl = createGuestLobby('LTS-AAAC', clk, 'g0');
+    var waited = 0;
+    while (gl.lobby.state().status !== 'failed' && waited < 100) {
+      pump();
+      gl.lobby.tick();
+      pump();
+      clk.v = clk.v + 33;
+      waited = waited + 1;
+    }
+    check(gl.lobby.state().status === 'failed', 'P-3c 存在しない部屋 status=failed');
+    check(gl.lobby.state().pingMs === null, 'P-3c failed pingMs=null (実際=' + String(gl.lobby.state().pingMs) + ')');
+    gl.lobby.destroy();
+  }
+  // (d) closed: destroy 後
+  {
+    var clk = { v: 250000 };
+    var hostLobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var roomId = hostLobby.state().roomId;
+    var gl = createGuestLobby(roomId, clk, 'g0');
+    waitUntilWaiting(hostLobby, gl.lobby, clk, 200);
+    gl.lobby.destroy();
+    check(gl.lobby.state().status === 'closed', 'P-3d destroy 後 status=closed (実際=' + gl.lobby.state().status + ')');
+    check(gl.lobby.state().pingMs === null, 'P-3d closed pingMs=null (実際=' + String(gl.lobby.state().pingMs) + ')');
+    hostLobby.destroy();
+  }
+  // (e) playing: 試合中は pingMs=null
+  {
+    var clk = { v: 250000 };
+    var hostLobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var roomId = hostLobby.state().roomId;
+    var gl = createGuestLobby(roomId, clk, 'g0');
+    waitUntilWaiting(hostLobby, gl.lobby, clk, 200);
+    var sess = hostLobby.start(makeSettings(3));
+    check(sess !== null, 'P-3e host start 成功');
+    var played = false;
+    var i = 0;
+    while (i < 200 && !played) {
+      pump();
+      hostLobby.tick();
+      pump();
+      sess.tick();
+      pump();
+      gl.lobby.tick();
+      pump();
+      clk.v = clk.v + 33;
+      i = i + 1;
+      if (gl.lobby.state().status === 'playing') { played = true; }
+    }
+    check(played === true, 'P-3e ゲスト status=playing (実際=' + gl.lobby.state().status + ')');
+    check(gl.lobby.state().pingMs === null, 'P-3e playing pingMs=null (実際=' + String(gl.lobby.state().pingMs) + ')');
+    sess.destroy();
+    hostLobby.destroy();
+    gl.lobby.destroy();
+  }
+  // (f) hostDead: waiting でホストの keepAlive(rtt=40) を受けて pingMs===40 後、ホストからの送信を
+  //       止めて時間だけ進めると status==='failed' && error==='host-lost' で pingMs===null に戻る
+  {
+    var clk = { v: 250000 };
+    var hostIdx = net.instances.length;
+    var hostLobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var roomId = hostLobby.state().roomId;
+    var gl = createGuestLobby(roomId, clk, 'g0');
+    waitUntilWaiting(hostLobby, gl.lobby, clk, 200);
+    check(gl.lobby.state().status === 'waiting', 'P-3f ゲスト waiting');
+
+    // ゲスト接続後でなければ hostPeer.incoming[0] はまだ存在しない（fakepeer.js 306行）
+    var hostPeer = net.instances[hostIdx];
+    if (hostPeer === undefined) { check(false, 'P-3f ホスト Peer 特定失敗'); hostLobby.destroy(); gl.lobby.destroy(); return; }
+    var dc = hostPeer.incoming[0];
+    if (dc === undefined) { check(false, 'P-3f ホスト→ゲスト接続なし'); hostLobby.destroy(); gl.lobby.destroy(); return; }
+
+    // ホストから keepAlive(rtt=40) を送り、ゲストロビーを tick して pingMs===40 を確認
+    dc.send(JSON.stringify({ type: 'keepAlive', seq: 1, rtt: 40 }));
+    pump();
+    gl.lobby.tick();
+    pump();
+    check(gl.lobby.state().pingMs === 40, 'P-3f keepAlive(rtt=40) 後 pingMs=40 (実際=' + String(gl.lobby.state().pingMs) + ')');
+
+    // ホストからの送信を止める（ホストは tick しない）。偽時計のみ前進させ、host-lost を待つ。
+    var t0 = clk.v;
+    var failed = false;
+    while (clk.v - t0 < 10100 && !failed) {
+      pump();
+      gl.lobby.tick();
+      pump();
+      clk.v = clk.v + 33;
+      if (gl.lobby.state().status === 'failed') { failed = true; }
+    }
+    var s = gl.lobby.state();
+    check(s.status === 'failed' && s.error === 'host-lost', 'P-3f hostDead 後 status=failed error=host-lost (実際=' + s.status + '/' + String(s.error) + ')');
+    check(s.pingMs === null, 'P-3f hostLost pingMs=null (実際=' + String(s.pingMs) + ')');
+
+    gl.lobby.destroy();
+    hostLobby.destroy();
+  }
+});
+
+countGroup('P-4 takeMatch→結果画面→returnToRoom 後に keepAlive(rtt) で pingMs 再出現', function () {
+  var clk = { v: 250000 };
+  var hostIdx = net.instances.length;
+  var hostLobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var roomId = hostLobby.state().roomId;
+
+  var gl = createGuestLobby(roomId, clk, 'g0');
+  waitUntilWaiting(hostLobby, gl.lobby, clk, 200);
+  check(gl.lobby.state().status === 'waiting', 'P-4 ゲスト waiting');
+
+  // ゲストの接続はホスト側の incoming[0] に入る: fakepeer.js 306行
+  var hostPeer = net.instances[hostIdx];
+  if (hostPeer === undefined) { check(false, 'P-4 ホスト Peer 特定失敗'); hostLobby.destroy(); gl.lobby.destroy(); return; }
+  var dc = hostPeer.incoming[0];
+  if (dc === undefined) { check(false, 'P-4 ホスト→ゲスト接続なし'); hostLobby.destroy(); gl.lobby.destroy(); return; }
+  dc.send(JSON.stringify({ type: 'keepAlive', seq: 1, rtt: 40 }));
+  pump();
+  gl.lobby.tick();
+  pump();
+  check(gl.lobby.state().pingMs === 40, 'P-4 試合前 pingMs=40 (実際=' + String(gl.lobby.state().pingMs) + ')');
+
+  var sess = hostLobby.start(makeSettings(3));
+  check(sess !== null, 'P-4 host start 成功');
+  var played = false;
+  var i = 0;
+  while (i < 200 && !played) {
+    pump();
+    hostLobby.tick();
+    pump();
+    sess.tick();
+    pump();
+    gl.lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    i = i + 1;
+    if (gl.lobby.state().status === 'playing') { played = true; }
+  }
+  check(played === true, 'P-4 ゲスト status=playing (実際=' + gl.lobby.state().status + ')');
+
+  var handle = gl.lobby.takeMatch(function () { return 0; });
+  check(handle !== null, 'P-4 takeMatch 非 null');
+
+  var endedSync = {
+    type: 'sync', cycle: 1, frame: 100, playFrame: 50, countFrame: 0,
+    phase: 'ended', ended: true, winnerId: null, full: true, players: [], events: []
+  };
+  dc.send(JSON.stringify(endedSync));
+  pump();
+  gl.lobby.tick();
+  pump();
+  // takeMatch 後の結果画面状態：pingMs は null のままであること
+  check(gl.lobby.state().status === 'playing', 'P-4 終了後も status=playing (結果画面) (実際=' + gl.lobby.state().status + ')');
+  check(gl.lobby.state().pingMs === null, 'P-4 takeMatch 後（結果画面）pingMs=null (実際=' + String(gl.lobby.state().pingMs) + ')');
+
+  var ret = gl.lobby.returnToRoom();
+  check(ret === true, 'P-4 returnToRoom 成功');
+  check(gl.lobby.state().status === 'waiting', 'P-4 returnToRoom 後 status=waiting (実際=' + gl.lobby.state().status + ')');
+  check(gl.lobby.state().pingMs === null, 'P-4 returnToRoom 後 pingMs=null (実際=' + String(gl.lobby.state().pingMs) + ')');
+
+  dc.send(JSON.stringify({ type: 'keepAlive', seq: 3, rtt: 50 }));
+  pump();
+  gl.lobby.tick();
+  pump();
+  check(gl.lobby.state().pingMs === 50, 'P-4 returnToRoom 後 keepAlive(rtt=50) で pingMs=50 (実際=' + String(gl.lobby.state().pingMs) + ')');
+
+  handle.destroy();
+  sess.destroy();
+  hostLobby.destroy();
+  gl.lobby.destroy();
+});
+
+countGroup('P-5 destroy 後に tick しても例外なし、pingMs は null のまま', function () {
+  var clk = { v: 250000 };
+  var hostIdx = net.instances.length;
+  var hostLobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var roomId = hostLobby.state().roomId;
+
+  var gl = createGuestLobby(roomId, clk, 'g0');
+  waitUntilWaiting(hostLobby, gl.lobby, clk, 200);
+  check(gl.lobby.state().status === 'waiting', 'P-5 ゲスト waiting');
+
+  // ゲストの接続はホスト側の incoming[0] に入る: fakepeer.js 306行
+  var hostPeer = net.instances[hostIdx];
+  if (hostPeer === undefined) { check(false, 'P-5 ホスト Peer 特定失敗'); hostLobby.destroy(); gl.lobby.destroy(); return; }
+  var dc = hostPeer.incoming[0];
+  if (dc === undefined) { check(false, 'P-5 ホスト→ゲスト接続なし'); hostLobby.destroy(); gl.lobby.destroy(); return; }
+  dc.send(JSON.stringify({ type: 'keepAlive', seq: 1, rtt: 40 }));
+  pump();
+  gl.lobby.tick();
+  pump();
+  check(gl.lobby.state().pingMs === 40, 'P-5 destroy 前 pingMs=40 (実際=' + String(gl.lobby.state().pingMs) + ')');
+
+  gl.lobby.destroy();
+  check(gl.lobby.state().status === 'closed', 'P-5 destroy 後 status=closed (実際=' + gl.lobby.state().status + ')');
+
+  var ex = null;
+  try {
+    for (var k = 0; k < 5; k++) {
+      pump();
+      gl.lobby.tick();
+      pump();
+      clk.v = clk.v + 33;
+    }
+  } catch (e) { ex = e; }
+  check(ex === null, 'P-5 destroy 後 tick 例外なし (実際=' + (ex ? String(ex) : 'なし') + ')');
+  check(gl.lobby.state().pingMs === null, 'P-5 destroy 後 pingMs=null (実際=' + String(gl.lobby.state().pingMs) + ')');
+
+  hostLobby.destroy();
+});
+
+countGroup('P-6 playing 中および結果画面では keepAlive(rtt) が来ても pingMs===null', function () {
+  var clk = { v: 250000 };
+  var hostIdx = net.instances.length;
+  var hostLobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var roomId = hostLobby.state().roomId;
+
+  var gl = createGuestLobby(roomId, clk, 'g0');
+  waitUntilWaiting(hostLobby, gl.lobby, clk, 200);
+  check(gl.lobby.state().status === 'waiting', 'P-6 ゲスト waiting');
+
+  var sess = hostLobby.start(makeSettings(3));
+  check(sess !== null, 'P-6 host start 成功');
+  var played = false;
+  var i = 0;
+  while (i < 200 && !played) {
+    pump();
+    hostLobby.tick();
+    pump();
+    sess.tick();
+    pump();
+    gl.lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    i = i + 1;
+    if (gl.lobby.state().status === 'playing') { played = true; }
+  }
+  check(played === true, 'P-6 ゲスト status=playing (実際=' + gl.lobby.state().status + ')');
+
+  // ゲストの接続はホスト側の incoming[0] に入る: fakepeer.js 306行
+  var hostPeer = net.instances[hostIdx];
+  if (hostPeer === undefined) { check(false, 'P-6 ホスト Peer 特定失敗'); sess.destroy(); hostLobby.destroy(); gl.lobby.destroy(); return; }
+  var dc = hostPeer.incoming[0];
+  if (dc === undefined) { check(false, 'P-6 ホスト→ゲスト接続なし'); sess.destroy(); hostLobby.destroy(); gl.lobby.destroy(); return; }
+
+  // (i) takeMatch 前の playing（試合中）：keepAlive(rtt=40) を送っても pingMs===null
+  dc.send(JSON.stringify({ type: 'keepAlive', seq: 1, rtt: 40 }));
+  pump();
+  gl.lobby.tick();
+  pump();
+  check(gl.lobby.state().status === 'playing', 'P-6 (i) 送信後も status=playing (実際=' + gl.lobby.state().status + ')');
+  check(gl.lobby.state().pingMs === null, 'P-6 (i) playing 中 keepAlive(rtt=40) でも pingMs=null (実際=' + String(gl.lobby.state().pingMs) + ')');
+
+  // (ii) 結果画面（takeMatch なし、終了 sync 後）：keepAlive(rtt=40) → pingMs===null
+  var endedSync = {
+    type: 'sync', cycle: 1, frame: 100, playFrame: 50, countFrame: 0,
+    phase: 'ended', ended: true, winnerId: null, full: true, players: [], events: []
+  };
+  dc.send(JSON.stringify(endedSync));
+  pump();
+  gl.lobby.tick();
+  pump();
+  check(gl.lobby.state().status === 'playing', 'P-6 (ii) 結果画面 status=playing (実際=' + gl.lobby.state().status + ')');
+  check(gl.lobby.state().pingMs === null, 'P-6 (ii) 結果画面 pingMs=null (実際=' + String(gl.lobby.state().pingMs) + ')');
+
+  sess.destroy();
+  hostLobby.destroy();
+  gl.lobby.destroy();
+});
+
 console.log('検証項目数=' + checked + ' 違反=' + violations);
 if (violations === 0) {
   console.log('✔ netguestlobby OK');
