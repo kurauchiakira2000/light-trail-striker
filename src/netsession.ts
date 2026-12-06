@@ -239,26 +239,26 @@ LTS.netsession = (function () {
 
       if (r.ok) {
         // welcome 受信：この関数の中で同期的に LTS.client を作成（init の取りこぼし防止）
-        const onEventCb = opts.onEvent;
-        const onLinkChangeCb = opts.onLinkChange;
-        const onKickedMatchEndCb = opts.onKickedMatchEnd;
-        const onHostLostCb = opts.onHostLost;
-        const onLobbyMessageCb = opts.onLobbyMessage;
+        var onEventCb = opts.onEvent;
+        var onLinkChangeCb = opts.onLinkChange;
+        var onKickedMatchEndCb = opts.onKickedMatchEnd;
+        var onHostLostCb = opts.onHostLost;
+        var onLobbyMessageCb = opts.onLobbyMessage;
 
         var wrappedOnEvent = onEventCb !== undefined
-          ? function (ev: LTS.GameEvent, frame: number): void { if (!destroyed) onEventCb(ev, frame); }
+          ? function (ev: LTS.GameEvent, frame: number): void { if (!destroyed) { var f = onEventCb; if (f) f(ev, frame); } }
           : undefined;
         var wrappedOnLinkChange = onLinkChangeCb !== undefined
-          ? function (s: LTS.LinkState): void { if (!destroyed) onLinkChangeCb(s); }
+          ? function (s: LTS.LinkState): void { if (!destroyed) { var f = onLinkChangeCb; if (f) f(s); } }
           : undefined;
         var wrappedOnKickedMatchEnd = onKickedMatchEndCb !== undefined
-          ? function (): void { if (!destroyed) onKickedMatchEndCb(); }
+          ? function (): void { if (!destroyed) { var f = onKickedMatchEndCb; if (f) f(); } }
           : undefined;
         var wrappedOnHostLost = onHostLostCb !== undefined
-          ? function (): void { if (!destroyed) onHostLostCb(); }
+          ? function (): void { if (!destroyed) { var f = onHostLostCb; if (f) f(); } }
           : undefined;
         var wrappedOnLobbyMessage = onLobbyMessageCb !== undefined
-          ? function (msg: { type: 'startNotice'; sec: number } | { type: 'roster'; names: string[] }): void { if (!destroyed) onLobbyMessageCb(msg); }
+          ? function (msg: { type: 'startNotice'; sec: number } | { type: 'roster'; names: string[] }): void { if (!destroyed) { var f = onLobbyMessageCb; if (f) f(msg); } }
           : undefined;
 
         var clientOpts: LTS.ClientOptions = {

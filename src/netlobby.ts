@@ -75,7 +75,6 @@ LTS.netlobby = (function () {
     var sigNextAt: number = 0;           // 次の再接続試行時刻(ms)
     var sigInFlight: boolean = false;    // 再接続試行中か
     var sigStartedAt: number = 0;        // 現在の試行の開始時刻(ms)
-    var noticeSec: number; // 5-11d-3: 開始予告秒数（上記オプション処理で 5 または opts.noticeSec を代入済み）
     var pendingSettings: any | null = null; // 5-11d-3: requestStart で保持した設定（launch までの間不変）
     var startAt: number = 0; // 5-11d-3: 開始予定時刻(ms)＝now() + noticeSec*1000
     var notifiedPeers: { [peerId: number]: boolean } = {}; // 5-11d-3: startNotice を送信済みのゲスト peerId
@@ -1057,7 +1056,7 @@ LTS.netlobby = (function () {
           // waiting のときだけ client.hostRtt を出し、それ以外や hostDead では null にする。
           // 値が変わったときだけ refreshState + emitChange（毎 tick は呼ばない）。
           //   cl3.linkState !== 'hostDead' は到達不能：gst==='waiting'/'playing' の時点で
-          //   1020-1024行で hostDead なら setFailed('host-lost') で return しており、
+          //   waiting/playing の分岐で hostDead なら setFailed('host-lost') で return しており、
           //   ここには到達しない。status==='waiting' なら cl3 !== null も常に真
           //   （netsession.ts statusString: waiting ⟺ client!==null && !inited）だが、
           //   型ガードとして cl3 !== null を残す。

@@ -511,7 +511,7 @@ LTS.main = (function () {
       shownLink = 'ok';
       guestTaken = false;
       var gl = guestLobby;
-      var kept = gl.returnToRoom();
+      kept = gl.returnToRoom();
       if (!kept) {
         disposeGuest();
       }

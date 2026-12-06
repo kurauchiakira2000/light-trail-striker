@@ -95,7 +95,7 @@ LTS.netjoin = (function () {
         stats.ignored++;
         return;
       }
-      var r = LTS.validate.checkUp(msg, bytes);
+      r = LTS.validate.checkUp(msg, bytes);
       if (!r.ok) {
         if (r.reason === 'bad_version') {
           reject(peerId, rec, 'version');

@@ -161,18 +161,18 @@ LTS.netutil = (function () {
 
   // (12) 試合中の自分のスロットの ping からバーの本数を決める（描画しない場合は null）。
   // number でない / NaN / Infinity → null。-2（応答なし）→ 0（空のバーだけ描く）。
-  // -2 以外の負の数 → null（対象外。描かない）。有限の 0 以上は pingBars(Math.round(ping)) に委譲（0ms は 4）。
+  // -2 以外の負の数 → null（対象外。描かない）。有限の 0 以上は pingBars(ping) に委譲（0ms は 4）。pingBars 内部で Math.round するためここでの丸めは不要。
   function matchPingBars(ping: number | null | undefined): 0 | 1 | 2 | 3 | 4 | null {
     if (typeof ping !== 'number') return null;
     if (!isFinite(ping)) return null;
     if (ping === -2) return 0;
     if (ping < 0) return null;
-    return pingBars(Math.round(ping));
+    return pingBars(ping);
   }
 
   // (13) 試合中のゲスト自スロットの ping バー表示判断。
   // kind が 'guest' でなく、ended === true、または linkState !== 'ok' のときは null（描かない）。
-  // pings が配列でない、playerId が整数でない、または範囲外でも null。
+  // pings が配列でない、playerId が整数でない、または pings[playerId] が undefined（範囲外）でも null。
   // それ以外は matchPingBars(pings[playerId]) を返す（0..4 または null）。
   function matchPingBarsFor(kind: string, ended: boolean, linkState: string, pings: number[], playerId: number): 0 | 1 | 2 | 3 | 4 | null {
     if (kind !== 'guest') return null;
@@ -180,7 +180,6 @@ LTS.netutil = (function () {
     if (linkState !== 'ok') return null;
     if (!Array.isArray(pings)) return null;
     if (!Number.isInteger(playerId)) return null;
-    if (playerId < 0 || playerId >= pings.length) return null;
     return matchPingBars(pings[playerId]);
   }
 
