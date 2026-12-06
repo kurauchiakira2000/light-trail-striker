@@ -3500,6 +3500,7 @@ countGroup('W-1 控室：keepAlive ありで120秒待機、blackhole後10秒でh
   // heartbeat を呼び続けて 120 秒進めても waiting のまま
   var t0 = clk.v;
   var i = 0;
+  var w1FirstFail = null;
   while (clk.v - t0 < 120 * 1000) {
     hostLobby.heartbeat();
     pump();
@@ -3509,8 +3510,11 @@ countGroup('W-1 控室：keepAlive ありで120秒待機、blackhole後10秒でh
     pump();
     clk.v = clk.v + 33;
     i = i + 1;
-    check(gl.lobby.state().status === 'waiting', 'W-1 待機中 status=waiting (i=' + i + ')');
+    if (w1FirstFail === null && gl.lobby.state().status !== 'waiting') {
+      w1FirstFail = { i: i, clk: clk.v, status: gl.lobby.state().status };
+    }
   }
+  check(w1FirstFail === null, 'W-1 待機中全ステップ status=waiting (失敗=' + (w1FirstFail ? 'i=' + w1FirstFail.i + ' clk.v=' + w1FirstFail.clk + ' status=' + w1FirstFail.status : 'なし') + ')');
 
   // 最後に1回 heartbeat を送って lastAnyAt を最新にする（loop の最後の heartbeat から最大1秒のズレを吸収）
   clk.v = clk.v + 1000;
@@ -3596,6 +3600,7 @@ countGroup('W-2 1試合目終了後控室：keepAlive ありで120秒待機、bl
           // heartbeat を呼び続けて 120 秒進めても waiting のまま
           var t0 = clk.v;
           var i = 0;
+          var w2FirstFail = null;
           while (clk.v - t0 < 120 * 1000) {
             hostLobby.heartbeat();
             pump();
@@ -3605,8 +3610,11 @@ countGroup('W-2 1試合目終了後控室：keepAlive ありで120秒待機、bl
             pump();
             clk.v = clk.v + 33;
             i = i + 1;
-            check(gl.lobby.state().status === 'waiting', 'W-2 待機中 status=waiting (i=' + i + ')');
+            if (w2FirstFail === null && gl.lobby.state().status !== 'waiting') {
+              w2FirstFail = { i: i, clk: clk.v, status: gl.lobby.state().status };
+            }
           }
+          check(w2FirstFail === null, 'W-2 待機中全ステップ status=waiting (失敗=' + (w2FirstFail ? 'i=' + w2FirstFail.i + ' clk.v=' + w2FirstFail.clk + ' status=' + w2FirstFail.status : 'なし') + ')');
 
           // 最後に1回 heartbeat を送って lastAnyAt を最新にする
           clk.v = clk.v + 1000;
@@ -3723,7 +3731,7 @@ countGroup('W-3 1試合目終了後結果画面：blackhole後10秒でhostDead�
           sess.destroy();
           hostLobby.destroy();
           handle.destroy();
-          handle.destroy();
+          // handle.destroy() は2回目不要（すでに破棄済み）
         }
       }
     }
@@ -3731,7 +3739,7 @@ countGroup('W-3 1試合目終了後結果画面：blackhole後10秒でhostDead�
   }
 });
 
-countGroup('W-4 heartbeat なしで控室ゲストは10秒でhost-lost', function () {
+countGroup('W-4 heartbeat なしで控室ゲストは約16秒でhost-lost', function () {
   var clk = { v: 250000 };
   var hostLobby = LTS.netlobby.createHostLobby({
     maxGuests: 2,
@@ -3865,16 +3873,21 @@ countGroup('W-6 時計250000開始：待機直後は時計未進捗でも待機�
   check(gl.lobby.state().status === 'waiting', 'W-6 ゲスト waiting (実際=' + gl.lobby.state().status + ' steps=' + steps + ')');
 
   // 時計を進めずに 50 回 tick しても waiting のまま
+  var w6FirstFail1 = null;
   for (var i = 0; i < 50; i++) {
     pump();
     gl.lobby.tick();
     pump();
-    check(gl.lobby.state().status === 'waiting', 'W-6 時計未進捗 ' + (i + 1) + 'tick後 status=waiting (実際=' + gl.lobby.state().status + ')');
+    if (w6FirstFail1 === null && gl.lobby.state().status !== 'waiting') {
+      w6FirstFail1 = { i: i + 1, status: gl.lobby.state().status };
+    }
   }
+  check(w6FirstFail1 === null, 'W-6 時計未進捗 50tick 全ステップ status=waiting (失敗=' + (w6FirstFail1 ? 'tick=' + w6FirstFail1.i + ' status=' + w6FirstFail1.status : 'なし') + ')');
 
   // ホストが 1 秒ごとに heartbeat を呼び、30 秒進めても waiting のまま
   var t0 = clk.v;
   var heartbeatCount = 0;
+  var w6FirstFail2 = null;
   while (clk.v - t0 < 30 * 1000) {
     hostLobby.heartbeat();
     heartbeatCount = heartbeatCount + 1;
@@ -3884,8 +3897,11 @@ countGroup('W-6 時計250000開始：待機直後は時計未進捗でも待機�
     gl.lobby.tick();
     pump();
     clk.v = clk.v + 33;
-    check(gl.lobby.state().status === 'waiting', 'W-6 heartbeat継続中 status=waiting (clk.v=' + clk.v + ')');
+    if (w6FirstFail2 === null && gl.lobby.state().status !== 'waiting') {
+      w6FirstFail2 = { clk: clk.v, status: gl.lobby.state().status };
+    }
   }
+  check(w6FirstFail2 === null, 'W-6 heartbeat継続中全ステップ status=waiting (失敗=' + (w6FirstFail2 ? 'clk.v=' + w6FirstFail2.clk + ' status=' + w6FirstFail2.status : 'なし') + ')');
   check(heartbeatCount >= 1, 'W-6 heartbeat が呼ばれた (count=' + heartbeatCount + ')');
 
   hostLobby.destroy();
