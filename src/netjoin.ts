@@ -79,6 +79,18 @@ LTS.netjoin = (function () {
         }
         return;
       }
+      // 段階5-12e-1a: 受理済みゲストからの keepAliveAck を onKeepAliveAck に渡す（inRoom の流儀に合わせる）
+      if (typeof msg === 'object' && msg !== null && !Array.isArray(msg) && m.type === 'keepAliveAck') {
+        if (rec.state === 'accepted' && typeof opts.onKeepAliveAck === 'function') {
+          var seq = m.seq;
+          if (typeof seq === 'number' && Number.isInteger(seq)) {
+            try { opts.onKeepAliveAck(peerId, seq); } catch (e) {}
+            return;
+          }
+        }
+        stats.ignored++;
+        return;
+      }
       if (typeof msg !== 'object' || msg === null || Array.isArray(msg) || typeof m.type !== 'string' || m.type !== 'hello') {
         stats.ignored++;
         return;

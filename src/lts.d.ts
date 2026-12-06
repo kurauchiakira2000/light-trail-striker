@@ -128,6 +128,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     WAIT_HOLD_INTERVAL_FRAMES: number;       // ホスト待機中に健全なピアへ hold を送る間隔(frame)
     KEEPALIVE_INTERVAL_SEC: number;          // 部屋およびキック後ピアへの生存確認の周期(秒)
     ROOM_KICK_SEC: number;                   // 部屋: 生存確認の応答が滞ったゲストをキックする秒数(秒)
+    LOBBY_PING_STALE_SEC: number;            // 段階5-12e-1a: 控室での直近 ack からこの秒数を超えると keepAlive に rtt を載せない(秒)
     SIGNALING_RETRY_DELAYS_SEC: number[];    // 5-12d-2: シグナリング切断後の再接続試行間隔(秒)。n 回目は delays[n-1]、最大 delays.length 回
     SIGNALING_ATTEMPT_TIMEOUT_SEC: number;   // 5-12d-2: 再接続試行のタイムアウト(秒)
     VANISH_NOTICE_SEC: number;               // 「{名前}消失」の表示時間(秒)
@@ -216,7 +217,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     | { type: 'syncOk'; cycle: number; input: RelInput; lens?: { pathLen: number; spinLen: number }[] }
     | { type: 'readyCheck'; matchId: string }
     | { type: 'ready'; matchId: string }
-    | { type: 'keepAlive'; seq: number }
+    | { type: 'keepAlive'; seq: number; rtt?: number }
     | { type: 'keepAliveAck'; seq: number }
     | { type: 'hold'; cycle: number }
     | { type: 'resync' }
@@ -645,6 +646,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     onAccept?: (info: JoinGuestInfo) => void;
     onLeave?: (info: JoinGuestInfo) => void; // 受理済みのゲストが切断された
     onInRoom?: (peerId: number) => void;    // ゲストの inRoom 受信通知（控室にいる間）
+    onKeepAliveAck?: (peerId: number, seq: number) => void;  // 段階5-12e-1a: ゲストからの keepAliveAck 受信通知（受理済みのみ）
   }
   interface HostJoin {
     tick(): void;

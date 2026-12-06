@@ -292,6 +292,12 @@ LTS.validate = (function () {
     }
     if (t === 'keepAlive') {
       if (!isInteger(m.seq as number)) return { ok: false, reason: 'bad_seq' };
+      // 段階5-12e-1a: rtt があるときは、有限の数で 0 以上の整数でなければ拒否する
+      if (m.rtt !== undefined) {
+        if (!isFiniteInt(m.rtt as number) || (m.rtt as number) < 0) {
+          return { ok: false, reason: 'bad_rtt' };
+        }
+      }
       return { ok: true, reason: '' };
     }
     if (t === 'readyCheck') {

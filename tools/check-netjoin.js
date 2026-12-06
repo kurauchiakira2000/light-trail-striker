@@ -44,6 +44,14 @@ function newEnv(opts) {
   var leaves = [];
   var guests = [];
   var connectCount = 0;
+  var keepAliveAcks = [];
+  // onKeepAliveAck 未指定時は記録用の既定コールバックを設定。noKeepAliveAck===true で未指定（undefined）を再現。
+  var onKeepAliveAckCb;
+  if (opts && opts.noKeepAliveAck === true) {
+    onKeepAliveAckCb = undefined;
+  } else {
+    onKeepAliveAckCb = (opts && opts.onKeepAliveAck) || function (peerId, seq) { keepAliveAcks.push({ peerId: peerId, seq: seq }); };
+  }
   var join = LTS.netjoin.createHost({
     transport: hostT,
     version: (opts && opts.version) || '1.0.0',
@@ -52,11 +60,13 @@ function newEnv(opts) {
     kick: function (peerId) { kicks.push(peerId); hostT.closePeer(peerId); },
     onAccept: function (info) { accepts.push(info); },
     onLeave: function (info) { leaves.push(info); },
-    onInRoom: (opts && opts.onInRoom) || undefined
+    onInRoom: (opts && opts.onInRoom) || undefined,
+    onKeepAliveAck: onKeepAliveAckCb
   });
   return {
     ml: ml, hostT: hostT, clk: clk, kicks: kicks, accepts: accepts,
-    leaves: leaves, join: join, guests: guests, connectCount: connectCount
+    leaves: leaves, join: join, guests: guests, connectCount: connectCount,
+    keepAliveAcks: keepAliveAcks
   };
 }
 
@@ -829,6 +839,77 @@ countGroup('K-6 巨大フィールド付き inRoom (MAX_MSG_BYTES_UP 超)', func
   check(join.stats().invalid === invalidBefore + 1, 'K-6 stats().invalid が 1 増える (実際=' + join.stats().invalid + ')');
   check(join.stats().ignored === ignoredBefore, 'K-6 stats().ignored 増えない');
   check(kicks.length === 0, 'K-6 kick は呼ばれない');
+});
+
+// ============================================================
+// M keepAliveAck（段階5-12e-1a：netjoin.ts の onKeepAliveAck 受け口）
+// ============================================================
+
+countGroup('M-1 受理済みピアの keepAliveAck で onKeepAliveAck が呼ばれる', function () {
+  var env = newEnv();
+  var g1 = connectGuest(env, '1.0.0', 'abc');
+  step(env, 1);
+  check(env.join.accepted().length === 1, 'M-1 受理済みであること');
+  check(env.keepAliveAcks.length === 0, 'M-1 ack 前は呼ばれていない (実際=' + env.keepAliveAcks.length + '回)');
+
+  env.ml.hostEnd(g1.index).emitData(JSON.stringify({ type: 'keepAliveAck', seq: 7 }));
+  step(env, 1);
+
+  check(env.keepAliveAcks.length === 1, 'M-1 onKeepAliveAck が 1 回呼ばれる (実際=' + env.keepAliveAcks.length + '回)');
+  check(env.keepAliveAcks.length > 0, 'M-1 空振り防止(keepAliveAcks)');
+  check(env.keepAliveAcks[0].peerId === 1 && env.keepAliveAcks[0].seq === 7, 'M-1 引数 peerId=1,seq=7 (実際=' + JSON.stringify(env.keepAliveAcks[0]) + ')');
+  check(env.join.stats().ignored === 0, 'M-1 stats().ignored が増えない (実際=' + env.join.stats().ignored + ')');
+  check(env.kicks.length === 0, 'M-1 kicks が空であること');
+});
+
+countGroup('M-2 未受理ピアの keepAliveAck は呼ばれず ignored++', function () {
+  var env = newEnv();
+  var conn = env.ml.connect();
+  var index = env.connectCount;
+  env.connectCount++;
+
+  var ignoredBefore = env.join.stats().ignored;
+  env.ml.hostEnd(index).emitData(JSON.stringify({ type: 'keepAliveAck', seq: 3 }));
+  step(env, 1);
+
+  check(env.keepAliveAcks.length === 0, 'M-2 未受理では onKeepAliveAck が呼ばれない');
+  check(env.join.stats().ignored === ignoredBefore + 1, 'M-2 stats().ignored が 1 増える (実際=' + env.join.stats().ignored + ')');
+  check(env.join.accepted().length === 0, 'M-2 accepted() が空であること');
+  check(env.kicks.length === 0, 'M-2 kicks が空であること');
+});
+
+countGroup('M-3 seq 不正（非整数）の keepAliveAck は呼ばれず ignored++', function () {
+  var env = newEnv();
+  var g1 = connectGuest(env, '1.0.0', 'abc');
+  step(env, 1);
+  check(env.join.accepted().length === 1, 'M-3 受理済みであること');
+
+  var ignoredBefore = env.join.stats().ignored;
+  env.ml.hostEnd(g1.index).emitData(JSON.stringify({ type: 'keepAliveAck', seq: 'x' }));
+  step(env, 1);
+
+  check(env.keepAliveAcks.length === 0, 'M-3 seq 不正では onKeepAliveAck が呼ばれない');
+  check(env.join.stats().ignored === ignoredBefore + 1, 'M-3 stats().ignored が 1 増える (実際=' + env.join.stats().ignored + ')');
+  check(env.kicks.length === 0, 'M-3 kicks が空であること');
+});
+
+countGroup('M-4 onKeepAliveAck 未指定時は ignored になり例外を出さない', function () {
+  var env = newEnv({ noKeepAliveAck: true });
+  var g1 = connectGuest(env, '1.0.0', 'abc');
+  step(env, 1);
+  check(env.join.accepted().length === 1, 'M-4 受理済みであること');
+
+  var ignoredBefore = env.join.stats().ignored;
+  var threw = false;
+  try {
+    env.ml.hostEnd(g1.index).emitData(JSON.stringify({ type: 'keepAliveAck', seq: 5 }));
+    step(env, 1);
+  } catch (e) {
+    threw = true;
+  }
+  check(threw === false, 'M-4 例外を出さない');
+  check(env.join.stats().ignored === ignoredBefore + 1, 'M-4 stats().ignored が 1 増える (実際=' + env.join.stats().ignored + ')');
+  check(env.kicks.length === 0, 'M-4 kicks が空であること');
 });
 
 // ============================================================

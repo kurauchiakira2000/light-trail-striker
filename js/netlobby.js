@@ -59,6 +59,11 @@ LTS.netlobby = (function () {
         // 5-12g-1: ホストから全ゲストへの定期 keepAlive 送信用。now() 基準の偽時計でも動作する。
         var keepAliveSeq = 0; // keepAlive の連番（単調増加）
         var lastKeepAliveAt = null; // 前回送信時刻(ms)。null ＝ 未送信
+        // 段階5-12e-1a: RTT 測定用状態
+        var keepAliveSendTimes = {}; // seq → 送信時刻(ms)（直近最大 8 件）
+        var sendTimesOrder = []; // keepAliveSendTimes のキーを古い順に保持
+        var rttAveragers = {}; // ゲスト peerId ごとの RTT 移動平均
+        var lastAckAt = {}; // ゲスト peerId ごとの最後の ack 受信時刻(ms)
         // 5-12d-2: シグナリング切断後の再接続状態
         var sigLost = false; // シグナリング切断中か（status は変わらない）
         var sigAttempts = 0; // 失敗した再接続試行の回数
@@ -142,6 +147,39 @@ LTS.netlobby = (function () {
                 },
                 // 5-11g-2: ゲストの inRoom 受信で控室フラグを立てる（控室・試合中どちらでも受理済みゲストから受け取る）
                 onInRoom: function (peerId) { markInRoom(peerId); },
+                // 段階5-12e-1a: ゲストからの keepAliveAck を受け取り、RTT サンプルを記録する
+                onKeepAliveAck: function (peerId, seq) {
+                    if (destroyed) {
+                        return;
+                    }
+                    var found = false;
+                    var k = 0;
+                    while (k < guests.length) {
+                        if (guests[k].peerId === peerId) {
+                            found = true;
+                            break;
+                        }
+                        k = k + 1;
+                    }
+                    if (!found) {
+                        return;
+                    }
+                    var sendTime = keepAliveSendTimes[seq];
+                    if (sendTime === undefined) {
+                        return;
+                    }
+                    var sample = now() - sendTime;
+                    if (sample < 0) {
+                        sample = 0;
+                    }
+                    var av = rttAveragers[peerId];
+                    if (av === undefined) {
+                        av = LTS.netutil.createRttAverager(C.PING_WINDOW);
+                        rttAveragers[peerId] = av;
+                    }
+                    av.add(sample);
+                    lastAckAt[peerId] = now();
+                },
                 onAccept: function (info) {
                     if (destroyed) {
                         return;
@@ -644,6 +682,7 @@ LTS.netlobby = (function () {
                 }
             },
             // 5-12g-1: 全ゲストへ {type:'keepAlive', seq} を 1 秒間隔で送る。
+            // 段階5-12e-1a: 全ゲストに同じ seq で送り、そのゲストの直近 RTT 平均が得られ鮮度以内なら rtt を載せる。
             // destroyed / 対象外の status / peerT なし / 間隔未達 は何もしない（例外を投げない）。
             // tick() からは呼ばず、main.ts の loop / setInterval から呼び出す。
             heartbeat: function () {
@@ -662,11 +701,42 @@ LTS.netlobby = (function () {
                 }
                 lastKeepAliveAt = t;
                 keepAliveSeq = keepAliveSeq + 1;
+                var seq = keepAliveSeq;
+                // 送信時刻を記録（直近最大 8 件）
+                keepAliveSendTimes[seq] = t;
+                sendTimesOrder.push(seq);
+                while (sendTimesOrder.length > 8) {
+                    var oldSeq = sendTimesOrder[0];
+                    sendTimesOrder.shift();
+                    delete keepAliveSendTimes[oldSeq];
+                }
+                // ゲストから外れた peerId の averager / 最終 ack 時刻を捨てる
+                var guestSet = {};
+                var g2 = 0;
+                while (g2 < guests.length) {
+                    guestSet[guests[g2].peerId] = true;
+                    g2 = g2 + 1;
+                }
+                for (var pid in rttAveragers) {
+                    if (!guestSet[pid]) {
+                        delete rttAveragers[pid];
+                        delete lastAckAt[pid];
+                    }
+                }
                 var g = 0;
                 while (g < guests.length) {
                     var peerId = guests[g].peerId;
+                    var msg = { type: 'keepAlive', seq: seq };
+                    var av = rttAveragers[peerId];
+                    if (av !== undefined) {
+                        var avg = av.average();
+                        // 平均が null でなく、かつ最後の ack から LOBBY_PING_STALE_SEC 以内ならだけ rtt を載せる
+                        if (avg !== null && lastAckAt[peerId] !== undefined && t - lastAckAt[peerId] <= C.LOBBY_PING_STALE_SEC * 1000) {
+                            msg.rtt = Math.round(avg);
+                        }
+                    }
                     try {
-                        peerT.send(peerId, { type: 'keepAlive', seq: keepAliveSeq });
+                        peerT.send(peerId, msg);
                     }
                     catch (e) { }
                     g = g + 1;
@@ -765,6 +835,9 @@ LTS.netlobby = (function () {
                 syncGuests(); // 切断したゲストを guests から外す
                 // 5-11d-2: 名簿送信記録をクリアし、全員に名簿を再送する
                 rosterLastKey = {};
+                // 段階5-12e-1a: 試合前の古い RTT 値をロビーに出さないよう、全ゲストの averager と最終 ack 時刻をリセットする
+                rttAveragers = {};
+                lastAckAt = {};
                 sendRosters();
                 refreshState();
                 emitChange();

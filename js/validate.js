@@ -336,6 +336,12 @@ LTS.validate = (function () {
         if (t === 'keepAlive') {
             if (!isInteger(m.seq))
                 return { ok: false, reason: 'bad_seq' };
+            // 段階5-12e-1a: rtt があるときは、有限の数で 0 以上の整数でなければ拒否する
+            if (m.rtt !== undefined) {
+                if (!isFiniteInt(m.rtt) || m.rtt < 0) {
+                    return { ok: false, reason: 'bad_rtt' };
+                }
+            }
             return { ok: true, reason: '' };
         }
         if (t === 'readyCheck') {

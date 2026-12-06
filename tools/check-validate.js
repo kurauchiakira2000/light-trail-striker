@@ -111,6 +111,15 @@ var cases = [
   ['(down) sync最小', function () { checkDownValid({ type: 'sync', cycle: 1, frame: 0, playFrame: 0, countFrame: 0, phase: 'countdown', ended: false, winnerId: null, full: true, players: [], events: [] }, 100, '(down) sync最小'); }, true],
   ['(down) hold', function () { checkDownValid({ type: 'hold', cycle: 1 }, 100, '(down) hold'); }, true],
   ['(down) keepAlive', function () { checkDownValid({ type: 'keepAlive', seq: 1 }, 100, '(down) keepAlive'); }, true],
+  // ---- 段階5-12e-1a: keepAlive rtt 検証 ----
+  ['(down) keepAlive rtt 0', function () { checkDownValid({ type: 'keepAlive', seq: 1, rtt: 0 }, 100, '(down) keepAlive rtt 0'); }, true],
+  ['(down) keepAlive rtt 40', function () { checkDownValid({ type: 'keepAlive', seq: 1, rtt: 40 }, 100, '(down) keepAlive rtt 40'); }, true],
+  ['(down) keepAlive rtt 小数', function () { checkDownInvalid({ type: 'keepAlive', seq: 1, rtt: 1.5 }, 100, '(down) keepAlive rtt 小数'); }, false],
+  ['(down) keepAlive rtt 負', function () { checkDownInvalid({ type: 'keepAlive', seq: 1, rtt: -1 }, 100, '(down) keepAlive rtt 負'); }, false],
+  ['(down) keepAlive rtt NaN', function () { checkDownInvalid({ type: 'keepAlive', seq: 1, rtt: NaN }, 100, '(down) keepAlive rtt NaN'); }, false],
+  ['(down) keepAlive rtt 文字列', function () { checkDownInvalid({ type: 'keepAlive', seq: 1, rtt: '40' }, 100, '(down) keepAlive rtt 文字列'); }, false],
+  ['(down) keepAlive rtt Infinity', function () { checkDownInvalid({ type: 'keepAlive', seq: 1, rtt: Infinity }, 100, '(down) keepAlive rtt Infinity'); }, false],
+  ['(down) keepAlive rtt null', function () { checkDownInvalid({ type: 'keepAlive', seq: 1, rtt: null }, 100, '(down) keepAlive rtt null'); }, false],
   ['(down) readyCheck', function () { checkDownValid({ type: 'readyCheck', matchId: 'abc123' }, 100, '(down) readyCheck'); }, true],
 
   // ---- checkDown 異常系 ----

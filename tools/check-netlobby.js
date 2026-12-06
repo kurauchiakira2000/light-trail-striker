@@ -4319,6 +4319,502 @@ countGroup('SG-12 タイムアウト後に遅れて open が来たら復帰', fu
   lobby.destroy();
 });
 
+// RT-7: 2 ゲストで、それぞれの rtt が別々に載る。
+countGroup('RT-7 2 ゲスト別々のrtt', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+
+  var g0 = rttConnectGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = rttConnectGuest(lobby.state().roomId, clk, 'g1');
+  stepJoinPhase(lobby, [g0, g1], clk, 200);
+  check(lobby.state().guests.length === 2, 'RT-7 guests 2件');
+  var received0 = [];
+  var received1 = [];
+  g0.transport.onMessage(function (msg) { received0.push(msg); });
+  g1.transport.onMessage(function (msg) { received1.push(msg); });
+
+  lobbyHeartbeat(lobby);            // t=250000 seq=1 (両方 rtt 無し)
+  clk.v = clk.v + 10;
+  sendAck(g0, 1);                   // t=250010 g0 sample=10
+  clk.v = clk.v + 20;
+  sendAck(g1, 1);                   // t=250030 g1 sample=30
+
+  clk.v = clk.v + 1000;
+  lobbyHeartbeat(lobby);            // t=251030 seq=2: g0 rtt=10, g1 rtt=30
+  var k0 = findKeepAlive(received0, 2);
+  var k1 = findKeepAlive(received1, 2);
+  check(k0 !== null && k0.rtt === 10, 'RT-7 g0 rtt===10 (実際=' + JSON.stringify(k0) + ')');
+  check(k1 !== null && k1.rtt === 30, 'RT-7 g1 rtt===30 (実際=' + JSON.stringify(k1) + ')');
+
+  g0.session.destroy();
+  g1.session.destroy();
+  lobby.destroy();
+});
+
+// RT-8: ack を返さないゲスト(古い版)がいても、heartbeat が例外を出さず、他のゲストの測定に影響しない。
+countGroup('RT-8 ack未返信ゲストがいても他に影響なし', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+
+  var g0 = rttConnectGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = rttConnectGuest(lobby.state().roomId, clk, 'g1');
+  stepJoinPhase(lobby, [g0, g1], clk, 200);
+  check(lobby.state().guests.length === 2, 'RT-8 guests 2件');
+  var received0 = [];
+  var received1 = [];
+  g0.transport.onMessage(function (msg) { received0.push(msg); });
+  g1.transport.onMessage(function (msg) { received1.push(msg); });
+
+  // g1 は ack を返さない（古い版のゲスト）。g0 のみ ack する。
+  lobbyHeartbeat(lobby);            // t=250000 seq=1
+  clk.v = clk.v + 40;
+  sendAck(g0, 1);                   // g0 のみ
+  clk.v = clk.v + 1000;
+  var threw = false;
+  try {
+    lobbyHeartbeat(lobby);          // t=251040 seq=2: g0 に rtt=40、g1 には rtt 無し、例外なし
+  } catch (e) {
+    threw = true;
+  }
+  check(threw === false, 'RT-8 heartbeat 例外なし');
+  var k0 = findKeepAlive(received0, 2);
+  var k1 = findKeepAlive(received1, 2);
+  check(k0 !== null && k0.rtt === 40, 'RT-8 g0 rtt===40 (実際=' + JSON.stringify(k0) + ')');
+  check(k1 !== null && k1.rtt === undefined, 'RT-8 g1 rtt は undefined (実際=' + JSON.stringify(k1) + ')');
+
+  // 再度 heartbeat しても例外が出ない（継続的な動作）
+  clk.v = clk.v + 1000;
+  threw = false;
+  try {
+    lobbyHeartbeat(lobby);          // seq=3
+  } catch (e) {
+    threw = true;
+  }
+  check(threw === false, 'RT-8 2 回目 heartbeat 例外なし');
+
+  g0.session.destroy();
+  g1.session.destroy();
+  lobby.destroy();
+});
+
+// RT-9: destroy 後に ack が来ても、例外なし。
+countGroup('RT-9 destroy 後のack 例外なし', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+
+  var g = rttConnectGuest(lobby.state().roomId, clk, 'g0');
+  stepJoinPhase(lobby, [g], clk, 200);
+  check(lobby.state().guests.length === 1, 'RT-9 guests 1件');
+
+  lobby.destroy();
+  check(lobby.state().status === 'closed', 'RT-9 destroy 後 status=closed');
+
+  // destroy 後に ack を送っても例外を出さない
+  var threw = false;
+  try {
+    g.transport.send({ type: 'keepAliveAck', seq: 1 });
+    pump();
+  } catch (e) {
+    threw = true;
+  }
+  check(threw === false, 'RT-9 destroy 後のack 例外なし');
+
+  g.session.destroy();
+});
+
+// RT-5: ゲストが抜けると averager が捨てられる（古い値が再参加後に出ない）。
+countGroup('RT-5 ゲスト離脱でaverager破棄', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+
+  var g0 = rttConnectGuest(lobby.state().roomId, clk, 'g0');
+  stepJoinPhase(lobby, [g0], clk, 200);
+  check(lobby.state().guests.length === 1, 'RT-5 g0 参加後 guests 1件');
+  var received0 = [];
+  g0.transport.onMessage(function (msg) { received0.push(msg); });
+
+  // g0 で RTT を確立（rtt=40 を受信）
+  lobbyHeartbeat(lobby);            // t=250000 seq=1
+  clk.v = clk.v + 40;
+  sendAck(g0, 1);                   // t=250040 sample=40
+  clk.v = clk.v + 1000;
+  lobbyHeartbeat(lobby);            // t=251040 seq=2 rtt=40
+  check(findKeepAlive(received0, 2) !== null && findKeepAlive(received0, 2).rtt === 40, 'RT-5 離脱前 rtt===40');
+
+  // g0 が抜ける（guests から外れる → averager 廃棄）
+  g0.conn.close();
+  pump();
+  lobby.tick();
+  pump();
+  check(lobby.state().guests.length === 0, 'RT-5 g0 離脱後 guests 0件');
+
+  // 同一名前で再参加（peerId は割り当て直後の新しい値）。古い averager は使われてはならない。
+  var g1 = rttConnectGuest(lobby.state().roomId, clk, 'g0');
+  stepJoinPhase(lobby, [g1], clk, 200);
+  check(lobby.state().guests.length === 1, 'RT-5 再参加後 guests 1件');
+  var received1 = [];
+  g1.transport.onMessage(function (msg) { received1.push(msg); });
+
+  // 再参加直後の keepAlive には rtt が載らない（averager リセット済み）
+  clk.v = clk.v + 1100;  // keepAlive 間隔(1000ms)を超過させて送信させる
+  lobbyHeartbeat(lobby);            // keepAliveSeq=3 → seq=3
+  var k1 = findKeepAlive(received1, 3);
+  check(k1 !== null && k1.rtt === undefined, 'RT-5 再参加直後の keepAlive rtt は undefined (実際=' + JSON.stringify(k1) + ')');
+
+  // ack を返すと新たに rtt が載る（古い 40 が持ち越されていないことを別途確認）
+  clk.v = clk.v + 25;
+  sendAck(g1, 3);
+  clk.v = clk.v + 1000;
+  lobbyHeartbeat(lobby);            // keepAliveSeq=4 → seq=4
+  var k2 = findKeepAlive(received1, 4);
+  check(k2 !== null && k2.rtt === 25, 'RT-5 再参加後 ack→rtt===25 (実際=' + JSON.stringify(k2) + ')');
+
+  g1.session.destroy();
+  lobby.destroy();
+});
+
+// RT-6: returnToRoom でリセット。リセット直後の keepAlive に rtt 無し。2 試合目ロビーで ack→再び rtt 載る。
+countGroup('RT-6 returnToRoom でリセット', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+
+  var g0 = rttConnectGuest(lobby.state().roomId, clk, 'g0');
+  stepJoinPhase(lobby, [g0], clk, 200);
+  check(lobby.state().guests.length === 1, 'RT-6 g0 参加後 guests 1件');
+  var received0 = [];
+  g0.transport.onMessage(function (msg) { received0.push(msg); });
+
+  // 1 試合目ロビーで RTT 確立（rtt=40）
+  lobbyHeartbeat(lobby);            // t=250000 seq=1
+  clk.v = clk.v + 40;
+  sendAck(g0, 1);                   // t=250040 sample=40
+  clk.v = clk.v + 1000;
+  lobbyHeartbeat(lobby);            // t=251040 seq=2 rtt=40
+  check(findKeepAlive(received0, 2) !== null && findKeepAlive(received0, 2).rtt === 40, 'RT-6 1試合目 rtt===40');
+
+  // 試合を開始してすぐに控室に戻る（match は tick させない）
+  var sess = lobby.start(makeSettings(2));
+  check(sess !== null, 'RT-6 start セッション非 null');
+  check(lobby.state().status === 'playing', 'RT-6 status=playing');
+  sess.destroy();
+  check(lobby.returnToRoom() === true, 'RT-6 returnToRoom 成功');
+  check(lobby.state().status === 'open', 'RT-6 status=open');
+
+  // returnToRoom 直後: rtt リセット済み → keepAlive に rtt 無し
+  clk.v = clk.v + 1100;  // keepAlive 間隔(1000ms)を超過させて送信させる
+  lobbyHeartbeat(lobby);            // seq=3
+  var k3 = findKeepAlive(received0, 3);
+  check(k3 !== null && k3.rtt === undefined, 'RT-6 リセット直後 rtt は undefined (実際=' + JSON.stringify(k3) + ')');
+
+  // 2 試合目ロビー: ack を返すと再び rtt が載る
+  clk.v = clk.v + 30;
+  sendAck(g0, 3);
+  clk.v = clk.v + 1000;
+  lobbyHeartbeat(lobby);            // seq=4 rtt=30
+  var k4 = findKeepAlive(received0, 4);
+  check(k4 !== null && k4.rtt === 30, 'RT-6 2試合目 rtt===30 (実際=' + JSON.stringify(k4) + ')');
+
+  g0.session.destroy();
+  lobby.destroy();
+});
+
+// RT-3: 最後の ack から 3 秒(ちょうど 3000ms は載る / 超えると載らない)。
+countGroup('RT-3 鮮度 3 秒境界', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+
+  var g = rttConnectGuest(lobby.state().roomId, clk, 'g0');
+  stepJoinPhase(lobby, [g], clk, 200);
+  check(lobby.state().guests.length === 1, 'RT-3 guests 1件');
+  var received = [];
+  g.transport.onMessage(function (msg) { received.push(msg); });
+
+  lobbyHeartbeat(lobby);            // t=250000 seq=1 (rtt 無し)
+  clk.v = clk.v + 40;
+  sendAck(g, 1);                    // t=250040 sample=40, lastAckAt=250040
+
+  // ちょうど 3000 ms 後: rtt 載る（<= の境界）
+  clk.v = clk.v + 3000;             // t=253040
+  lobbyHeartbeat(lobby);            // seq=2, t-lastAckAt=3000 <= 3000
+  var k2 = findKeepAlive(received, 2);
+  check(k2 !== null && k2.rtt === 40, 'RT-3 境界ちょうど3000ms rtt===40 (実際=' + JSON.stringify(k2) + ')');
+
+  // 3000 ms を超えた後の keepAlive: rtt 載らない
+  clk.v = clk.v + 1000;             // t=254040, interval も満たす
+  lobbyHeartbeat(lobby);            // seq=3, t-lastAckAt=4000 > 3000
+  var k3 = findKeepAlive(received, 3);
+  check(k3 !== null && k3.rtt === undefined, 'RT-3 3000ms超 rtt は undefined (実際=' + JSON.stringify(k3) + ')');
+
+// 別のロビー：ack 時刻 A から 1000 / 2001 / 3001 ms 後の heartbeat で鮮度境界 3001 ms を検査
+// heartbeat の間隔はすべて 1000 ms 以上（C.KEEPALIVE_INTERVAL_SEC=1s のガードを通過する）
+  var clkB = { v: 250000 };
+  var lobbyB = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clkB.v; },
+    // 先行する lobby A（LTS-AAAA）と重複しない部屋ID（0.04 → 'C' → LTS-CCCC）
+    random: function () { return 0.04; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var gB = rttConnectGuest(lobbyB.state().roomId, clkB, 'gB');
+  stepJoinPhase(lobbyB, [gB], clkB, 200);
+  check(lobbyB.state().guests.length === 1, 'RT-3b guests 1件');
+  var receivedB = [];
+  gB.transport.onMessage(function (msg) { receivedB.push(msg); });
+
+  // A = 250040: ack を受信（sample=40、lastAckAt=A）
+  lobbyHeartbeat(lobbyB);          // t=250000 seq=1 (rtt 無し)
+  clkB.v = clkB.v + 40;            // t=250040 = A
+  sendAck(gB, 1);                  // lastAckAt=250040, sample=40
+
+  // A+1000=251040: 間隔 1040 ms(>=1000) で heartbeat 送信。t-lastAckAt=1000<=3000 で rtt 載る
+  clkB.v = clkB.v + 1000;          // t=251040 = A+1000
+  lobbyHeartbeat(lobbyB);          // seq=2
+  var kB2 = findKeepAlive(receivedB, 2);
+  check(kB2 !== null, 'RT-3b seq=2 受信');
+  check(kB2 !== null && kB2.rtt === 40, 'RT-3b A+1000 rtt===40 (実際=' + JSON.stringify(kB2) + ')');
+
+  // A+2001=252041: 間隔 1001 ms(>=1000) で heartbeat 送信。t-lastAckAt=2001<=3000 で rtt 載る
+  clkB.v = clkB.v + 1001;          // t=252041 = A+2001
+  lobbyHeartbeat(lobbyB);          // seq=3
+  var kB3 = findKeepAlive(receivedB, 3);
+  check(kB3 !== null, 'RT-3b seq=3 受信');
+  check(kB3 !== null && kB3.rtt === 40, 'RT-3b A+2001 rtt===40 (実際=' + JSON.stringify(kB3) + ')');
+
+  // A+3001=253041: 間隔 1000 ms(>=1000) で heartbeat 送信。t-lastAckAt=3001>3000 で rtt 載らない
+  clkB.v = clkB.v + 1000;          // t=253041 = A+3001
+  lobbyHeartbeat(lobbyB);          // seq=4
+  var kB4 = findKeepAlive(receivedB, 4);
+  check(kB4 !== null, 'RT-3b seq=4 受信');
+  check(kB4 !== null && kB4.rtt === undefined, 'RT-3b A+3001 rtt は undefined (3001>3000) (実際=' + JSON.stringify(kB4) + ')');
+
+  gB.session.destroy();
+  lobbyB.destroy();
+
+  g.session.destroy();
+  lobby.destroy();
+});
+
+// RT-4: 覚えていない seq の ack は無視される(rtt が載らない)。
+countGroup('RT-4 覚えていないseqのackは無視', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+
+  var g = rttConnectGuest(lobby.state().roomId, clk, 'g0');
+  stepJoinPhase(lobby, [g], clk, 200);
+  check(lobby.state().guests.length === 1, 'RT-4 guests 1件');
+  var received = [];
+  g.transport.onMessage(function (msg) { received.push(msg); });
+
+  // keepAlive seq=1 を送るが、ゲストはあえて seq=999（覚えていない seq）を ack する
+  lobbyHeartbeat(lobby);            // t=250000 seq=1
+  clk.v = clk.v + 40;
+  sendAck(g, 999);                  // 登録されていない seq → 無視
+
+  // 次の keepAlive に rtt が載ってはならない（サンプルが記録されていないため）
+  clk.v = clk.v + 1000;
+  lobbyHeartbeat(lobby);            // t=251040 seq=2
+  var k2 = findKeepAlive(received, 2);
+  check(k2 !== null && k2.rtt === undefined, 'RT-4 登録外seqのack後 rtt は undefined (実際=' + JSON.stringify(k2) + ')');
+
+  g.session.destroy();
+  lobby.destroy();
+});
+
+// RT-1..RT-9  RTT 測定（段階5-12e-1a）
+//   時計は 250000 始点、前進の差分だけ進める。heartbeat はテスト側から直接呼ぶ。
+
+// ゲストを接続し netjoin の受理まで完了させる。transport / session / results は connectGuest と同じ形。
+// welcome 処理完了後に transport.onMessage を recorder にすり替えるのは呼び出し側（join ハンドラを壊さないため）。
+function rttConnectGuest(roomId, clk, name) {
+  var guestConn = null;
+  LTS.peerlink.connect({
+    hostId: roomId,
+    Peer: FakePeer,
+    onOpen: function (conn) { guestConn = conn; },
+    onError: function () {}
+  });
+  var wait = 0;
+  while (guestConn === null && wait < 50) {
+    pump();
+    wait = wait + 1;
+  }
+  var transport = null;
+  var session = null;
+  var results = [];
+  if (guestConn !== null) {
+    transport = LTS.peertransport.createClientTransport({ conn: guestConn });
+    session = LTS.netjoin.createGuest({
+      transport: transport,
+      version: C.GAME_VERSION,
+      name: name,
+      now: function () { return clk.v; },
+      onResult: function (r) { results.push(r); }
+    });
+  }
+  return { conn: guestConn, transport: transport, session: session, results: results };
+}
+
+// lobby.heartbeat() を呼び、ゲストへ配送する（keepAlive の送信・受信を伴う）
+function lobbyHeartbeat(lobby) {
+  lobby.heartbeat();
+  pump();
+}
+
+// ゲストから keepAliveAck を送信し、ホストへ配送する
+function sendAck(guest, seq) {
+  guest.transport.send({ type: 'keepAliveAck', seq: seq });
+  pump();
+}
+
+// received 内で seq が一致する最後の keepAlive を返す（無ければ null）
+function findKeepAlive(received, seq) {
+  var found = null;
+  var i = 0;
+  while (i < received.length) {
+    var m = received[i];
+    if (m !== null && typeof m === 'object' && m.type === 'keepAlive' && m.seq === seq) {
+      found = m;
+    }
+    i = i + 1;
+  }
+  return found;
+}
+
+// RT-1: 最初の keepAlive には rtt が無い。ack を返した後の次の keepAlive に rtt が載る(40 ms の遅延で 40)。
+countGroup('RT-1 初回keepAliveにrtt無し／ack後にrtt(40ms→40)', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'RT-1 status=open (実際=' + lobby.state().status + ')');
+
+  var g = rttConnectGuest(lobby.state().roomId, clk, 'g0');
+  var steps = stepJoinPhase(lobby, [g], clk, 200);
+  check(g.results.length === 1 && g.results[0].ok === true, 'RT-1 join 成功 (steps=' + steps + ')');
+  check(lobby.state().guests.length === 1, 'RT-1 guests 1件');
+
+  // welcome 処理完了後に keepAlive 等を記録する recorder にすり替える
+  var received = [];
+  g.transport.onMessage(function (msg) { received.push(msg); });
+
+  // 最初の keepAlive: rtt 無し（t=250000, seq=1）
+  lobbyHeartbeat(lobby);
+  var k1 = findKeepAlive(received, 1);
+  check(k1 !== null, 'RT-1 keepAlive seq=1 受信');
+  check(k1 !== null && k1.rtt === undefined, 'RT-1 初回 rtt は undefined (実際=' + JSON.stringify(k1) + ')');
+
+  // ゲストが ack を返す（40 ms 後: t=250040）
+  clk.v = clk.v + 40;
+  sendAck(g, 1);
+
+  // 1 秒間隔を超えて次の keepAlive（t=251040, seq=2）に rtt=40 が載る
+  clk.v = clk.v + 1000;
+  lobbyHeartbeat(lobby);
+  var k2 = findKeepAlive(received, 2);
+  check(k2 !== null, 'RT-1 keepAlive seq=2 受信');
+  check(k2 !== null && k2.rtt === 40, 'RT-1 2回目 rtt===40 (実際=' + JSON.stringify(k2) + ')');
+
+  g.session.destroy();
+  lobby.destroy();
+});
+
+// RT-2: 平均(複数サンプル)と、四捨五入。
+countGroup('RT-2 平均と四捨五入', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+
+  var g = rttConnectGuest(lobby.state().roomId, clk, 'g0');
+  stepJoinPhase(lobby, [g], clk, 200);
+  check(lobby.state().guests.length === 1, 'RT-2 guests 1件');
+  var received = [];
+  g.transport.onMessage(function (msg) { received.push(msg); });
+
+  // 1 サンプル目: 10 ms
+  lobbyHeartbeat(lobby);            // t=250000 seq=1 (rtt 無し)
+  clk.v = clk.v + 10;
+  sendAck(g, 1);                    // t=250010 sample=10
+
+  // 2 サンプル目: 1 ms (t=251010 で heartbeat seq=2 → rtt=Math.round(10)=10)
+  clk.v = clk.v + 1000;
+  lobbyHeartbeat(lobby);            // t=251010 seq=2 rtt=10
+  var k2 = findKeepAlive(received, 2);
+  check(k2 !== null && k2.rtt === 10, 'RT-2 1サンプル rtt===10 (実際=' + JSON.stringify(k2) + ')');
+  clk.v = clk.v + 1;
+  sendAck(g, 2);                    // t=251011 sample=1
+
+  // 平均 (10+1)/2 = 5.5 → 四捨五入で 6
+  clk.v = clk.v + 1000;
+  lobbyHeartbeat(lobby);            // t=252011 seq=3 rtt=Math.round(5.5)=6
+  var k3 = findKeepAlive(received, 3);
+  check(k3 !== null && k3.rtt === 6, 'RT-2 2サンプル平均四捨五入 rtt===6 (実際=' + JSON.stringify(k3) + ')');
+
+  g.session.destroy();
+  lobby.destroy();
+});
+
 // ============================================================
 // サマリー
 // ============================================================
