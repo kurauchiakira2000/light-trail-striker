@@ -666,6 +666,54 @@ var nK = countGroup('(K) describePing', function () {
 console.log('(K) 件数=' + nK);
 
 // ============================================================
+// (L) matchPingBars（段階5-12e-3a）
+// ============================================================
+var nL = countGroup('(L) matchPingBars', function () {
+  var N = LTS.netutil;
+  var before = checked;
+
+  // number でない / NaN / Infinity → null（各1）
+  check(N.matchPingBars(undefined) === null, '(L) undefined → null');
+  check(N.matchPingBars(null) === null, '(L) null → null');
+  check(N.matchPingBars('40') === null, '(L) 文字列"40" → null');
+  check(N.matchPingBars(NaN) === null, '(L) NaN → null');
+  check(N.matchPingBars(Infinity) === null, '(L) Infinity → null');
+  check(N.matchPingBars(-Infinity) === null, '(L) -Infinity → null');
+
+  // -2 以外の負の数 → null（各1）
+  check(N.matchPingBars(-1) === null, '(L) -1 → null');
+  check(N.matchPingBars(-3) === null, '(L) -3 → null');
+  check(N.matchPingBars(-0.5) === null, '(L) -0.5 → null');
+
+  // -2 → 0（応答なし。空のバーだけ描く）
+  check(N.matchPingBars(-2) === 0, '(L) -2 → 0');
+
+  // 有限の 0 以上 → pingBars(Math.round(ping))（0ms は 4）
+  check(N.matchPingBars(0) === 4, '(L) 0 → 4');
+  check(N.matchPingBars(50) === 4, '(L) 50 → 4');
+  check(N.matchPingBars(51) === 3, '(L) 51 → 3');
+  check(N.matchPingBars(100) === 3, '(L) 100 → 3');
+  check(N.matchPingBars(101) === 2, '(L) 101 → 2');
+  check(N.matchPingBars(200) === 2, '(L) 200 → 2');
+  check(N.matchPingBars(201) === 1, '(L) 201 → 1');
+  check(N.matchPingBars(5000) === 1, '(L) 5000 → 1');
+
+  // 小数は Math.round を適用
+  check(N.matchPingBars(50.4) === 4, '(L) 50.4 → 4');
+  check(N.matchPingBars(50.5) === 3, '(L) 50.5 → 3 (round 51)');
+  check(N.matchPingBars(0.4) === 4, '(L) 0.4 → 4');
+  check(N.matchPingBars(-1.5) === null, '(L) -1.5 → null');
+
+  // null と 0 を区別（-1 は null であり 0 ではない、-2 は 0 であり null ではない）
+  check(N.matchPingBars(-1) === null, '(L) -1 は null（0 ではない）');
+  check(N.matchPingBars(-2) === 0, '(L) -2 は 0（null ではない）');
+
+  // 空振り防止：グループ内の check 件数が期待どおり（24件。null/0 区別チェック 2 件を含む）
+  check(checked - before === 24, '(L) チェック件数が期待どおり(24)');
+});
+console.log('(L) 件数=' + nL);
+
+// ============================================================
 // サマリー
 // ============================================================
 console.log('検証項目数=' + checked + ' 違反=' + violations);

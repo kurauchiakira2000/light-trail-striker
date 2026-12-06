@@ -169,6 +169,20 @@ LTS.netutil = (function () {
         var r = Math.round(ms);
         return { bars: pingBars(r), label: r + ' ms' };
     }
+    // (12) 試合中の自分のスロットの ping からバーの本数を決める（描画しない場合は null）。
+    // number でない / NaN / Infinity → null。-2（応答なし）→ 0（空のバーだけ描く）。
+    // -2 以外の負の数 → null（対象外。描かない）。有限の 0 以上は pingBars(Math.round(ping)) に委譲（0ms は 4）。
+    function matchPingBars(ping) {
+        if (typeof ping !== 'number')
+            return null;
+        if (!isFinite(ping))
+            return null;
+        if (ping === -2)
+            return 0;
+        if (ping < 0)
+            return null;
+        return pingBars(Math.round(ping));
+    }
     // (8) 名前検証（サーバ・受信側共通。HTML エスケープは行わない）
     function isSpace(cp) {
         return cp === 0x20 ||
@@ -316,6 +330,7 @@ LTS.netutil = (function () {
         toRelInput: toRelInput,
         createRttAverager: createRttAverager,
         pingBars: pingBars,
+        matchPingBars: matchPingBars,
         checkName: checkName,
         nameKey: nameKey,
         describePing: describePing,

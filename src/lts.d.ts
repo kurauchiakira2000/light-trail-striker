@@ -630,6 +630,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     toRelInput(cmd: { dir: number; turn: number }, curDir: number): RelInput;
     createRttAverager(windowSize?: number): RttAverager;
     pingBars(avgMs: number | null | undefined, silentMs?: number, thresholds?: number[]): 0 | 1 | 2 | 3 | 4;
+    matchPingBars(ping: number | null | undefined): 0 | 1 | 2 | 3 | 4 | null;
     describePing(ms: number | null): PingDescription;
     checkName(name: unknown): NameCheck;
     nameKey(name: string): string;
@@ -828,6 +829,9 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     tick(): void;
     view(): ViewState | null;
     linkState(): LinkState;
+    // 試合中の ping バー表示用。ゲスト試合では client.pings のコピー（毎回新しい配列。呼び出し側の変更は内部に影響しない）。
+    // ローカル・ホスト試合では常に [] を返す。
+    pings(): number[];
     hasEnded(): boolean;
     result(): MatchResult;
     resultShown(): boolean;

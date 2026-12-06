@@ -43,6 +43,7 @@ LTS.match = (function () {
       tick: function (): void { session.tick(); },
       view: function (): LTS.ViewState | null { return session.view; },
       linkState: function (): LTS.LinkState { return session.client.linkState; },
+      pings: function (): number[] { return []; },
       hasEnded: s.hasEnded,
       result: s.result,
       resultShown: s.resultShown,
@@ -79,6 +80,12 @@ LTS.match = (function () {
         var c = guest.client();
         if (c === null) return 'ok';
         return c.linkState;
+      },
+      pings: function (): number[] {
+        var c = guest.client();
+        if (c === null) return [];
+        // client.pings のコピーを返す（毎回新しい配列。呼び出し側の変更は内部に影響しない）。
+        return c.pings.slice();
       },
       hasEnded: function (): boolean {
         var c = guest.client();
@@ -122,6 +129,7 @@ LTS.match = (function () {
       tick: function (): void { session.tick(); },
       view: function (): LTS.ViewState | null { return session.view; },
       linkState: function (): LTS.LinkState { return session.client.linkState; },
+      pings: function (): number[] { return []; },
       hasEnded: s.hasEnded,
       result: s.result,
       resultShown: s.resultShown,

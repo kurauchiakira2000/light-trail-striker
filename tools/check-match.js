@@ -765,6 +765,114 @@ countGroup('M-8 GuestMatchOptions.ownsGuest', function () {
   })();
 });
 
+// ============================================================
+// M-9 pings()
+// ============================================================
+countGroup('M-9 pings()', function () {
+  var before = checked;
+
+  // ローカル: 常に空配列。呼ぶたびに別の配列。返した配列を書き換えても次は [] のまま。
+  (function () {
+    LTS.rng.setSource(mulberry32(50 * 100 + 3));
+    var settings = makeSettings(3);
+    var session = LTS.session.create({ settings: settings });
+    var handle = LTS.match.createLocal(session);
+    check(Array.isArray(handle.pings()) && handle.pings().length === 0, 'M-9 ローカル pings()===[]');
+    check(handle.pings() !== handle.pings(), 'M-9 ローカル 呼ぶたび別の配列');
+    var ret = handle.pings();
+    ret.push(999);
+    check(handle.pings().length === 0, 'M-9 ローカル 書き換え後も次の pings() は[] (length=' + handle.pings().length + ')');
+  })();
+
+  // ホスト: 常に空配列。呼ぶたびに別の配列。
+  (function () {
+    LTS.rng.setSource(mulberry32(51 * 100 + 3));
+    var env = setupHostSide();
+    addGuest(env, 'g0');
+    stepJoin(env);
+    stepJoin(env);
+    var sess = startMatchCount(env, 3, [[1]]);
+    var handle = LTS.match.createHost(sess);
+    check(Array.isArray(handle.pings()) && handle.pings().length === 0, 'M-9 ホスト pings()===[]');
+    check(handle.pings() !== handle.pings(), 'M-9 ホスト 呼ぶたび別の配列');
+    var ret2 = handle.pings();
+    ret2.push(999);
+    check(handle.pings().length === 0, 'M-9 ホスト 書き換え後も次の pings() は[] (length=' + handle.pings().length + ')');
+  })();
+
+  // ゲスト: 実ホストと接続し、sync が届いた後
+  (function () {
+    LTS.rng.setSource(mulberry32(52 * 100 + 3));
+    var env = setupHostSide();
+    addGuest(env, 'g0');
+    addGuest(env, 'g1');
+    stepJoin(env);
+    stepJoin(env);
+    startMatch(env, [[1], [2]]);
+    var res = runMatchHandles(env, 30 * 60 * 20);
+    check(res.timedOut === false, 'M-9 ゲスト timedOut===false');
+
+    var h0 = env.guests[0].handle;
+    var guest0 = env.guests[0].guest;
+    var c = guest0.client();
+    check(c !== null, 'M-9 ゲスト client() 非 null');
+    // client() が null の場合、それ以降は client.pings を参照するためここで抜ける。
+    // 正常経路（client non-null）では下記の check をすべて実行する。
+    if (c === null) return;
+
+    // startMatch(env, [[1], [2]]) により guest0 の yourIds=[1]。自分のスロットは index 1。
+    var yourId0 = 1;
+
+    var pings = h0.pings();
+    var beforeJson = JSON.stringify(c.pings);
+    check(JSON.stringify(pings) === beforeJson, 'M-9 ゲスト pings() の中身===client.pings (client.pings=' + beforeJson + ')');
+    check(pings !== c.pings, 'M-9 ゲスト pings() !== client.pings（別オブジェクト＝コピー）');
+    check(pings.length === env.sess.state.players.length, 'M-9 ゲスト pings 長さ===プレイヤー数（computePings は state.players.length 分の配列を返す；length=' + pings.length + ' players=' + env.sess.state.players.length + '）');
+    // 返した配列を書き換えても、client.pings と次の pings() は変わらない
+    pings[0] = 999;
+    check(JSON.stringify(h0.pings()) === beforeJson, 'M-9 ゲスト 書き換え後も次の pings() は client.pings と同一');
+    check(JSON.stringify(c.pings) === beforeJson, 'M-9 ゲスト 書き換え後も client.pings は不変');
+    check(pings[yourId0] !== -1, 'M-9 ゲスト yourIds[0]=' + yourId0 + ' スロット !== -1（ゲストは ackRequired なので owner があり -1 にならない；実際=' + pings[yourId0] + '）');
+  })();
+
+  // ゲスト MatchHandle を destroy した後: pings() は例外を投げず、配列を返す（中身は問わない）
+  (function () {
+    LTS.rng.setSource(mulberry32(53 * 100 + 3));
+    var env = setupHostSide();
+    addGuest(env, 'g0');
+    stepJoin(env);
+    stepJoin(env);
+    startMatch(env, [[1]]);
+    var h0 = env.guests[0].handle;
+    h0.destroy();
+    var ex = null;
+    var pings = null;
+    try { pings = h0.pings(); } catch (e) { ex = e; }
+    check(ex === null, 'M-9 ゲスト destroy 後 pings() 例外なし（実際=' + (ex ? String(ex) : 'なし') + '）');
+    check(Array.isArray(pings), 'M-9 ゲスト destroy 後 pings() は配列である（実際=' + (pings === null ? 'null' : JSON.stringify(pings)) + '）');
+  })();
+
+  // F-2: guest.client() が null のスタブで createGuest を呼んでも pings() は安全
+  //      構築時には guest のメソッドは呼ばれない（opts のみ参照）。pings() 検証時に client() のみ呼ばれる。
+  (function () {
+    var stub = { client: function () { return null; } };
+    var handle = LTS.match.createGuest(stub);
+    var ex = null;
+    var p = null;
+    try { p = handle.pings(); } catch (e) { ex = e; }
+    check(ex === null, 'F-2 client null 時 pings() 例外なし（実際=' + (ex ? String(ex) : 'なし') + '）');
+    check(ex === null && Array.isArray(p) && p.length === 0, 'F-2 client null 時 pings()===[]');
+    var a = null;
+    var b = null;
+    try { a = handle.pings(); } catch (e) { ex = e; }
+    try { b = handle.pings(); } catch (e) { ex = e; }
+    check(ex === null && a !== b, 'F-2 client null 時 pings() は呼ぶたび新しい配列');
+  })();
+
+  // 空振り防止：グループ内の check 件数が期待どおり（19件）
+  check(checked - before === 19, 'M-9 チェック件数が期待どおり(19)');
+});
+
 console.log('検証項目数=' + checked + ' 違反=' + violations);
 if (violations === 0) {
   console.log('✔ MatchHandle OK');
