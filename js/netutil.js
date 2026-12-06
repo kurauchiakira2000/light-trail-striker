@@ -161,6 +161,14 @@ LTS.netutil = (function () {
             return 2;
         return 1;
     }
+    // (11) ping の表示用記述（バー数＋ラベル。純関数。ms が null / 非数 / NaN / Infinity / 負のときは 0 本・"測定中"）
+    function describePing(ms) {
+        if (typeof ms !== 'number' || !isFinite(ms) || ms < 0) {
+            return { bars: 0, label: '測定中' };
+        }
+        var r = Math.round(ms);
+        return { bars: pingBars(r), label: r + ' ms' };
+    }
     // (8) 名前検証（サーバ・受信側共通。HTML エスケープは行わない）
     function isSpace(cp) {
         return cp === 0x20 ||
@@ -310,6 +318,7 @@ LTS.netutil = (function () {
         pingBars: pingBars,
         checkName: checkName,
         nameKey: nameKey,
+        describePing: describePing,
         buildHostStatusText: buildHostStatusText
     };
 })();

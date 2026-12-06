@@ -614,6 +614,58 @@ var nJ = countGroup('(J) buildHostStatusText', function () {
 console.log('(J) 件数=' + nJ);
 
 // ============================================================
+// (K) describePing（段階5-12e-2）
+// ============================================================
+var nK = countGroup('(K) describePing', function () {
+  var N = LTS.netutil;
+  var before = checked;
+
+  // 1 ケース 1 check。戻り値の bars と label をまとめて比較する。
+  function expect(ms, bars, label, msg) {
+    var d = N.describePing(ms);
+    check(d.bars === bars && d.label === label, msg);
+  }
+
+  // null / 非数 / NaN / Infinity / 負 → {bars: 0, label: '測定中'}
+  expect(null, 0, '測定中', '(K) null → {0,"測定中"}');
+  expect(undefined, 0, '測定中', '(K) undefined → {0,"測定中"}');
+  expect('40', 0, '測定中', '(K) 文字列"40" → {0,"測定中"}');
+  expect(NaN, 0, '測定中', '(K) NaN → {0,"測定中"}');
+  expect(Infinity, 0, '測定中', '(K) Infinity → {0,"測定中"}');
+  expect(-1, 0, '測定中', '(K) -1 → {0,"測定中"}');
+
+  // 有限の 0 以上の数（pingBars の閾値 [50,100,200]、ラベルは丸め後整数 + ' ms'）
+  expect(0, 4, '0 ms', '(K) 0 → {4,"0 ms"}');
+  expect(50, 4, '50 ms', '(K) 50 → {4,"50 ms"}');
+  expect(51, 3, '51 ms', '(K) 51 → {3,"51 ms"}');
+  expect(100, 3, '100 ms', '(K) 100 → {3,"100 ms"}');
+  expect(101, 2, '101 ms', '(K) 101 → {2,"101 ms"}');
+  expect(200, 2, '200 ms', '(K) 200 → {2,"200 ms"}');
+  expect(201, 1, '201 ms', '(K) 201 → {1,"201 ms"}');
+  expect(5000, 1, '5000 ms', '(K) 5000 → {1,"5000 ms"}');
+
+  // 小数は Math.round を適用（50.5 は 51 に丸めて 3 本・'51 ms'）
+  expect(50.4, 4, '50 ms', '(K) 50.4 → {4,"50 ms"}');
+  expect(50.5, 3, '51 ms', '(K) 50.5 → {3,"51 ms"}');
+  expect(0.4, 4, '0 ms', '(K) 0.4 → {4,"0 ms"}');
+
+  // 戻り値は毎回新しいオブジェクト。2回目の呼び出し後も1回目の戻り値は変わらず、
+  // 呼び出し側の書き換えも次の戻り値に影響しない。
+  var r1 = N.describePing(10);
+  var r2 = N.describePing(300);
+  check(r1 !== r2, '(K) 1回目と2回目の戻り値は別オブジェクト');
+  check(r1.bars === 4 && r1.label === '10 ms', '(K) 2回目の呼び出し後もr1は{4,"10 ms"}のまま');
+  check(r2.bars === 1 && r2.label === '300 ms', '(K) r2は{1,"300 ms"}');
+  r1.bars = 99;
+  var r3 = N.describePing(10);
+  check(r3.bars === 4 && r3.label === '10 ms' && r3 !== r1, '(K) 呼び出し側の書き換えが次の戻り値に影響しない');
+
+  // 空振り防止：グループ内の check 件数が期待どおり（上記 21 件 + このガードで 22 件）
+  check(checked - before === 21, '(K) チェック件数が期待どおり(21)');
+});
+console.log('(K) 件数=' + nK);
+
+// ============================================================
 // サマリー
 // ============================================================
 console.log('検証項目数=' + checked + ' 違反=' + violations);

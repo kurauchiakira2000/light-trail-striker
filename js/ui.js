@@ -28,6 +28,13 @@ LTS.ui = (function () {
     var heldHostCountdown = null; // setHostCountdown の直前値（重複更新防止）
     var linkState = null; // 現在表示中のリンク状態
     var styleInserted = false; // <style id="ltsNoticeStyle"> 挿入済みフラグ
+    /* ゲスト控室パネル：自分の ping 表示（段階5-12e-2。最初の1回だけ要素を作り、以降は使い回し） */
+    var guestPingBox = null; // ping 表示コンテナ（#guestPanel の末尾に追加）
+    var guestPingBars = []; // バー用 span 4本（高さを段階的に変え、下揃え）
+    var guestPingLabel = null; // 「NN ms」／「測定中」ラベル
+    var PING_BAR_ON = '#4CAF50'; // 点灯色
+    var PING_BAR_OFF = '#555'; // 消灯色
+    var PING_BAR_HEIGHTS = [4, 7, 10, 13]; // バーの高さ(px)
     /* ---------------- 戦績（localStorage） ---------------- */
     function getWins() {
         try {
@@ -685,6 +692,29 @@ LTS.ui = (function () {
         els.guestJoinBtn.disabled = false;
     }
     function updateGuestPanel(state) {
+        // f-1) ping 表示の遅延生成（最初の1回だけ。以降は同じ要素を使い回す）
+        if (guestPingBox === null || guestPingLabel === null) {
+            guestPingBox = document.createElement('div');
+            guestPingBox.style.display = 'inline-flex';
+            guestPingBox.style.alignItems = 'flex-end';
+            guestPingBox.style.gap = '2px';
+            var bi = 0;
+            while (bi < 4) {
+                var bar = document.createElement('span');
+                bar.style.width = '4px';
+                bar.style.height = PING_BAR_HEIGHTS[bi] + 'px';
+                bar.style.backgroundColor = PING_BAR_OFF;
+                guestPingBars.push(bar);
+                guestPingBox.appendChild(bar);
+                bi++;
+            }
+            guestPingLabel = document.createElement('span');
+            guestPingLabel.style.marginLeft = '6px';
+            guestPingBox.appendChild(guestPingLabel);
+            // 親要素は控室パネル(#guestPanel)。既存の最後の子要素（参加/やめるボタン行）の後ろに追加し、
+            // 既存の文言・要素・表示ロジックを変更しない。待機中だけ表示される補足情報のため末尾が適切。
+            els.guestPanel.appendChild(guestPingBox);
+        }
         // a) 状態文言（NetGuestLobbyState['status'] の全6値を列挙して網羅）
         var statusText;
         if (state.status === 'connecting') {
@@ -729,6 +759,21 @@ LTS.ui = (function () {
         els.guestName.disabled = disabled;
         els.guestControl.disabled = disabled;
         els.guestJoinBtn.disabled = disabled;
+        // f-2) ping 表示の更新（waiting のときだけ表示。それ以外は非表示）
+        // state.pingMs が undefined でも describePing は null 扱いで落ちない（LTS.netutil は index.html で netutil.js より前に読み込まれる）
+        var desc = LTS.netutil.describePing(state.pingMs);
+        if (state.status === 'waiting') {
+            var pi = 0;
+            while (pi < 4) {
+                guestPingBars[pi].style.backgroundColor = (pi < desc.bars) ? PING_BAR_ON : PING_BAR_OFF;
+                pi++;
+            }
+            guestPingLabel.textContent = desc.label;
+            guestPingBox.style.display = 'inline-flex';
+        }
+        else {
+            guestPingBox.style.display = 'none';
+        }
     }
     return {
         init: init,
