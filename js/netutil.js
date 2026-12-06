@@ -161,10 +161,10 @@ LTS.netutil = (function () {
             return 2;
         return 1;
     }
-    // (11) ping の表示用記述（バー数＋ラベル。純関数。ms が null / 非数 / NaN / Infinity / 負のときは 0 本・"測定中"）
+    // (11) ping の表示用記述（バー数＋ラベル。純関数。ms が null / 非数 / NaN / Infinity / 負のときは 0 本・"測定待ち"）
     function describePing(ms) {
         if (typeof ms !== 'number' || !isFinite(ms) || ms < 0) {
-            return { bars: 0, label: '測定中' };
+            return { bars: 0, label: '測定待ち' };
         }
         var r = Math.round(ms);
         return { bars: pingBars(r), label: r + ' ms' };

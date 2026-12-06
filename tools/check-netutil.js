@@ -626,13 +626,13 @@ var nK = countGroup('(K) describePing', function () {
     check(d.bars === bars && d.label === label, msg);
   }
 
-  // null / 非数 / NaN / Infinity / 負 → {bars: 0, label: '測定中'}
-  expect(null, 0, '測定中', '(K) null → {0,"測定中"}');
-  expect(undefined, 0, '測定中', '(K) undefined → {0,"測定中"}');
-  expect('40', 0, '測定中', '(K) 文字列"40" → {0,"測定中"}');
-  expect(NaN, 0, '測定中', '(K) NaN → {0,"測定中"}');
-  expect(Infinity, 0, '測定中', '(K) Infinity → {0,"測定中"}');
-  expect(-1, 0, '測定中', '(K) -1 → {0,"測定中"}');
+  // null / 非数 / NaN / Infinity / 負 → {bars: 0, label: '測定待ち'}
+  expect(null, 0, '測定待ち', '(K) null → {0,"測定待ち"}');
+  expect(undefined, 0, '測定待ち', '(K) undefined → {0,"測定待ち"}');
+  expect('40', 0, '測定待ち', '(K) 文字列"40" → {0,"測定待ち"}');
+  expect(NaN, 0, '測定待ち', '(K) NaN → {0,"測定待ち"}');
+  expect(Infinity, 0, '測定待ち', '(K) Infinity → {0,"測定待ち"}');
+  expect(-1, 0, '測定待ち', '(K) -1 → {0,"測定待ち"}');
 
   // 有限の 0 以上の数（pingBars の閾値 [50,100,200]、ラベルは丸め後整数 + ' ms'）
   expect(0, 4, '0 ms', '(K) 0 → {4,"0 ms"}');

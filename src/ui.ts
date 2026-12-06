@@ -69,7 +69,7 @@ LTS.ui = (function () {
   /* ゲスト控室パネル：自分の ping 表示（段階5-12e-2。最初の1回だけ要素を作り、以降は使い回し） */
   var guestPingBox: HTMLElement | null = null;    // ping 表示コンテナ（#guestPanel の末尾に追加）
   var guestPingBars: HTMLSpanElement[] = [];      // バー用 span 4本（高さを段階的に変え、下揃え）
-  var guestPingLabel: HTMLSpanElement | null = null;  // 「NN ms」／「測定中」ラベル
+  var guestPingLabel: HTMLSpanElement | null = null;  // 「NN ms」／「測定待ち」ラベル
   var PING_BAR_ON: string = '#4CAF50';            // 点灯色
   var PING_BAR_OFF: string = '#555';              // 消灯色
   var PING_BAR_HEIGHTS: number[] = [4, 7, 10, 13]; // バーの高さ(px)

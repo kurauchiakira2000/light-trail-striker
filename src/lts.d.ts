@@ -620,7 +620,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
   // ネットワーク用純関数群（段階5-1。未使用・挙動不変）
   interface NameCheck { ok: boolean; reason: string; weight: number; }
   interface RttAverager { add(ms: number): boolean; average(): number | null; count(): number; reset(): void; }
-  // describePing の戻り値（バー数 0〜4 とラベル。0 本のときは "測定中"）
+  // describePing の戻り値（バー数 0〜4 とラベル。0 本のときは "測定待ち"）
   interface PingDescription { bars: number; label: string; }
   interface Netutil {
     generateRoomCode(rand?: () => number): string;
