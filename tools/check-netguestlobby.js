@@ -3267,6 +3267,97 @@ countGroup('IR-4 returnToRoom が false の場合は inRoom を送らない', fu
     }
   })();
 
+  // ---- IR-4e ホスト消失：blackholeで無音タイムアウトのみで failed（host-lost）----
+  (function () {
+    var clk = { v: 250000 };
+    var instancesBefore = net.instances.length;
+    var hostLobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2, now: function () { return clk.v; }, random: function () { return 0; },
+      Peer: FakePeer, onChange: function () {}
+    });
+    var counter = beginNotifyInRoomCount();
+    try {
+      var cx = connectGuestForH(hostLobby, clk, 'g0', 200);
+      check(cx.gl.lobby.state().status === 'waiting', 'IR-4e ゲスト status=waiting');
+      LTS.rng.setSource(mulberry32(57));
+      var sess = cx.hostLobby.start(makeSettings(2));
+      check(sess, 'IR-4e ホスト start() 成功');
+      if (sess) {
+        var st = 0;
+        var reached = false;
+        while (st < 200 && !reached) {
+          pump(); cx.hostLobby.tick(); pump(); cx.gl.lobby.tick(); pump(); clk.v = clk.v + 33; st = st + 1;
+          if (cx.gl.lobby.state().status === 'playing') { reached = true; }
+        }
+        check(reached, 'IR-4e ゲスト status=playing（steps=' + st + '）');
+        if (reached) {
+          var handle = cx.gl.lobby.takeMatch(function () { return 0; }, { keepRoom: true });
+          check(handle, 'IR-4e takeMatch(keepRoom:true) 成功');
+          if (handle) {
+            var r = runHostGuestMatch(sess, handle, clk, 40000);
+            check(r.ended === true, 'IR-4e 1試合目終了まで到達（ticks=' + r.ticks + '）');
+            if (r.ended) {
+              handle.destroy();
+              sess.destroy();
+              check(cx.gl.lobby.returnToRoom() === true, 'IR-4e ゲスト returnToRoom()===true');
+              check(cx.gl.lobby.state().status === 'waiting', 'IR-4e ゲスト status=waiting');
+              check(counter.count() === 1, 'IR-4e 1 回目の inRoom 送信（実際=' + counter.count() + '回）');
+
+              pump();
+              var hostPeer = net.instances[instancesBefore];
+              check(hostPeer !== undefined, 'IR-4e ホスト Peer 特定');
+              if (hostPeer === undefined) {
+                check(false, 'IR-4e ホスト Peer 特定失敗（blackhole をスキップ）');
+                cx.hostLobby.destroy();
+                cx.gl.lobby.destroy();
+                return;
+              }
+              check(hostPeer === net.peers[hostLobby.state().roomId], 'IR-4e hostPeer はホストの Peer');
+              net.blackhole(hostPeer);
+              pump();
+
+              var t0 = clk.v;
+
+              clk.v = t0 + 4500;
+              pump();
+              cx.gl.lobby.tick();
+              pump();
+              check(cx.gl.lobby.state().status === 'waiting', 'IR-4e 4.5秒後 status=waiting');
+
+              clk.v = t0 + 8000;
+              pump();
+              cx.gl.lobby.tick();
+              pump();
+              check(cx.gl.lobby.state().status === 'waiting', 'IR-4e 8秒後 status=waiting (実際=' + cx.gl.lobby.state().status + ')');
+
+              var failedReached = false;
+              var error = null;
+              while (clk.v < t0 + 10200 && !failedReached) {
+                pump();
+                cx.gl.lobby.tick();
+                pump();
+                clk.v = clk.v + 33;
+                if (cx.gl.lobby.state().status === 'failed') {
+                  failedReached = true;
+                  error = cx.gl.lobby.state().error;
+                }
+              }
+              check(failedReached, 'IR-4e 10.2秒以内に failed 到達 (実際=' + cx.gl.lobby.state().status + ')');
+              check(error === 'host-lost', 'IR-4e error=host-lost (実際=' + String(error) + ')');
+              check(cx.gl.lobby.returnToRoom() === false, 'IR-4e failed 後 returnToRoom()===false');
+              check(counter.count() === 1, 'IR-4e inRoom 追加送信なし（計=' + counter.count() + '回）');
+
+              cx.hostLobby.destroy();
+              cx.gl.lobby.destroy();
+            }
+          }
+        }
+      }
+    } finally {
+      counter.restore();
+    }
+  })();
+
 });
 
 // ----- IR-5 notifyInRoom が false を返しても returnToRoom は成功し onChange は 1 回だけ -----

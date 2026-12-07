@@ -3364,6 +3364,21 @@ countGroup('U-9 skipWhenAllIn 無視される inRoom', function () {
   pump();
   check(lobby.state().status === 'starting', 'U-9 status=starting');
   check(lobby.startCountdown() === 5, 'U-9 startCountdown()===5');
+
+  // 有効なゲストの inRoom が効くことの正の対照（外部 inRoom は無視されることの反対側）
+  g0.transport.send({ type: 'inRoom' }); pump(); lobby.tick(); pump();
+  check(lobby.startCountdown() === 5, 'U-9 g0 だけ inRoom ではまだ予告中 startCountdown()===5');
+
+  g1.transport.send({ type: 'inRoom' }); pump();
+  check(typeof lobby.startCountdown() !== 'number', 'U-9 g0,g1 全員 inRoom で即時開始扱い');
+
+  lobby.tick(); pump();
+  check(lobby.state().status === 'playing', 'U-9 全員 inRoom 後の tick で status=playing (実際=' + lobby.state().status + ')');
+
+  // playing になったら takeSession して destroy（U-4 の後始末の形に合わせる）
+  var sess2 = lobby.takeSession();
+  if (sess2) { sess2.destroy(); }
+
   if (sess1) { sess1.destroy(); }
   lobby.destroy();
 });
@@ -3493,6 +3508,33 @@ countGroup('V-1 keepAlive 間隔と seq', function () {
   pump();
   check(keepAlivesOf(g0).length === 2, 'V-1 1000ms 進めて 2 通目 (実際=' + keepAlivesOf(g0).length + ')');
   check(keepAlivesOf(g0)[1].seq === 2, 'V-1 2 通目 seq===2 (実際=' + String(keepAlivesOf(g0)[1].seq) + ')');
+
+  clk.v = clk.v + 999;
+  lobby.heartbeat();
+  pump();
+  check(keepAlivesOf(g0).length === 2, 'V-1 2通目から999ms 進めても追加送信なし');
+
+  clk.v = clk.v + 1;
+  lobby.heartbeat();
+  pump();
+  if (keepAlivesOf(g0).length !== 3) {
+    check(false, 'V-1 ちょうど1000msで3通目 (実際=' + keepAlivesOf(g0).length + ')');
+    lobby.destroy();
+    return;
+  }
+  check(keepAlivesOf(g0).length === 3, 'V-1 ちょうど1000msで3通目 (実際=' + keepAlivesOf(g0).length + ')');
+  check(keepAlivesOf(g0)[2].seq === 3, 'V-1 3通目 seq===3');
+
+  clk.v = clk.v + 1001;
+  lobby.heartbeat();
+  pump();
+  if (keepAlivesOf(g0).length !== 4) {
+    check(false, 'V-1 1001ms後で4通目 (実際=' + keepAlivesOf(g0).length + ')');
+    lobby.destroy();
+    return;
+  }
+  check(keepAlivesOf(g0).length === 4, 'V-1 1001ms後で4通目 (実際=' + keepAlivesOf(g0).length + ')');
+  check(keepAlivesOf(g0)[3].seq === 4, 'V-1 4通目 seq===4');
 
   lobby.destroy();
 });
@@ -3662,6 +3704,60 @@ countGroup('V-4 2 ゲストに同じ seq / 1 人切断でももう 1 人に届�
   check(keepAlivesOf(g0)[1].seq === 2, 'V-4 g0 2 通目 seq===2 (実際=' + String(keepAlivesOf(g0)[1].seq) + ')');
   check(keepAlivesOf(g1).length === g1Before, 'V-4 g1 に新規追加なし (前=' + g1Before + ' 後=' + keepAlivesOf(g1).length + ')');
 
+  lobby.destroy();
+});
+
+// ----- V-4b: 1人の送信が例外でも他のゲストへ keepAlive が届く -----
+countGroup('V-4b 1人の送信が例外でも他のゲストへ keepAlive が届く', function () {
+  LTS.rng.setSource(mulberry32(41));
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0.55; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'V-4b status=open (実際=' + lobby.state().status + ')');
+
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  check(waitJoinAll(lobby, 2, 200) < 200, 'V-4b waitJoinAll < 200');
+  check(lobby.state().guests.length === 2, 'V-4b guests 2件 (実際=' + lobby.state().guests.length + ')');
+
+  // ホスト側の Peer を特定し、g0 に対応するホスト側コネクション(incoming[0])の send を差し替え
+  var hostPeer = fakepeer.net.peers[lobby.state().roomId];
+  check(hostPeer !== undefined, 'V-4b ホスト Peer 特定');
+  var targetConn = hostPeer && hostPeer.incoming && hostPeer.incoming.length >= 1 ? hostPeer.incoming[0] : null;
+  check(targetConn !== null, 'V-4b g0 対応のホスト側コネクション 特定 (incoming[0])');
+  if (targetConn === null) {
+    check(false, 'V-4b targetConn が null のため以降をスキップ');
+    lobby.destroy();
+    return;
+  }
+
+  var throwCount = 0;
+  var origSend = targetConn.send;
+  targetConn.send = function (data) {
+    throwCount = throwCount + 1;
+    throw new Error('V-4b send 例外');
+  };
+
+  check(throwCount === 0, 'V-4b 差し替え直後 throwCount===0 (実際=' + throwCount + ')');
+
+  clk.v = clk.v + 1000;
+  var ex = null;
+  try { lobby.heartbeat(); } catch (e) { ex = e; }
+  pump();
+  check(ex === null, 'V-4b heartbeat 例外なし (ex=' + String(ex) + ')');
+  check(keepAlivesOf(g0).length === 0, 'V-4b g0 には keepAlive が届かない (実際=' + keepAlivesOf(g0).length + ')');
+  check(keepAlivesOf(g1).length === 1, 'V-4b g1 に keepAlive 1 通届く (実際=' + keepAlivesOf(g1).length + '件)');
+  check(throwCount >= 1, 'V-4b 差し替え send が少なくとも 1 回呼ばれ投げた (throwCount=' + throwCount + ')');
+  check(lobby.state().guests.length === 2, 'V-4b guests 2件のまま (実際=' + lobby.state().guests.length + ')');
+
+  // 差し替えを元に戻してから destroy
+  targetConn.send = origSend;
   lobby.destroy();
 });
 
@@ -4061,15 +4157,30 @@ countGroup('SG-7 切断中もゲストのデータチャネル送受信が続く
   lobby.tick(); pump();
   check(lobby.state().guests.length === 1, 'SG-7 切断後 tick でも guests 1件');
 
-  var sendOk = false;
-  try { g0.transport.send({ type: 'ping-from-guest', payload: 'hello' }); sendOk = true; } catch (e) { sendOk = false; }
-  pump();
-  check(sendOk === true, 'SG-7 ゲスト送信 例外なし');
-  check(lobby.state().guests.length === 1, 'SG-7 送信後も guests 1件');
-
   clk.v = clk.v + 1000;
   lobby.heartbeat(); pump();
   check(keepAlivesOf(g0).length === 1, 'SG-7 切断中も keepAlive 1 通届く');
+
+  var k1 = findKeepAlive(g0.received, 1);
+  check(k1 !== null, 'SG-7 切断中 keepAlive 1 通目 seq 取得 (k1=' + JSON.stringify(k1) + ')');
+  if (k1 === null) { check(false, 'SG-7 k1 null で中断'); lobby.destroy(); return; }
+
+  clk.v = clk.v + 40;
+  var sendOk = false;
+  try { g0.transport.send({ type: 'keepAliveAck', seq: 1 }); sendOk = true; } catch (e) { sendOk = false; }
+  pump();
+  check(sendOk === true, 'SG-7 切断中ゲスト keepAliveAck 送信 例外なし');
+
+  clk.v = clk.v + 1000;
+  lobby.heartbeat();
+  pump();
+
+  var k2 = findKeepAlive(g0.received, 2);
+  check(k2 !== null, 'SG-7 切断中 keepAlive 2 通目届く (k2=' + JSON.stringify(k2) + ')');
+  if (k2 === null) { check(false, 'SG-7 k2 null で中断'); lobby.destroy(); return; }
+
+  check(k2.rtt === 40, 'SG-7 切断中でもゲストの ack をホストが処理し rtt===40 が載る (実際=' + JSON.stringify(k2) + ')');
+  check(lobby.state().guests.length === 1, 'SG-7 ack 後も guests 1件');
 
   check(lobby.state().status === 'open', 'SG-7 status=open のまま');
   check(lobby.state().signalingLost === true, 'SG-7 signalingLost のまま');
