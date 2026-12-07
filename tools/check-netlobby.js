@@ -637,6 +637,7 @@ countGroup('L-5 開始', function () {
 
   var sess = lobby.start(settings);
   check(sess !== null, 'L-5 start セッション非 null');
+  if (sess === null) { check(false, 'L-5 start 失敗のため中断'); lobby.destroy(); return; }
   check(lobby.state().status === 'playing', 'L-5 start 後 status=playing (実際=' + lobby.state().status + ')');
   check(JSON.stringify(settings) === settingsJsonBefore, 'L-5 settings 未変更 (呼び出し前後の JSON 一致)');
 
@@ -671,7 +672,7 @@ countGroup('L-5 開始', function () {
   check(g0.session.view() !== null && g0.session.view().ended === true, 'L-5 ゲスト0 view().ended===true');
   check(g1.session.view() !== null && g1.session.view().ended === true, 'L-5 ゲスト1 view().ended===true');
   check(sess.state.winner !== null, 'L-5 ホスト winner !== null (実際=' + JSON.stringify(sess.state.winner ? sess.state.winner.id : null) + ')');
-  if (sess.state.winner === null) { if (sess) { sess.destroy(); } lobby.destroy(); return; }
+  if (sess.state.winner === null) { sess.destroy(); lobby.destroy(); return; }
   check(g0.session.client().winnerId === sess.state.winner.id, 'L-5 ゲスト0 winnerId===' + sess.state.winner.id + ' (実際=' + g0.session.client().winnerId + ')');
   check(g1.session.client().winnerId === sess.state.winner.id, 'L-5 ゲスト1 winnerId===' + sess.state.winner.id + ' (実際=' + g1.session.client().winnerId + ')');
 
@@ -3648,12 +3649,13 @@ countGroup('V-3 starting / playing でも送信し seq は増える', function (
   lobby.heartbeat();
   pump();
   check(keepAlivesOf(g0).length === 3, 'V-3 playing 3 通目 (実際=' + keepAlivesOf(g0).length + ')');
+  if (keepAlivesOf(g0).length !== 3) { if (sess) { sess.destroy(); } lobby.destroy(); return; }
   check(keepAlivesOf(g0)[2].seq === 3, 'V-3 playing seq===3 (実際=' + String(keepAlivesOf(g0)[2].seq) + ')');
   clk.v = clk.v + 1000;
   lobby.heartbeat();
   pump();
   check(keepAlivesOf(g0).length === 4, 'V-3 playing 4 通目 (実際=' + keepAlivesOf(g0).length + ')');
-  if (keepAlivesOf(g0).length !== 4) { lobby.destroy(); return; }
+  if (keepAlivesOf(g0).length !== 4) { if (sess) { sess.destroy(); } lobby.destroy(); return; }
   check(keepAlivesOf(g0)[3].seq === 4, 'V-3 playing seq===4 (実際=' + String(keepAlivesOf(g0)[3].seq) + ')');
 
   if (sess) { sess.destroy(); }
@@ -4438,6 +4440,185 @@ countGroup('SG-12 タイムアウト後に遅れて open が来たら復帰', fu
   lobby.destroy();
 });
 
+// ============================================================
+// SG-13 開設後の open 再発火（別idは無視・非切断中は何も起きない）
+// ============================================================
+countGroup('SG-13 開設後の open 再発火（別idは無視・非切断中は何も起きない）', function () {
+  var clk = { v: 250000 };
+  var changeCount = 0;
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () { changeCount = changeCount + 1; }
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'SG-13 status=open (実際=' + lobby.state().status + ')');
+  var roomId0 = lobby.state().roomId;
+  check(roomId0 !== null, 'SG-13 roomId 非 null');
+  var hostPeer = fakepeer.net.peers[roomId0];
+  check(hostPeer !== undefined, 'SG-13 hostPeer 非 undefined');
+  if (hostPeer === undefined) { lobby.destroy(); return; }
+
+  dropSignaling(hostPeer, { releaseId: true });
+  pump();
+  check(lobby.state().signalingLost === true, 'SG-13 切断後 signalingLost===true');
+  var cBefore = changeCount;
+
+  // 別 id の 'open' は無視される
+  hostPeer._emit('open', 'LTS-ZZZZ');
+  pump();
+  check(lobby.state().roomId === roomId0, 'SG-13 別idの open で roomId 不変 (実際=' + String(lobby.state().roomId) + ')');
+  check(lobby.state().signalingLost === true, 'SG-13 別idの open で signalingLost のまま');
+  check(changeCount === cBefore, 'SG-13 別idの open で onChange 増なし (前=' + cBefore + ' 後=' + changeCount + ')');
+  check(lobby.state().status === 'open', 'SG-13 別idの open で status=open のまま');
+
+  // 同じ id の 'open' で復帰
+  hostPeer._emit('open', roomId0);
+  pump();
+  check(lobby.state().signalingLost === false, 'SG-13 同じidの open で signalingLost===false');
+  check(changeCount === cBefore + 1, 'SG-13 同じidの open で onChange ちょうど 1 回増 (前=' + cBefore + ' 後=' + changeCount + ')');
+
+  // 非切断中の再発火は何も起きない
+  var cAfter = changeCount;
+  hostPeer._emit('open', roomId0);
+  pump();
+  check(changeCount === cAfter, 'SG-13 非切断中の open 再発火で onChange 増なし (前=' + cAfter + ' 後=' + changeCount + ')');
+  check(lobby.state().roomId === roomId0 && lobby.state().signalingLost === false, 'SG-13 非切断中の open 再発火で状態不変');
+
+  lobby.destroy();
+});
+
+// ============================================================
+// SG-14 予告中(starting)のシグナリング断→再接続で復帰
+// ============================================================
+countGroup('SG-14 予告中(starting)のシグナリング断→再接続で復帰', function () {
+  LTS.rng.setSource(mulberry32(141));
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'SG-14 status=open (実際=' + lobby.state().status + ')');
+
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  check(waitJoinAll(lobby, 1, 200) < 200, 'SG-14 ゲスト join 完了');
+  check(lobby.state().guests.length === 1, 'SG-14 guests 1件');
+
+  check(lobby.requestStart(makeSettings(3)) === true, 'SG-14 requestStart true');
+  check(lobby.state().status === 'starting', 'SG-14 status=starting (実際=' + lobby.state().status + ')');
+  var tStart = clk.v;
+
+  // 予告期限(5秒)より前に最初の再接続が試行される必要がある
+  if (C.SIGNALING_RETRY_DELAYS_SEC[0] * 1000 >= 5000) {
+    check(false, 'SG-14 予告期限前に再接続が試行されない (delays[0]*1000=' + String(C.SIGNALING_RETRY_DELAYS_SEC[0] * 1000) + ')');
+    lobby.destroy();
+    return;
+  }
+
+  var hostPeer = fakepeer.net.peers[lobby.state().roomId];
+  check(hostPeer !== undefined, 'SG-14 hostPeer 非 undefined');
+  if (hostPeer === undefined) { lobby.destroy(); return; }
+  dropSignaling(hostPeer, { releaseId: true });
+  pump();
+  check(lobby.state().signalingLost === true, 'SG-14 切断後 signalingLost===true');
+  check(lobby.state().status === 'starting', 'SG-14 切断後 status=starting');
+
+  var reconnectCount = beginReconnectCount();
+  try {
+    clk.v = tStart + C.SIGNALING_RETRY_DELAYS_SEC[0] * 1000;
+    lobby.tick(); pump();
+    check(reconnectCount() === 1, 'SG-14 1 回目 reconnect (回数=' + reconnectCount() + ')');
+    check(lobby.state().signalingLost === false, 'SG-14 starting 中でも再接続で復帰 (実際=' + String(lobby.state().signalingLost) + ')');
+    check(lobby.state().status === 'starting', 'SG-14 復帰後も starting のまま (実際=' + lobby.state().status + ')');
+  } finally {
+    endReconnectCount();
+  }
+
+  waitPlaying(clk, lobby, 2000);
+  check(lobby.state().status === 'playing', 'SG-14 期限までに playing (実際=' + lobby.state().status + ')');
+  check(lobby.state().signalingLost === false, 'SG-14 playing 後 signalingLost===false');
+  check(lobby.state().error === null, 'SG-14 error===null (実際=' + String(lobby.state().error) + ')');
+
+  var sess = lobby.takeSession();
+  if (sess) { sess.destroy(); }
+  lobby.destroy();
+});
+
+// ============================================================
+// SG-15 予告中のシグナリング断が続いても failed にならず期限で playing へ
+// ============================================================
+countGroup('SG-15 予告中のシグナリング断が続いても failed にならず期限で playing へ', function () {
+  fakepeer.net.signalingDown = true;
+  try {
+    var clk = { v: 250000 };
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    check(lobby.state().status === 'open', 'SG-15 status=open (実際=' + lobby.state().status + ')');
+
+    var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+    check(waitJoinAll(lobby, 1, 200) < 200, 'SG-15 ゲスト join 完了');
+    check(lobby.state().guests.length === 1, 'SG-15 guests 1件');
+
+    check(lobby.requestStart(makeSettings(3)) === true, 'SG-15 requestStart true');
+    check(lobby.state().status === 'starting', 'SG-15 status=starting (実際=' + lobby.state().status + ')');
+    var tStart = clk.v;
+
+    // 予告期限(5秒)より前に 2 回の再接続が試行される必要がある
+    if ((C.SIGNALING_RETRY_DELAYS_SEC[0] + C.SIGNALING_RETRY_DELAYS_SEC[1]) * 1000 >= 5000) {
+      check(false, 'SG-15 予告期限前に再接続が試行されない (delays[0]+delays[1]*1000=' + String((C.SIGNALING_RETRY_DELAYS_SEC[0] + C.SIGNALING_RETRY_DELAYS_SEC[1]) * 1000) + ')');
+      lobby.destroy();
+      return;
+    }
+
+    var hostPeer = fakepeer.net.peers[lobby.state().roomId];
+    check(hostPeer !== undefined, 'SG-15 hostPeer 非 undefined');
+    if (hostPeer === undefined) { lobby.destroy(); return; }
+    dropSignaling(hostPeer, { releaseId: true });
+    pump();
+    check(lobby.state().signalingLost === true, 'SG-15 切断後 signalingLost===true');
+
+    var reconnectCount = beginReconnectCount();
+    try {
+      clk.v = tStart + C.SIGNALING_RETRY_DELAYS_SEC[0] * 1000;
+      lobby.tick(); pump();
+      check(reconnectCount() === 1, 'SG-15 1 回目 reconnect (回数=' + reconnectCount() + ')');
+      check(lobby.state().signalingLost === true, 'SG-15 1 回目後 signalingLost のまま');
+      check(lobby.state().status === 'starting', 'SG-15 1 回目後 status=starting (実際=' + lobby.state().status + ')');
+
+      clk.v = clk.v + C.SIGNALING_RETRY_DELAYS_SEC[1] * 1000;
+      lobby.tick(); pump();
+      check(reconnectCount() === 2, 'SG-15 2 回目 reconnect (回数=' + reconnectCount() + ')');
+      check(lobby.state().signalingLost === true, 'SG-15 2 回目後 signalingLost のまま');
+      check(lobby.state().status === 'starting', 'SG-15 2 回目後 status=starting (実際=' + lobby.state().status + ')');
+      check(clk.v < tStart + 5000, 'SG-15 2 回目後 clk が予告期限前 (実際=' + String(clk.v) + ')');
+    } finally {
+      endReconnectCount();
+    }
+
+    waitPlaying(clk, lobby, 2000);
+    check(lobby.state().status === 'playing', 'SG-15 失敗が続いても期限で playing (実際=' + lobby.state().status + ')');
+    check(lobby.state().signalingLost === true, 'SG-15 playing 後 signalingLost===true');
+    check(lobby.state().error === null, 'SG-15 failed にならない (実際=' + String(lobby.state().error) + ')');
+  } finally {
+    fakepeer.net.signalingDown = false;
+  }
+  var sess = lobby.takeSession();
+  if (sess) { sess.destroy(); }
+  lobby.destroy();
+});
+
 // RT-1..RT-9  RTT 測定（段階5-12e-1a）
 //   時計は 250000 始点、前進の差分だけ進める。heartbeat はテスト側から直接呼ぶ。
 
@@ -4701,6 +4882,8 @@ countGroup('RT-4 覚えていないseqのackは無視', function () {
 });
 
 // RT-5: ゲストが抜けると averager が捨てられる（古い値が再参加後に出ない）。
+// 注: peerId は単調増加で再利用されないため、averager の破棄(netlobby heartbeat の delete)を外しても、このテストは落ちない。
+// ここで確認するのは、再参加者が新しい peerId の averager で開始し、離脱前の rtt が持ち越されないこと。
 countGroup('RT-5 ゲスト離脱でaverager破棄', function () {
   var clk = { v: 250000 };
   var lobby = LTS.netlobby.createHostLobby({
