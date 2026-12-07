@@ -79,3 +79,33 @@
 - lib/ 以下のファイル（PeerJS 本体など）は変更しない。追加・更新は事前に相談し、版・取得元・ハッシュを lib/README.md に記録する
 - グローバルの Peer（PeerJS）を参照してよいのは src/peerlink.ts のみ。他のモジュールは LTS.peerlink 経由でのみ通信ライブラリに触れる
 - 通信のICEサーバーはSTUNのみ（TURNは使わない）。変更する場合は事前に相談する
+
+## 段階5で追加された check と実行ルール
+
+  - check-client-net.js: client.aborted / client.pings の公開と validate の netutil 不在フォールバック廃止を検証
+  - check-host-net.js: host の RTT 計測と sync.pings を検証（ローカル Session は挙動不変）
+  - check-input.js: スマホ操作（スワイプ/十字キー）の相対操作検証
+  - check-match.js: MatchHandle（src/match.ts）の契約テスト
+  - check-netguest.js: ゲスト端末 netsession.createGuest の契約テスト
+  - check-netguestlobby.js: src/netlobby.ts createGuestLobby の契約テスト（偽 PeerJS ネットワーク上）
+  - check-netjoin.js: 参加ハンドシェイクの契約テスト
+  - check-netlobby.js: src/netlobby.ts の契約テスト（偽 PeerJS ネットワーク上）
+  - check-netmux.js: netmux の契約テスト
+  - check-netsession.js: netsession の契約テスト
+  - check-netutil.js: netutil の単体検証
+  - check-peerlink.js: src/peerlink.ts の契約テスト（偽 PeerJS ネットワーク上）
+  - check-peerlink-reconnect.js: peerlink.createHost の reconnect() 契約テスト（偽 PeerJS ネットワーク上）
+  - check-peertransport.js: MemLink と peertransport の契約テスト
+
+### 実行ルール
+- 自動チェック（21 本）: faults, host-net, input, kick, match, netguest, netguestlobby, netjoin, netlobby, netmux, netsession, netutil, peerlink, peerlink-reconnect, peertransport, roomlink, snapshot, transport, turn-invariants, validate, client-net。変更に関係するものは、Cline が `node tools\check-xxx.js` で実行してよい。
+- 人間専用（3 本）: check-client.js, check-host-equiv.js, check-session.js。時間がかかるため、Cline は実行しない。client・host・session・netsession・validate・snapshot などに影響する変更をした場合は、報告に「人間専用チェックの実行が必要」と書く。
+- `tools\run-checks.ps1` は、人が使う一括実行ツール。`.\tools\run-checks.ps1` で自動チェック 21 本を並列実行し、全件成功なら最後に `DONE (N sec) checks=21 NG=0` と出る。`-Human` で人間専用 3 本、`-Only 名前,名前` で一部、`-Serial` で 1 本ずつ、`-Detail` で全件の件数も表示する。人の依頼なしに、このファイルを編集しない。
+
+## 段階5の作業ルール
+- Git: Cline は git add / commit / tag / stash / checkout / restore をしない（コミットは人が行う）。読み取りは `git --no-pager` を使う。
+- 実行方法: リダイレクト（npx tsc を含む）、一時ファイル、`node -e` を使わない。npx tsc は実際にビルドする（--noEmit は使わない）。
+- 報告: 「...」「…」で出力を省略しない。出力を要約表で代用しない。ハッシュ（SHA256）は全桁で書く。diff は貼らない（人が実際の出力を取る）。
+- テスト: 乱数は LTS.rng.setSource(mulberry32(固定seed)) で固定する。偽時計は 0 以外（例: 250000）から始めて前進のみ。新しいテストで process.exit を使わない。常に真になるチェック・if で囲んだだけのチェック・重複するチェックを作らない。チェックの条件やメッセージで null を参照しない（先に check で確認し、後始末をして return する。早期 return の前には check(false, …) を置く）。測定値に合わせてテストを書き換えない（想定と違う結果が出たら、止めて、そのまま報告する）。
+- ミューテーション検証: js/ を直接編集して変異を入れる。変異ごとに、変異前後の該当行、変異後の SHA256（全桁）、テストの全出力（「検証項目数=… 違反=…」の行まで）、落ちたチェックのメッセージ全文を報告する。npx tsc で復元し、復元後の SHA256 が変異前と一致することを確認する。検出されなかった変異は、そのまま報告する（等価変異かどうかは、人が判断する）。
+- 外部由来の文字列（部屋コード、名前など）は textContent で表示する（innerHTML は使わない）。
