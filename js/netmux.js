@@ -1,6 +1,6 @@
 "use strict";
 /* ============================================================
- * netmux.ts - 複数 HostTransport の束ね（段階5-8a。未使用・挙動不変）
+ * netmux.ts - 複数 HostTransport の束ね（段階5-8a）
  * ============================================================ */
 window.LTS = window.LTS || {};
 LTS.netmux = (function () {

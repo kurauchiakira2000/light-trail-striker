@@ -112,14 +112,14 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     TPS_Z_SCALE: number;
     CYCLE_FRAMES: number;
     CYCLE_MAX: number;
-    // 通信同期設定（未使用・挙動不変。次のステップで実装予定）
+    // 通信同期設定
     SYNC_MODE: 'strict' | 'grace';
     SYNC_GRACE_CYCLES: number;
     LOCAL_CLIENT_SYNC_EVERY_FRAME: boolean;
     AI_BOUNDARY_ONLY: boolean;
     SYNC_CYCLE_TOLERANCE: number;
     CLIENT_MAX_EXTRAPOLATE: number;
-    // 通信同期設定（未使用・挙動不変。次のステップで実装予定）
+    // 通信同期設定
     KICK_SEC: number;                        // ホスト: ゲストの同期OKが無音でこの秒数続いたらキック(秒)
     CLIENT_LOST_MSG_SEC: number;             // ゲスト: ホストの sync/hold が無音でこの秒数続いたら「通信が途切れました」表示(秒)
     CLIENT_KICKED_SEC: number;               // ゲスト: 同上の無音がこの秒数続いたらキックされたと判断(秒)
@@ -138,7 +138,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     JOIN_HELLO_TIMEOUT_SEC: number;          // ホスト: 接続後 hello が来ない接続を切るまでの秒数
     JOIN_WELCOME_TIMEOUT_SEC: number;        // ゲスト: hello 送信後 welcome/reject が来ないとみなす秒数
     JOIN_REJECT_LINGER_MS: number;           // ホスト: reject 送信後、接続を切るまでの猶予(ms)
-    // ルームコード・バージョン照合・ping・名前検証（段階5-1。未使用・挙動不変）
+    // ルームコード・バージョン照合・ping・名前検証（段階5-1）
     GAME_VERSION: string;
     PING_WINDOW: number;
     PING_BAR_THRESHOLDS_MS: number[];
@@ -444,7 +444,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     cycleNext(c: number): number;              // 次の cycle 番号(CYCLE_MAX の次は1)
   }
 
-  // スナップショット作成・適用（通信用。未使用・挙動不変）
+  // スナップショット作成・適用（通信用）
   interface Snapshot {
     // ホストの GameState から sync メッセージ用のプレイヤー配列を作る。
     //   ack[i] は players[i] についてクライアントが確認済みの長さ(全体送信なら {pathLen:0, spinLen:0})。
@@ -521,7 +521,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     p2?: { x: number; y: number };
   }
 
-  // ゲームクライアント（通信用。未使用・挙動不変。補間は extrapolate.ts で実装済み）
+  // ゲームクライアント（通信用。補間は extrapolate.ts で実装済み）
   interface GameClient {
     view: ViewState;                 // 描画用状態(init で作り、sync で更新)
     inited: boolean;                 // init 受信済みか
@@ -561,7 +561,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     create(opts: ClientOptions): GameClient;
   }
 
-  // ゲームホスト（通信用。未使用・挙動不変）
+  // ゲームホスト（通信用）
   interface HostPeer { peerId: number; yourIds: number[]; syncEveryFrame: boolean; ackRequired?: boolean; remoteControl?: boolean; }  // 既定 true: このピアの ack を待つか / remoteControl: 既定 true。false のピアはネットワーク入力で操作せず、remote.has の対象外になる（ホスト端末自身のクライアント用。人間入力・AI はホスト内の driver が担当する）。
   interface HostOptions {
     transport: HostTransport;
@@ -585,7 +585,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
   }
   interface HostModule { create(opts: HostOptions): GameHost; }
 
-  // ゲームセッション（通信用。未使用・挙動不変）
+  // ゲームセッション（通信用）
   interface SessionOptions {
     settings: any;   // TODO(type): createGame の settings と同じ
     onEvent?: (ev: GameEvent, frame: number) => void;   // 音・旋回エフェクト等の通知先
@@ -599,7 +599,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
   }
   interface SessionModule { create(opts: SessionOptions): GameSession; }
 
-  // 補間（通信用。未使用・挙動不変）
+  // 補間（通信用）
   interface Extrapolate {
     // view を1frameぶん補間で進める(host の advance と同じ順序。旋回確定・衝突判定・誘発爆発はしない)。
     step(view: ViewState, phase: 'countdown' | 'playing' | 'ended'): void;
@@ -617,7 +617,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
   interface RateLimiter { allow(peerId: number): boolean; }
   interface ValidateModule { checkUp(msg: unknown, bytes: number): ValidateResult; checkDown(msg: unknown, bytes: number, opts?: { strictNames?: boolean }): ValidateResult; createRateLimiter(now: () => number): RateLimiter; }
 
-  // ネットワーク用純関数群（段階5-1。未使用・挙動不変）
+  // ネットワーク用純関数群（段階5-1）
   interface NameCheck { ok: boolean; reason: string; weight: number; }
   interface RttAverager { add(ms: number): boolean; average(): number | null; count(): number; reset(): void; }
   // describePing の戻り値（バー数 0〜4 とラベル。0 本のときは "測定待ち"）
@@ -639,7 +639,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     buildHostStatusText(state: LTS.NetHostLobbyState): string;
   }
 
-  // 参加ハンドシェイク（段階5-7a。未使用・挙動不変）
+  // 参加ハンドシェイク（段階5-7a）
   type JoinRejectReason = 'version' | 'full' | 'started';
   type JoinResult = { ok: true } | { ok: false; reason: JoinRejectReason | 'closed' | 'timeout' };
   interface JoinGuestInfo { peerId: number; name: string; }
@@ -676,12 +676,12 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     createGuest(opts: GuestJoinOptions): GuestJoin;
   }
 
-  // 複数 HostTransport の束ね（段階5-8a。未使用・挙動不変）
+  // 複数 HostTransport の束ね（段階5-8a）
   interface HostMuxPart { transport: HostTransport; closePeer?: (peerId: number) => void; }
   interface HostMux extends HostTransport { closePeer(peerId: number): void; }
   interface NetmuxModule { createHostMux(parts: HostMuxPart[]): HostMux; }
 
-  // ホスト端末用ネットワークセッション（段階5-8b-1。未使用・挙動不変）
+  // ホスト端末用ネットワークセッション（段階5-8b-1）
   interface NetGuestSlot { peerId: number; yourIds: number[]; }
   interface NetHostSessionOptions {
     settings: any;                              // session.ts と同じ（count, showPersonality, players）
@@ -696,7 +696,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
   }
   interface NetHostSession extends GameSession { localIds: number[]; destroy(): void; }
 
-  // ゲスト端末用ネットワークセッション（段階5-8c-1。未使用・挙動不変）
+  // ゲスト端末用ネットワークセッション（段階5-8c-1）
   type GuestSessionStatus = 'joining' | 'waiting' | 'playing' | 'failed' | 'destroyed';
   interface NetGuestSessionOptions {
     transport: ClientTransport;
@@ -847,7 +847,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     createHost(session: NetHostSession): MatchHandle;
   }
 
-  // PeerLink 上の Transport 実装（段階5-6a。未使用・挙動不変）
+  // PeerLink 上の Transport 実装（段階5-6a）
   // PeerJS に依存しない接続の抽象。
   interface PeerLinkConn {
     send(data: string): void;                 // 失敗時は例外を投げてよい

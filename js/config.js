@@ -103,7 +103,7 @@ LTS.config = (function () {
     // cycle番号（同期単位。パフォーマンス調整用の設定値）
     var CYCLE_FRAMES = 3; // 1cycle=3frame
     var CYCLE_MAX = 1000000; // cycle番号は 1〜CYCLE_MAX で循環
-    // 通信同期設定（未使用・挙動不変。次のステップで実装予定）
+    // 通信同期設定
     // strict: 全員の同期OKが揃うまで厳密に停止 / grace: SYNC_GRACE_CYCLES cycle 先行を許容
     var SYNC_MODE = 'strict';
     var SYNC_GRACE_CYCLES = 1; // grace モードで許容する先行 cycle 数
@@ -127,11 +127,11 @@ LTS.config = (function () {
     var MAX_MSG_BYTES_UP = 4096; // ゲスト→ホストのメッセージ最大サイズ(JSON文字列長)
     var MAX_MSG_BYTES_DOWN = 262144; // ホスト→ゲストのメッセージ最大サイズ
     var INPUT_RATE_MAX_PER_SEC = 40; // ゲストからの syncOk の最大受理頻度(回/秒)
-    // 参加ハンドシェイク（段階5-7a。未使用・挙動不変）
+    // 参加ハンドシェイク（段階5-7a）
     var JOIN_HELLO_TIMEOUT_SEC = 5; // ホスト: 接続後 hello が来ない接続を切るまでの秒数
     var JOIN_WELCOME_TIMEOUT_SEC = 10; // ゲスト: hello 送信後 welcome/reject が来ないとみなす秒数
     var JOIN_REJECT_LINGER_MS = 1000; // ホスト: reject 送信後、接続を切るまでの猶予(ms)。送信が消えないため
-    // ルームコード・バージョン照合・ping・名前検証（段階5-1。未使用・挙動不変）
+    // ルームコード・バージョン照合・ping・名前検証（段階5-1）
     var GAME_VERSION = '1.0.0'; // ゲームバージョン A.B.C
     var PING_WINDOW = 10; // RTT 移動平均の個数
     var PING_BAR_THRESHOLDS_MS = [50, 100, 200]; // 4本=50以下 / 3本=51〜100 / 2本=101〜200 / 1本=201以上

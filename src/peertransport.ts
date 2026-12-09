@@ -1,5 +1,5 @@
 /* ============================================================
- * peertransport.js - PeerLink 上の Transport 実装（段階5-6a。未使用・挙動不変）
+ * peertransport.js - PeerLink 上の Transport 実装（段階5-6a）
  * PeerLinkConn / PeerLinkHost（PeerJS 非依存）をラップし、
  * HostTransport / ClientTransport を提供する。
  * ============================================================ */
