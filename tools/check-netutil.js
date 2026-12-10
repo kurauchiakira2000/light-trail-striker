@@ -767,6 +767,361 @@ var nM = countGroup('(M) matchPingBarsFor', function () {
 console.log('(M) 件数=' + nM);
 
 // ============================================================
+// (N) 定数
+// ============================================================
+var nN = countGroup('(N) 定数', function () {
+  var before = checked;
+  var C = LTS.config;
+  check(C.ROOM_READY_TIMEOUT_SEC === 30, '(N) ROOM_READY_TIMEOUT_SEC=30');
+  check(C.ROOM_CODE_FAIL_MAX === 5, '(N) ROOM_CODE_FAIL_MAX=5');
+  check(C.ROOM_CODE_LOCK_SEC === 30, '(N) ROOM_CODE_LOCK_SEC=30');
+  check(C.ROOM_SWAPPED_NOTICE_SEC === 3, '(N) ROOM_SWAPPED_NOTICE_SEC=3');
+  check(C.ROOM_MAX_PLAYERS === 6, '(N) ROOM_MAX_PLAYERS=6');
+  check(C.ROOM_COLOR_COUNT === 6, '(N) ROOM_COLOR_COUNT=6');
+  check(C.MATCH_ID_LEN === 16, '(N) MATCH_ID_LEN=16');
+  // 空振り防止：グループ内の check 件数が期待どおり（7件 + 本ガードで 8 件）
+  check(checked - before === 7, '(N) チェック件数が期待どおり(7)');
+});
+console.log('(N) 件数=' + nN);
+
+// ============================================================
+// (O) resolveGuestName
+// ============================================================
+var nO = countGroup('(O) resolveGuestName', function () {
+  var before = checked;
+  var N = LTS.netutil;
+  function res(name, used) { return N.resolveGuestName(name, used); }
+
+  var r1 = res('ゲスト1', []);
+  check(r1.ok && r1.name === 'ゲスト1' && r1.changed === false, '(O) used=[] ゲスト1 → 同名 changed=false');
+  var r2 = res('ゲスト1', ['ゲスト1']);
+  check(r2.ok && r2.name === 'ゲスト2' && r2.changed === true, '(O) used=[ゲスト1] ゲスト1 → ゲスト2 changed');
+  var r3 = res('ゲスト1', ['ゲスト1','ゲスト2']);
+  check(r3.ok && r3.name === 'ゲスト3' && r3.changed === true, '(O) used=[ゲスト1,ゲスト2] → ゲスト3');
+  var r4 = res('ゲスト2', ['ゲスト2']);
+  check(r4.ok && r4.name === 'ゲスト1' && r4.changed === true, '(O) used=[ゲスト2] ゲスト2 → ゲスト1(最小未使用)');
+  var r5 = res('ゲスト1', ['ゲスト1','ゲスト3']);
+  check(r5.ok && r5.name === 'ゲスト2' && r5.changed === true, '(O) 間の穴 ゲスト2');
+  var r6 = res('ゲスト1', ['ゲスト1','ゲスト2','ゲスト3','ゲスト4','ゲスト5']);
+  check(r6.ok && r6.name === 'ゲスト6' && r6.changed === true, '(O) 1-5埋まり → ゲスト6');
+  var r7 = res('ゲスト１', ['ゲスト1']);
+  check(r7.ok && r7.name === 'ゲスト2' && r7.changed === true, '(O) 全角ゲスト１ nameKey同一視 → ゲスト2');
+  var r8 = res('ゲスト１', ['ゲスト2']);
+  check(r8.ok && r8.name === 'ゲスト１' && r8.changed === false, '(O) 全角ゲスト１ used=[ゲスト2] → そのまま changed=false');
+  var r9 = res('Taro', ['taro']);
+  check(!r9.ok && r9.reason === 'duplicate', '(O) Taro/taro → duplicate');
+  var r10 = res('ＴＡＲＯ', ['Taro']);
+  check(!r10.ok && r10.reason === 'duplicate', '(O) 全角ＴＡＲＯ/Taro → duplicate');
+  var r11 = res('ゲスト01', ['ゲスト01']);
+  check(!r11.ok && r11.reason === 'duplicate', '(O) ゲスト01/ゲスト01 → duplicate(ゲスト形式でない)');
+  var r12 = res('', []);
+  check(!r12.ok && r12.reason === 'invalid', '(O) 空文字 → invalid');
+  var r13 = res('a b', []);
+  check(!r13.ok && r13.reason === 'invalid', '(O) a b → invalid');
+  var r14 = res(null, []);
+  check(!r14.ok && r14.reason === 'invalid', '(O) null → invalid');
+  var r15 = res('ゲスト1', undefined);
+  check(r15.ok && r15.name === 'ゲスト1' && r15.changed === false, '(O) used=undefined → [] 扱い');
+  var r16 = res('ゲスト1', 'ゲスト1');
+  check(r16.ok && r16.name === 'ゲスト1' && r16.changed === false, '(O) used=文字列 → [] 扱い');
+  var r17 = res('ゲスト1', ['ゲスト1', 5, null, 'ゲスト1']);
+  check(r17.ok && r17.name === 'ゲスト2' && r17.changed === true, '(O) used=数値混在配列 → 文字列のみ判定 ゲスト2');
+  var used18 = ['ゲスト1','ゲスト2'];
+  var used18copy = used18.slice();
+  var r18 = res('ゲスト1', used18);
+  check(JSON.stringify(used18) === JSON.stringify(used18copy), '(O) used の内容が呼ばれる前後で変わらない');
+
+  var ro6 = res('ゲスト3', ['ゲスト1','ゲスト2','ゲスト3','ゲスト4','ゲスト5','ゲスト6']);
+  check(ro6.ok && ro6.name === 'ゲスト7' && ro6.changed === true, '(O) 1-6埋まり ゲスト3 → ゲスト7');
+  var rw = res('あいうえおかa', []);
+  check(!rw.ok && rw.reason === 'invalid', '(O) あいうえおかa weight超過 → invalid');
+
+  // 空振り防止：グループ内の check 件数が期待どおり（20件 + 本ガードで 21 件）
+  check(checked - before === 20, '(O) チェック件数が期待どおり(20)');
+});
+console.log('(O) 件数=' + nO);
+
+// ============================================================
+// (P) swapColor
+// ============================================================
+var nP = countGroup('(P) swapColor', function () {
+  var before = checked;
+  var N = LTS.netutil;
+
+  var r1 = N.swapColor([0, 1, 2], 0, 2);
+  check(r1.ok && JSON.stringify(r1.colors) === '[2,1,0]' && r1.changed === true && r1.swappedSlot === 2, '(P) 交換あり [0,1,2] slot0 wanted2 → [2,1,0] swappedSlot=2');
+  var r2 = N.swapColor([0, 1], 0, 5);
+  check(r2.ok && JSON.stringify(r2.colors) === '[5,1]' && r2.changed === true && r2.swappedSlot === -1, '(P) 未使用の色 [0,1] slot0 wanted5 → [5,1] swappedSlot=-1');
+  var r3 = N.swapColor([0, 1, 2], 1, 1);
+  check(r3.ok && JSON.stringify(r3.colors) === '[0,1,2]' && r3.changed === false && r3.swappedSlot === -1, '(P) 同じ色 changed=false');
+  check(!N.swapColor([0, 1, 2], -1, 1).ok, '(P) slot=-1 不正');
+  check(!N.swapColor([0, 1, 2], 3, 1).ok, '(P) slot=3 範囲外 不正');
+  check(!N.swapColor([0, 1, 2], 1.5, 1).ok, '(P) slot=1.5 不正');
+  check(!N.swapColor([0, 1, 2], '0', 1).ok, '(P) slot="0" 不正');
+  check(!N.swapColor([0, 1, 2], NaN, 1).ok, '(P) slot=NaN 不正');
+  check(!N.swapColor([0, 1, 2], 0, -1).ok, '(P) wanted=-1 不正');
+  check(!N.swapColor([0, 1, 2], 0, 6).ok, '(P) wanted=6 不正(ROOM_COLOR_COUNT=6)');
+  check(!N.swapColor([0, 1, 2], 0, 1.5).ok, '(P) wanted=1.5 不正');
+  check(!N.swapColor([0, 1, 2], 0, '1').ok, '(P) wanted="1" 不正');
+  check(!N.swapColor('abc', 0, 1).ok, '(P) colors 配列でない 不正');
+
+  var arr = [0, 1, 2];
+  var arrCopy = arr.slice();
+  var r14 = N.swapColor(arr, 0, 2);
+  check(r14.ok && JSON.stringify(arr) === JSON.stringify(arrCopy), '(P) 入力配列が変更されない');
+  check(r14.ok && r14.colors !== arr, '(P) 戻り値の colors は入力と別オブジェクト');
+
+  // 空振り防止：グループ内の check 件数が期待どおり（15件 + 本ガードで 16 件）
+  check(checked - before === 15, '(P) チェック件数が期待どおり(15)');
+});
+console.log('(P) 件数=' + nP);
+
+// ============================================================
+// (Q) guestCapacity / isRoomFull
+// ============================================================
+var nQ = countGroup('(Q) guestCapacity / isRoomFull', function () {
+  var before = checked;
+  var N = LTS.netutil;
+
+  check(N.guestCapacity(0) === 6, '(Q) guestCapacity(0)=6');
+  check(N.guestCapacity(1) === 5, '(Q) guestCapacity(1)=5');
+  check(N.guestCapacity(6) === 0, '(Q) guestCapacity(6)=0');
+  check(N.guestCapacity(7) === 0, '(Q) guestCapacity(7)=0');
+  check(N.guestCapacity(-1) === 0, '(Q) guestCapacity(-1)=0');
+  check(N.guestCapacity(1.5) === 0, '(Q) guestCapacity(1.5)=0');
+  check(N.guestCapacity('1') === 0, '(Q) guestCapacity("1")=0');
+
+  check(N.isRoomFull(2, 2, 5) === false, '(Q) isRoomFull(2,2,5)=false (capacity-1)');
+  check(N.isRoomFull(2, 3, 5) === true, '(Q) isRoomFull(2,3,5)=true (capacity)');
+  check(N.isRoomFull(3, 3, 5) === true, '(Q) isRoomFull(3,3,5)=true (capacity+1)');
+  check(N.isRoomFull(0, 0, 0) === true, '(Q) isRoomFull(0,0,0)=true (capacity=0)');
+
+  check(N.isRoomFull(-1, 0, 5) === true, '(Q) isRoomFull 負 → true');
+  check(N.isRoomFull(0, -1, 5) === true, '(Q) isRoomFull 負 → true');
+  check(N.isRoomFull(0, 0, -1) === true, '(Q) isRoomFull 負capacity → true');
+  check(N.isRoomFull(1.5, 0, 5) === true, '(Q) isRoomFull 小数 → true');
+  check(N.isRoomFull(0, '1', 5) === true, '(Q) isRoomFull 文字列 → true');
+
+  // 空振り防止：グループ内の check 件数が期待どおり（16件 + 本ガードで 17 件）
+  check(checked - before === 16, '(Q) チェック件数が期待どおり(16)');
+});
+console.log('(Q) 件数=' + nQ);
+
+// ============================================================
+// (R) makeMatchId
+// ============================================================
+var nR = countGroup('(R) makeMatchId', function () {
+  var before = checked;
+  var N = LTS.netutil;
+
+  // mulberry32(1) で 200 件：長さ16・文字集合内・一意
+  (function () {
+    var rand = mulberry32(1);
+    var seen = {};
+    var allLen16 = true;
+    var allInChars = true;
+    var allUnique = true;
+    var chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+    var i = 0;
+    while (i < 200) {
+      var id = N.makeMatchId(rand);
+      if (id.length !== 16) allLen16 = false;
+      var k = 0;
+      while (k < id.length) {
+        if (chars.indexOf(id.charAt(k)) < 0) allInChars = false;
+        k++;
+      }
+      if (seen[id]) allUnique = false;
+      seen[id] = true;
+      i++;
+    }
+    check(allLen16, '(R) mulberry32(1) 200件 すべて長さ16');
+    check(allInChars, '(R) mulberry32(1) 200件 すべて英数小文字');
+    check(allUnique, '(R) mulberry32(1) 200件 すべて一意');
+  })();
+
+  check(N.makeMatchId(function () { return 0; }) === 'aaaaaaaaaaaaaaaa', '(R) rand=()=>0 → aaaaaaaaaaaaaaaa');
+  check(N.makeMatchId(function () { return 0.9999999; }) === '9999999999999999', '(R) rand=()=>0.9999999 → 9999999999999999');
+  check(N.makeMatchId(function () { return NaN; }) === 'aaaaaaaaaaaaaaaa', '(R) rand=()=>NaN → aaaaaaaaaaaaaaaa');
+  check(N.makeMatchId(function () { return -1; }) === 'aaaaaaaaaaaaaaaa', '(R) rand=()=>-1 → aaaaaaaaaaaaaaaa');
+  check(N.makeMatchId(function () { return 5; }) === '9999999999999999', '(R) rand=()=>5 → 9999999999999999');
+
+  (function () {
+    var allValid = true;
+    var i = 0;
+    while (i < 50) {
+      var id = N.makeMatchId();
+      if (id.length !== 16) allValid = false;
+      var k = 0;
+      while (k < id.length) {
+        if ('abcdefghijklmnopqrstuvwxyz0123456789'.indexOf(id.charAt(k)) < 0) allValid = false;
+        k++;
+      }
+      i++;
+    }
+    check(allValid, '(R) rand 省略 50件 すべて有効');
+  })();
+
+  // LTS.rng を消費しない
+  (function () {
+    var called = 0;
+    LTS.rng.setSource(function () { called++; return 0.5; });
+    N.makeMatchId();
+    check(called === 0, '(R) makeMatchId は LTS.rng を消費しない (called=' + called + ')');
+    LTS.rng.setSource(mulberry32(1));
+  })();
+
+  // 空振り防止：グループ内の check 件数が期待どおり（10件 + 本ガードで 11 件）
+  check(checked - before === 10, '(R) チェック件数が期待どおり(10)');
+});
+console.log('(R) 件数=' + nR);
+
+// ============================================================
+// (S) isValidControl
+// ============================================================
+var nS = countGroup('(S) isValidControl', function () {
+  var before = checked;
+  var N = LTS.netutil;
+
+  check(N.isValidControl('cpu', []) === true, '(S) cpu allowedIds=[] → true');
+  check(N.isValidControl('cpu', undefined) === true, '(S) cpu allowedIds=undefined → true');
+  check(N.isValidControl('arrows', ['arrows','wasd']) === true, '(S) arrows → true');
+  check(N.isValidControl('mouse', ['arrows','wasd']) === false, '(S) mouse → false');
+  check(N.isValidControl('', ['arrows','wasd']) === false, '(S) 空文字 → false');
+  check(N.isValidControl(null, ['arrows','wasd']) === false, '(S) null → false');
+  check(N.isValidControl(123, ['arrows','wasd']) === false, '(S) 数値 → false');
+  check(N.isValidControl('CPU', ['arrows','wasd']) === false, '(S) 大文字CPU → false');
+
+  // 空振り防止：グループ内の check 件数が期待どおり（8件 + 本ガードで 9 件）
+  check(checked - before === 8, '(S) チェック件数が期待どおり(8)');
+});
+console.log('(S) 件数=' + nS);
+
+// ============================================================
+// (T) buildMatchRecord
+// ============================================================
+var nT = countGroup('(T) buildMatchRecord', function () {
+  var before = checked;
+  var N = LTS.netutil;
+  function rec(input) { return N.buildMatchRecord(input); }
+
+  // 正常系 6人（人間2・CPU1・ゲストアカウント1・キック1）
+  var input = {
+    matchId: 'match-abc',
+    aborted: false,
+    winnerId: 1,
+    players: [
+      { id: 1, name: 'Alice',   isHuman: true,  isGuestAccount: false, kicked: false },
+      { id: 2, name: 'Bob',     isHuman: true,  isGuestAccount: false, kicked: false },
+      { id: 3, name: 'CPU',     isHuman: false, isGuestAccount: false, kicked: false },
+      { id: 4, name: 'Guest',   isHuman: true,  isGuestAccount: true,  kicked: false },
+      { id: 5, name: 'Kicked',  isHuman: true,  isGuestAccount: false, kicked: true },
+      { id: 6, name: 'Eve',     isHuman: true,  isGuestAccount: false, kicked: false }
+    ]
+  };
+  var inputCopy = JSON.parse(JSON.stringify(input));
+  var r = rec(input);
+  check(r !== null, '(T) 正常系 非 null');
+  check(r.matchId === 'match-abc', '(T) matchId');
+  check(r.aborted === false, '(T) aborted false');
+  check(r.winnerId === 1, '(T) winnerId 1');
+  check(r.recordable === true, '(T) recordable true');
+  check(r.entries[0].counted === true && r.entries[0].won === true, '(T) e0 counted true won true');
+  check(r.entries[1].counted === true && r.entries[1].won === false, '(T) e1 counted true won false');
+  check(r.entries[2].counted === false && r.entries[2].won === false, '(T) e2 cpu counted false');
+  check(r.entries[3].counted === false && r.entries[3].won === false, '(T) e3 guest counted false');
+  check(r.entries[4].counted === false && r.entries[4].won === false, '(T) e4 kicked counted false');
+  check(r.entries[5].counted === true && r.entries[5].won === false, '(T) e5 counted true won false');
+  check(JSON.stringify(input) === JSON.stringify(inputCopy), '(T) 正常系 入力不変');
+
+  // 引き分け winnerId=null → won 全員 false
+  var draw = { matchId: 'draw', aborted: false, winnerId: null, players: [
+    { id: 1, name: 'A', isHuman: true, isGuestAccount: false, kicked: false },
+    { id: 2, name: 'B', isHuman: true, isGuestAccount: false, kicked: false }
+  ]};
+  var rd = rec(draw);
+  check(rd !== null && rd.entries[0].won === false && rd.entries[1].won === false, '(T) 引き分け won 全員 false');
+
+  // aborted=true → winnerId null / 全員 counted false won false / recordable false
+  var ab = { matchId: 'ab', aborted: true, winnerId: 1, players: [
+    { id: 1, name: 'A', isHuman: true, isGuestAccount: false, kicked: false }
+  ]};
+  var rab = rec(ab);
+  check(rab !== null && rab.winnerId === null && rab.recordable === false, '(T) aborted winnerId null recordable false');
+  check(rab.entries[0].counted === false && rab.entries[0].won === false, '(T) aborted e0 counted false won false');
+
+  // 全員非 counted → recordable false
+  var nocount = { matchId: 'nc', aborted: false, winnerId: 1, players: [
+    { id: 1, name: 'CPU', isHuman: false, isGuestAccount: false, kicked: false }
+  ]};
+  var rn = rec(nocount);
+  check(rn.recordable === false, '(T) 全員非 counted recordable false');
+
+  // 不正入力すべて null
+  check(rec(null) === null, '(T) null → null');
+  check(rec({ matchId: '', aborted: false, winnerId: null, players: [] }) === null, '(T) matchId 空 → null');
+  var longId = '';
+  var li = 0;
+  while (li < 65) { longId = longId + 'a'; li++; }
+  check(rec({ matchId: longId, aborted: false, winnerId: null, players: [] }) === null, '(T) matchId 65文字 → null');
+  check(rec({ matchId: 123, aborted: false, winnerId: null, players: [] }) === null, '(T) matchId 数値 → null');
+  check(rec({ matchId: 'x', aborted: 'yes', winnerId: null, players: [] }) === null, '(T) aborted 文字列 → null');
+  check(rec({ matchId: 'x', aborted: false, winnerId: '1', players: [] }) === null, '(T) winnerId 文字列 → null');
+  check(rec({ matchId: 'x', aborted: false, winnerId: null, players: 'notarray' }) === null, '(T) players 配列でない → null');
+  check(rec({ matchId: 'x', aborted: false, winnerId: null, players: [{ id: 1.5, name: 'a', isHuman: true, isGuestAccount: false, kicked: false }] }) === null, '(T) id 小数 → null');
+  check(rec({ matchId: 'x', aborted: false, winnerId: null, players: [{ id: 1, name: 'a', isHuman: 'yes', isGuestAccount: false, kicked: false }] }) === null, '(T) isHuman 文字列 → null');
+
+  // 同じ入力で winnerId だけを変える（kicked / CPU / ゲストアカウントが winnerId でも won=false）
+  var wk = {
+    matchId: 'wk',
+    aborted: false,
+    winnerId: 1,
+    players: [
+      { id: 1, name: 'Alice',   isHuman: true,  isGuestAccount: false, kicked: false },
+      { id: 2, name: 'Kicked',  isHuman: true,  isGuestAccount: false, kicked: true },
+      { id: 3, name: 'CPU',     isHuman: false, isGuestAccount: false, kicked: false },
+      { id: 4, name: 'Guest',   isHuman: true,  isGuestAccount: true,  kicked: false }
+    ]
+  };
+
+  // winnerId=kicked(2)：そのエントリ counted=false won=false、他に counted あり recordable true
+  var rwk = rec(Object.assign({}, wk, { winnerId: 2 }));
+  check(rwk.entries[1].counted === false, '(T) kicked winnerId counted false');
+  check(rwk.entries[1].won === false, '(T) kicked winnerId won false');
+  check(rwk.recordable === true, '(T) kicked winnerId 他に counted あり recordable true');
+
+  // winnerId=CPU(3)：won=false
+  var rcpu = rec(Object.assign({}, wk, { winnerId: 3 }));
+  check(rcpu.entries[2].counted === false, '(T) CPU winnerId counted false');
+  check(rcpu.entries[2].won === false, '(T) CPU winnerId won false');
+
+  // winnerId=ゲストアカウント(4)：won=false
+  var rguest = rec(Object.assign({}, wk, { winnerId: 4 }));
+  check(rguest.entries[3].counted === false, '(T) ゲスト winnerId counted false');
+  check(rguest.entries[3].won === false, '(T) ゲスト winnerId won false');
+
+  // kicked winnerId で他に counted がなければ recordable false
+  var wk2 = {
+    matchId: 'wk2',
+    aborted: false,
+    winnerId: 2,
+    players: [
+      { id: 2, name: 'Kicked',  isHuman: true,  isGuestAccount: false, kicked: true },
+      { id: 3, name: 'CPU',     isHuman: false, isGuestAccount: false, kicked: false },
+      { id: 4, name: 'Guest',   isHuman: true,  isGuestAccount: true,  kicked: false }
+    ]
+  };
+  var rwk2 = rec(wk2);
+  check(rwk2.entries[0].counted === false, '(T) kicked winnerId 他になし counted false');
+  check(rwk2.entries[0].won === false, '(T) kicked winnerId 他になし won false');
+  check(rwk2.recordable === false, '(T) kicked winnerId 他になし recordable false');
+
+  // 空振り防止：グループ内の check 件数が期待どおり（35件 + 本ガードで 36 件）
+  check(checked - before === 35, '(T) チェック件数が期待どおり(35)');
+});
+console.log('(T) 件数=' + nT);
+
+// ============================================================
 // サマリー
 // ============================================================
 console.log('検証項目数=' + checked + ' 違反=' + violations);

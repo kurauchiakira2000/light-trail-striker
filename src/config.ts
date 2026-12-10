@@ -164,6 +164,15 @@ var AI_SPIRAL_RUN = 2;             // 螺旋防止: 同じ方向への旋回が�
   var NAME_MAX_WEIGHT = 12;                         // 名前の最大重み（半角1・全角2）
   var NAME_MAX_RAW_LEN = 64;                        // 名前の生の最大長(UTF-16単位)。検証前の DoS 対策
 
+  // ルーム（段階6-1a）
+  var ROOM_READY_TIMEOUT_SEC = 30;                  // 部屋: 準備完了確認の期限(秒)。起点はホストが「ゲームスタート」を押した時点
+  var ROOM_CODE_FAIL_MAX = 5;                       // ゲスト: ルームコードの連続失敗がこの回数に達したら入力を待機させる
+  var ROOM_CODE_LOCK_SEC = 30;                      // ゲスト: 上記の待機時間(秒)
+  var ROOM_SWAPPED_NOTICE_SEC = 3;                  // 部屋: 色を強制的に入れ替えられたときの通知の表示時間(秒)
+  var ROOM_MAX_PLAYERS = 6;                         // 部屋: ホストのローカルプレイヤーとゲストを合わせた最大人数
+  var ROOM_COLOR_COUNT = 6;                         // ネオンカラーの数
+  var MATCH_ID_LEN = 16;                            // 試合IDの長さ(英数小文字)
+
   // CPU判定をセル境界frameのみで行うか（true: セル境界のみ / false: 毎frame）
   var AI_BOUNDARY_ONLY = true;
 
@@ -253,6 +262,13 @@ var AI_SPIRAL_RUN = 2;             // 螺旋防止: 同じ方向への旋回が�
     ROOM_CODE_CHARS: ROOM_CODE_CHARS,
     NAME_MAX_WEIGHT: NAME_MAX_WEIGHT,
     NAME_MAX_RAW_LEN: NAME_MAX_RAW_LEN,
+    ROOM_READY_TIMEOUT_SEC: ROOM_READY_TIMEOUT_SEC,
+    ROOM_CODE_FAIL_MAX: ROOM_CODE_FAIL_MAX,
+    ROOM_CODE_LOCK_SEC: ROOM_CODE_LOCK_SEC,
+    ROOM_SWAPPED_NOTICE_SEC: ROOM_SWAPPED_NOTICE_SEC,
+    ROOM_MAX_PLAYERS: ROOM_MAX_PLAYERS,
+    ROOM_COLOR_COUNT: ROOM_COLOR_COUNT,
+    MATCH_ID_LEN: MATCH_ID_LEN,
     AI_BOUNDARY_ONLY: AI_BOUNDARY_ONLY
   };
 })();

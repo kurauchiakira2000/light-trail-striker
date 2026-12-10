@@ -313,6 +313,223 @@ LTS.netutil = (function () {
     return statusText;
   }
 
+// (14) ゲスト名の重複解決（段階6-1a）
+function resolveGuestName(name: unknown, used: unknown): LTS.ResolveNameResult {
+  if (typeof name !== 'string' || !checkName(name).ok) {
+    return { ok: false, reason: 'invalid' };
+  }
+  var usedList: string[] = [];
+  if (Array.isArray(used)) {
+    var u = 0;
+    while (u < used.length) {
+      var el = used[u];
+      if (typeof el === 'string') {
+        usedList.push(el);
+      }
+      u = u + 1;
+    }
+  }
+  var keySet: { [key: string]: boolean } = {};
+  var us = 0;
+  while (us < usedList.length) {
+    keySet[nameKey(usedList[us])] = true;
+    us = us + 1;
+  }
+  var key = nameKey(name);
+  if (!keySet[key]) {
+    return { ok: true, name: name, changed: false };
+  }
+  var guestRe = /^ゲスト[1-9]\d*$/;
+  if (guestRe.test(key)) {
+    var n = 1;
+    while (keySet[nameKey('ゲスト' + n)]) {
+      n = n + 1;
+    }
+    return { ok: true, name: 'ゲスト' + n, changed: true };
+  }
+  return { ok: false, reason: 'duplicate' };
+}
+
+// (15) 色の入れ替え（段階6-1a）
+function swapColor(colors: unknown, slot: unknown, wanted: unknown): LTS.SwapColorResult {
+  if (!Array.isArray(colors)) {
+    return { ok: false };
+  }
+  if (typeof slot !== 'number' || !Number.isInteger(slot) || slot < 0 || slot >= colors.length) {
+    return { ok: false };
+  }
+  if (typeof wanted !== 'number' || !Number.isInteger(wanted) || wanted < 0 || wanted >= C.ROOM_COLOR_COUNT) {
+    return { ok: false };
+  }
+  var len = colors.length;
+  var copy: number[] = [];
+  var i = 0;
+  while (i < len) {
+    copy.push(colors[i]);
+    i = i + 1;
+  }
+  if (wanted === colors[slot]) {
+    return { ok: true, colors: copy, changed: false, swappedSlot: -1 };
+  }
+  var j = 0;
+  var found = -1;
+  while (j < len) {
+    if (j !== slot && colors[j] === wanted) {
+      found = j;
+      break;
+    }
+    j = j + 1;
+  }
+  if (found >= 0) {
+    var tmp = copy[slot];
+    copy[slot] = copy[found];
+    copy[found] = tmp;
+    return { ok: true, colors: copy, changed: true, swappedSlot: found };
+  }
+  copy[slot] = wanted;
+  return { ok: true, colors: copy, changed: true, swappedSlot: -1 };
+}
+
+// (16) ゲスト側の受け入れ可能人数（段階6-1a）
+function guestCapacity(n: unknown): number {
+  if (typeof n !== 'number' || !Number.isInteger(n) || n < 0) {
+    return 0;
+  }
+  var r = C.ROOM_MAX_PLAYERS - n;
+  return r < 0 ? 0 : r;
+}
+
+// (17) 部屋が満席か（段階6-1a）
+function isRoomFull(participants: unknown, pending: unknown, capacity: unknown): boolean {
+  if (typeof participants !== 'number' || !Number.isInteger(participants) || participants < 0) {
+    return true;
+  }
+  if (typeof pending !== 'number' || !Number.isInteger(pending) || pending < 0) {
+    return true;
+  }
+  if (typeof capacity !== 'number' || !Number.isInteger(capacity) || capacity < 0) {
+    return true;
+  }
+  return participants + pending >= capacity;
+}
+
+// (18) 試合ID生成（段階6-1a）
+var MATCH_ID_CHARS = 'abcdefghijklmnopqrstuvwxyz0123456789';
+function makeMatchId(rand?: () => number): string {
+  var defaultRand = function (): number {
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+      var buf = new Uint32Array(1);
+      crypto.getRandomValues(buf);
+      return buf[0] / 4294967296;
+    }
+    return Math.random();
+  };
+  var r = rand !== undefined ? rand : defaultRand;
+  var chars = MATCH_ID_CHARS;
+  var clen = chars.length;
+  var id = '';
+  var i = 0;
+  while (i < C.MATCH_ID_LEN) {
+    var idx = Math.floor(r() * clen);
+    if (isNaN(idx) || idx < 0) {
+      idx = 0;
+    } else if (idx >= clen) {
+      idx = clen - 1;
+    }
+    id = id + chars.charAt(idx);
+    i = i + 1;
+  }
+  return id;
+}
+
+// (19) 操作IDの妥当性（段階6-1a）
+function isValidControl(control: unknown, allowedIds: unknown): boolean {
+  if (typeof control !== 'string') {
+    return false;
+  }
+  if (control === 'cpu') {
+    return true;
+  }
+  if (Array.isArray(allowedIds)) {
+    var k = 0;
+    while (k < allowedIds.length) {
+      if (allowedIds[k] === control) {
+        return true;
+      }
+      k = k + 1;
+    }
+  }
+  return false;
+}
+
+// (20) 戦績記録の構築（段階6-1a）
+function buildMatchRecord(input: unknown): LTS.MatchRecord | null {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    return null;
+  }
+  var obj = input as { matchId: unknown; aborted: unknown; winnerId: unknown; players: unknown };
+  var matchId = obj.matchId;
+  if (typeof matchId !== 'string' || matchId.length < 1 || matchId.length > 64) {
+    return null;
+  }
+  if (obj.aborted !== true && obj.aborted !== false) {
+    return null;
+  }
+  var abortedFlag = obj.aborted;
+  var winnerId = obj.winnerId;
+  if (winnerId !== null && (typeof winnerId !== 'number' || !Number.isInteger(winnerId))) {
+    return null;
+  }
+  var players = obj.players;
+  if (!Array.isArray(players)) {
+    return null;
+  }
+  var entries: { id: number; name: string; counted: boolean; won: boolean }[] = [];
+  var i = 0;
+  while (i < players.length) {
+    var p = players[i];
+    if (p === null || typeof p !== 'object' || Array.isArray(p)) {
+      return null;
+    }
+    var id = p.id;
+    if (typeof id !== 'number' || !Number.isInteger(id)) {
+      return null;
+    }
+    if (typeof p.name !== 'string') {
+      return null;
+    }
+    if (p.isHuman !== true && p.isHuman !== false) {
+      return null;
+    }
+    if (p.isGuestAccount !== true && p.isGuestAccount !== false) {
+      return null;
+    }
+    if (p.kicked !== true && p.kicked !== false) {
+      return null;
+    }
+    var counted = !abortedFlag && p.isHuman && !p.isGuestAccount && !p.kicked;
+    entries.push({ id: id, name: p.name, counted: counted, won: counted && winnerId === id });
+    i = i + 1;
+  }
+  var anyCounted = false;
+  var e = 0;
+  while (e < entries.length) {
+    if (entries[e].counted) {
+      anyCounted = true;
+      break;
+    }
+    e = e + 1;
+  }
+  var recordable = !abortedFlag && anyCounted;
+  return {
+    matchId: matchId,
+    aborted: abortedFlag,
+    winnerId: abortedFlag ? null : winnerId,
+    entries: entries,
+    recordable: recordable
+  };
+}
+
   return {
     generateRoomCode: generateRoomCode,
     isValidRoomCode: isValidRoomCode,
@@ -326,7 +543,14 @@ LTS.netutil = (function () {
     checkName: checkName,
     nameKey: nameKey,
     describePing: describePing,
-    buildHostStatusText: buildHostStatusText
+    buildHostStatusText: buildHostStatusText,
+    resolveGuestName: resolveGuestName,
+    swapColor: swapColor,
+    guestCapacity: guestCapacity,
+    isRoomFull: isRoomFull,
+    makeMatchId: makeMatchId,
+    isValidControl: isValidControl,
+    buildMatchRecord: buildMatchRecord
   };
 })();
 

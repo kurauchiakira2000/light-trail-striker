@@ -149,6 +149,13 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     ROOM_CODE_CHARS: string;
     NAME_MAX_WEIGHT: number;
     NAME_MAX_RAW_LEN: number;
+    ROOM_READY_TIMEOUT_SEC: number;                 // 部屋: 準備完了確認の期限(秒)
+    ROOM_CODE_FAIL_MAX: number;                     // ゲスト: ルームコード連続失敗の待機開始回数
+    ROOM_CODE_LOCK_SEC: number;                     // ゲスト: ルームコード入力待機時間(秒)
+    ROOM_SWAPPED_NOTICE_SEC: number;                // 部屋: 色強制入れ替え通知の表示時間(秒)
+    ROOM_MAX_PLAYERS: number;                       // 部屋: 最大参加人数
+    ROOM_COLOR_COUNT: number;                       // ネオンカラーの数
+    MATCH_ID_LEN: number;                           // 試合IDの長さ(英数小文字)
     DEBUG: { enabled: boolean; AI: boolean; TURN: boolean; TRAIL: boolean; EVAL: boolean; RENDER: boolean };
     dlog(category: string, ...args: any[]): void; // TODO(type): config.dlog の引数型
   }
@@ -622,6 +629,20 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
   interface RttAverager { add(ms: number): boolean; average(): number | null; count(): number; reset(): void; }
   // describePing の戻り値（バー数 0〜4 とラベル。0 本のときは "測定待ち"）
   interface PingDescription { bars: number; label: string; }
+
+// ゲスト名の重複解決結果（段階6-1a）。ok=true なら name（changed で変更有無）、ok=false なら reason が 'invalid' または 'duplicate'。
+type ResolveNameResult = { ok: true; name: string; changed: boolean } | { ok: false; reason: 'invalid' | 'duplicate' };
+// 色の入れ替え結果（段階6-1a）。ok=true なら colors/changed/swappedSlot、ok=false なら入力不正。
+type SwapColorResult = { ok: true; colors: number[]; changed: boolean; swappedSlot: number } | { ok: false };
+// 戦績記録のプレイヤー入力（段階6-1a）
+interface MatchRecordPlayerInput { id: number; name: string; isHuman: boolean; isGuestAccount: boolean; kicked: boolean; }
+// 戦績記録の入力（段階6-1a）
+interface MatchRecordInput { matchId: string; aborted: boolean; winnerId: number | null; players: MatchRecordPlayerInput[]; }
+// 戦績記録の1エントリ（段階6-1a）
+interface MatchRecordEntry { id: number; name: string; counted: boolean; won: boolean; }
+// 戦績記録（段階6-1a）
+interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | null; entries: MatchRecordEntry[]; recordable: boolean; }
+
   interface Netutil {
     generateRoomCode(rand?: () => number): string;
     isValidRoomCode(code: unknown): boolean;
@@ -637,6 +658,20 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     checkName(name: unknown): NameCheck;
     nameKey(name: string): string;
     buildHostStatusText(state: LTS.NetHostLobbyState): string;
+    // ゲスト名の重複解決（段階6-1a）
+    resolveGuestName(name: unknown, used: unknown): ResolveNameResult;
+    // 色の入れ替え（段階6-1a）
+    swapColor(colors: unknown, slot: unknown, wanted: unknown): SwapColorResult;
+    // ゲスト側の受け入れ可能人数（段階6-1a）
+    guestCapacity(hostLocalCount: unknown): number;
+    // 部屋が満席か（段階6-1a）
+    isRoomFull(participants: unknown, pending: unknown, capacity: unknown): boolean;
+    // 試合ID生成（段階6-1a）
+    makeMatchId(rand?: () => number): string;
+    // 操作IDの妥当性（段階6-1a）
+    isValidControl(control: unknown, allowedIds: unknown): boolean;
+    // 戦績記録の構築（段階6-1a）
+    buildMatchRecord(input: unknown): MatchRecord | null;
   }
 
   // 参加ハンドシェイク（段階5-7a）
