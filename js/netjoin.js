@@ -9,11 +9,12 @@ LTS.netjoin = (function () {
     function createHost(opts) {
         var table = {};
         var order = [];
+        var heldOrder = []; // 保留になった順（pendingList の到着順）
         var started = false;
         var destroyed = false;
         var stats = {
             hello: 0, accepted: 0, rejectedVersion: 0, rejectedFull: 0,
-            rejectedStarted: 0, invalid: 0, ignored: 0, timeouts: 0
+            rejectedStarted: 0, rejectedDuplicate: 0, invalid: 0, ignored: 0, timeouts: 0, pending: 0
         };
         function ensure(peerId) {
             var rec = table[peerId];
@@ -42,6 +43,9 @@ LTS.netjoin = (function () {
             }
             else if (reason === 'started') {
                 stats.rejectedStarted++;
+            }
+            else if (reason === 'duplicate') {
+                stats.rejectedDuplicate++;
             }
             try {
                 opts.transport.send(peerId, { type: 'reject', reason: reason });
@@ -122,13 +126,15 @@ LTS.netjoin = (function () {
                 }
                 return;
             }
-            if (rec.state === 'accepted') {
+            if (rec.state === 'accepted' || rec.state === 'held') {
                 stats.ignored++;
                 return;
             }
             stats.hello++;
             var m2 = msg;
             var doReject = null;
+            var finalName = m2.name;
+            var nameChanged = false;
             if (started) {
                 doReject = 'started';
             }
@@ -143,6 +149,24 @@ LTS.netjoin = (function () {
                 if (!compatible) {
                     doReject = 'version';
                 }
+                else if (typeof opts.holdWhen === 'function' && opts.holdWhen()) {
+                    // バージョンが合う hello を保留にする（満席判定・名前解決は行わない）
+                    rec.state = 'held';
+                    rec.name = m2.name;
+                    stats.pending++;
+                    heldOrder.push(peerId);
+                    try {
+                        opts.transport.send(peerId, { type: 'welcome', pending: true, name: rec.name });
+                    }
+                    catch (e) { }
+                    if (opts.onPending) {
+                        try {
+                            opts.onPending({ peerId: peerId, name: rec.name });
+                        }
+                        catch (e) { }
+                    }
+                    return;
+                }
                 else if (order.length >= opts.maxGuests) {
                     doReject = 'full';
                 }
@@ -151,12 +175,36 @@ LTS.netjoin = (function () {
                 reject(peerId, rec, doReject);
                 return;
             }
+            if (typeof opts.usedNames === 'function' && typeof LTS.netutil === 'object' && LTS.netutil !== null && typeof LTS.netutil.resolveGuestName === 'function') {
+                var resolved = LTS.netutil.resolveGuestName(m2.name, opts.usedNames());
+                if (!resolved.ok) {
+                    if (resolved.reason === 'duplicate') {
+                        reject(peerId, rec, 'duplicate');
+                        return;
+                    }
+                    // 'invalid'：通常到達しない（checkUp で名前不正は既に除外）。reject は送らずキックする。
+                    rec.state = 'closing';
+                    try {
+                        opts.kick(peerId);
+                    }
+                    catch (e) { }
+                    return;
+                }
+                if (resolved.changed) {
+                    finalName = resolved.name;
+                    nameChanged = true;
+                }
+            }
             rec.state = 'accepted';
-            rec.name = m2.name;
+            rec.name = finalName;
             order.push(peerId);
             stats.accepted++;
+            var welcomeMsg = { type: 'welcome' };
+            if (nameChanged) {
+                welcomeMsg.name = rec.name;
+            }
             try {
-                opts.transport.send(peerId, { type: 'welcome' });
+                opts.transport.send(peerId, welcomeMsg);
             }
             catch (e) { }
             if (opts.onAccept) {
@@ -213,6 +261,16 @@ LTS.netjoin = (function () {
                         catch (e) { }
                     }
                 }
+                else if (rrec && rrec.state === 'held') {
+                    var j2 = 0;
+                    while (j2 < heldOrder.length) {
+                        if (heldOrder[j2] === rid) {
+                            heldOrder.splice(j2, 1);
+                            break;
+                        }
+                        j2++;
+                    }
+                }
                 delete table[rid];
                 i++;
             }
@@ -256,6 +314,50 @@ LTS.netjoin = (function () {
                 }
                 return result;
             },
+            pendingList: function () {
+                var result = [];
+                var i2 = 0;
+                while (i2 < heldOrder.length) {
+                    var pid2 = heldOrder[i2];
+                    var trec2 = table[pid2];
+                    if (trec2 && trec2.state === 'held') {
+                        result.push({ peerId: pid2, name: trec2.name });
+                    }
+                    i2++;
+                }
+                return result;
+            },
+            promote: function (peerId) {
+                if (destroyed)
+                    return false;
+                var rec = table[peerId];
+                if (!rec || rec.state !== 'held')
+                    return false;
+                if (order.length >= opts.maxGuests)
+                    return false;
+                var finalName = rec.name;
+                if (typeof opts.usedNames === 'function' && typeof LTS.netutil === 'object' && LTS.netutil !== null && typeof LTS.netutil.resolveGuestName === 'function') {
+                    var resolved = LTS.netutil.resolveGuestName(rec.name, opts.usedNames());
+                    if (!resolved.ok) {
+                        // duplicate（または不正）→ held のまま、失敗
+                        return false;
+                    }
+                    if (resolved.changed) {
+                        finalName = resolved.name;
+                    }
+                }
+                rec.state = 'accepted';
+                rec.name = finalName;
+                order.push(peerId);
+                stats.accepted++;
+                if (opts.onAccept) {
+                    try {
+                        opts.onAccept({ peerId: peerId, name: rec.name });
+                    }
+                    catch (e) { }
+                }
+                return true;
+            },
             start: function () { started = true; },
             reopen: function () {
                 if (destroyed)
@@ -268,8 +370,9 @@ LTS.netjoin = (function () {
                 return {
                     hello: stats.hello, accepted: stats.accepted,
                     rejectedVersion: stats.rejectedVersion, rejectedFull: stats.rejectedFull,
-                    rejectedStarted: stats.rejectedStarted, invalid: stats.invalid,
-                    ignored: stats.ignored, timeouts: stats.timeouts
+                    rejectedStarted: stats.rejectedStarted, rejectedDuplicate: stats.rejectedDuplicate,
+                    invalid: stats.invalid, ignored: stats.ignored, timeouts: stats.timeouts,
+                    pending: stats.pending
                 };
             }
         };
@@ -303,7 +406,14 @@ LTS.netjoin = (function () {
                 return;
             var m = msg;
             if (m.type === 'welcome') {
-                finish({ ok: true });
+                var result = { ok: true };
+                if (m.pending === true) {
+                    result.pending = true;
+                }
+                if (typeof m.name === 'string') {
+                    result.name = m.name;
+                }
+                finish(result);
             }
             else if (m.type === 'reject') {
                 finish({ ok: false, reason: m.reason });

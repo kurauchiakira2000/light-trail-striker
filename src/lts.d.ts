@@ -682,10 +682,10 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
   }
 
   // 参加ハンドシェイク（段階5-7a）
-  type JoinRejectReason = 'version' | 'full' | 'started';
-  type JoinResult = { ok: true } | { ok: false; reason: JoinRejectReason | 'closed' | 'timeout' };
+  type JoinRejectReason = 'version' | 'full' | 'started' | 'duplicate';
+  type JoinResult = { ok: true; name?: string; pending?: boolean } | { ok: false; reason: JoinRejectReason | 'closed' | 'timeout' };
   interface JoinGuestInfo { peerId: number; name: string; }
-  interface JoinStats { hello: number; accepted: number; rejectedVersion: number; rejectedFull: number; rejectedStarted: number; invalid: number; ignored: number; timeouts: number; }
+  interface JoinStats { hello: number; accepted: number; rejectedVersion: number; rejectedFull: number; rejectedStarted: number; rejectedDuplicate: number; invalid: number; ignored: number; timeouts: number; pending: number; }
   interface HostJoinOptions {
     transport: HostTransport;
     version: string;                         // ホストのゲームバージョン
@@ -696,10 +696,15 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
     onLeave?: (info: JoinGuestInfo) => void; // 受理済みのゲストが切断された
     onInRoom?: (peerId: number) => void;    // ゲストの inRoom 受信通知（控室にいる間）
     onKeepAliveAck?: (peerId: number, seq: number) => void;  // 段階5-12e-1a: ゲストからの keepAliveAck 受信通知（受理済みのみ）
+    usedNames?: () => string[];              // 部屋内の既存名。指定時は受理前に重複を解決する
+    holdWhen?: () => boolean;                // 真の間は、バージョンが合う hello を保留にする
+    onPending?: (info: JoinGuestInfo) => void;  // 保留になったときに1回呼ばれる
   }
   interface HostJoin {
     tick(): void;
-    accepted(): JoinGuestInfo[];             // 受理順のコピー
+    accepted(): JoinGuestInfo[];             // 受理順のコピー（held は含めない）
+    pendingList(): JoinGuestInfo[];          // 保留中のゲストを到着順に返す
+    promote(peerId: number): boolean;        // 保留中のゲストを受理する。成功したら true
     start(): void;                           // 以後の hello は 'started' で拒否
     reopen(): void;                          // 参加受付を再開（destroy 後は無効。table は保持する）
     destroy(): void;                         // 以後の受信は無視（onMessage の占有を手放す）

@@ -61,7 +61,10 @@ function newEnv(opts) {
     onAccept: function (info) { accepts.push(info); },
     onLeave: function (info) { leaves.push(info); },
     onInRoom: (opts && opts.onInRoom) || undefined,
-    onKeepAliveAck: onKeepAliveAckCb
+    onKeepAliveAck: onKeepAliveAckCb,
+    usedNames: (opts && opts.usedNames) || undefined,
+    holdWhen: (opts && opts.holdWhen) || undefined,
+    onPending: (opts && opts.onPending) || undefined
   });
   return {
     ml: ml, hostT: hostT, clk: clk, kicks: kicks, accepts: accepts,
@@ -910,6 +913,286 @@ countGroup('M-4 onKeepAliveAck 未指定時は ignored になり例外を出さ�
   check(threw === false, 'M-4 例外を出さない');
   check(env.join.stats().ignored === ignoredBefore + 1, 'M-4 stats().ignored が 1 増える (実際=' + env.join.stats().ignored + ')');
   check(env.kicks.length === 0, 'M-4 kicks が空であること');
+});
+
+// ============================================================
+// N-1 オプション未指定：welcome は { type:'welcome' } のみ
+// ============================================================
+countGroup('N-1 オプション未指定 welcome は type のみ', function () {
+  var welcomes = [];
+  var env = newEnv();
+  var origSend = env.hostT.send;
+  env.hostT.send = function (peerId, msg) {
+    if (msg && msg.type === 'welcome') {
+      welcomes.push(msg);
+    }
+    origSend.call(env.hostT, peerId, msg);
+  };
+  var g1 = connectGuest(env, '1.0.0', 'abc');
+  step(env, 1);
+  check(welcomes.length === 1, 'N-1 welcome が 1 通送られた (実際=' + welcomes.length + '通)');
+  check(welcomes.length > 0, 'N-1 空振り防止(welcomes)');
+  check(JSON.stringify(Object.keys(welcomes[0]).sort()) === JSON.stringify(['type']), 'N-1 welcome キー集合は [\"type\"] のみ (実際=' + JSON.stringify(Object.keys(welcomes[0])) + ')');
+  check(welcomes[0].name === undefined, 'N-1 welcome に name キーが無い');
+  var acc = env.join.accepted();
+  check(acc.length === 1 && acc[0].name === 'abc', 'N-1 accepted()[0]={peerId:1,name:\"abc\"} 変更なし');
+  check(acc.length > 0, 'N-1 空振り防止(acc)');
+  check(env.join.stats().pending === 0, 'N-1 stats().pending===0');
+  check(env.join.stats().rejectedDuplicate === 0, 'N-1 stats().rejectedDuplicate===0');
+});
+
+// ============================================================
+// N-2 usedNames で同名は振り直し、非同名は name 無し
+// ============================================================
+countGroup('N-2 usedNames 同名は振り直し', function () {
+  var welcomes = [];
+  var pendingInfos = [];
+  var env = newEnv({
+    usedNames: function () { return ['ゲスト1']; },
+    onPending: function (info) { pendingInfos.push(info); }
+  });
+  var origSend = env.hostT.send;
+  env.hostT.send = function (peerId, msg) {
+    if (msg && msg.type === 'welcome') {
+      welcomes.push(msg);
+    }
+    origSend.call(env.hostT, peerId, msg);
+  };
+  var g1 = connectGuest(env, '1.0.0', 'ゲスト1');
+  step(env, 1);
+  check(g1.results.length === 1 && g1.results[0].ok === true && g1.results[0].name === 'ゲスト2', 'N-2 同名ゲスト1 結果 name=ゲスト2 (実際=' + JSON.stringify(g1.results[0]) + ')');
+  check(g1.results.length > 0, 'N-2 空振り防止(results)');
+  var acc = env.join.accepted();
+  check(acc.length === 1 && acc[0].name === 'ゲスト2', 'N-2 accepted()[0].name==="ゲスト2" (実際=' + JSON.stringify(acc[0]) + ')');
+  check(acc.length > 0, 'N-2 空振り防止(acc)');
+  check(env.accepts.length === 1 && env.accepts[0].name === 'ゲスト2', 'N-2 onAccept info.name==="ゲスト2"');
+  check(env.join.stats().rejectedDuplicate === 0, 'N-2 stats().rejectedDuplicate===0');
+  check(env.join.stats().accepted === 1, 'N-2 stats().accepted===1');
+  check(pendingInfos.length === 0, 'N-2 onPending 未呼出');
+  check(welcomes.length === 1 && welcomes[0].name === 'ゲスト2', 'N-2 welcome に name:"ゲスト2"');
+  check(welcomes.length > 0, 'N-2 空振り防止(welcomes)');
+  // 同名でなければ welcome に name が付かず、results に name キーが無い
+  var g2 = connectGuest(env, '1.0.0', 'ゲスト3');
+  step(env, 1);
+  check(g2.results.length === 1 && g2.results[0].ok === true && g2.results[0].name === undefined, 'N-2 通常名 結果に name キー無し (実際=' + JSON.stringify(g2.results[0]) + ')');
+  check(g2.results.length > 0, 'N-2 空振り防止(results2)');
+  check(JSON.stringify(Object.keys(g2.results[0]).sort()) === JSON.stringify(['ok']), 'N-2 結果のキーは [\"ok\"] のみ (実際=' + JSON.stringify(Object.keys(g2.results[0])) + ')');
+  check(welcomes.length === 2 && welcomes[1].name === undefined, 'N-2 2つ目 welcome に name 無し');
+  check(welcomes.length > 1, 'N-2 空振り防止(welcomes2)');
+  var acc2 = env.join.accepted();
+  check(acc2.length === 2 && acc2[1].name === 'ゲスト3', 'N-2 accepted()[1].name==="ゲスト3"');
+});
+
+// ============================================================
+// N-3 usedNames で通常名の重複は 'duplicate' 拒否
+// ============================================================
+countGroup('N-3 usedNames 通常名重複は duplicate 拒否', function () {
+  var env = newEnv({ usedNames: function () { return ['Taro']; } });
+  var g1 = connectGuest(env, '1.0.0', 'Taro');
+  step(env, 1);
+  check(g1.results.length === 1 && g1.results[0].ok === false && g1.results[0].reason === 'duplicate', 'N-3 results[0]={ok:false,reason:\"duplicate\"} (実際=' + JSON.stringify(g1.results[0]) + ')');
+  check(g1.results.length > 0, 'N-3 空振り防止(results)');
+  check(env.join.accepted().length === 0, 'N-3 accepted() が空');
+  check(env.join.stats().rejectedDuplicate === 1, 'N-3 stats().rejectedDuplicate===1 (実際=' + env.join.stats().rejectedDuplicate + ')');
+  check(env.join.stats().accepted === 0, 'N-3 stats().accepted===0');
+});
+
+// ============================================================
+// N-4 holdWhen=true は保留(pending)；version 不一致は version 拒否
+// ============================================================
+countGroup('N-4 holdWhen=true は保留', function () {
+  var pendingInfos = [];
+  var env = newEnv({
+    holdWhen: function () { return true; },
+    onPending: function (info) { pendingInfos.push(info); }
+  });
+  var g1 = connectGuest(env, '1.0.0', 'abc');
+  step(env, 1);
+  check(g1.results.length === 1 && g1.results[0].ok === true && g1.results[0].pending === true && g1.results[0].name === 'abc', 'N-4 結果={ok:true,pending:true,name:\"abc\"} (実際=' + JSON.stringify(g1.results[0]) + ')');
+  check(g1.results.length > 0, 'N-4 空振り防止(results)');
+  check(env.join.accepted().length === 0, 'N-4 accepted() が空');
+  check(env.join.pendingList().length === 1 && env.join.pendingList()[0].name === 'abc', 'N-4 pendingList() に1件 name=abc');
+  check(pendingInfos.length === 1 && pendingInfos[0].name === 'abc', 'N-4 onPending 1回 name=abc');
+  check(env.join.stats().pending === 1, 'N-4 stats().pending===1 (実際=' + env.join.stats().pending + ')');
+  check(env.join.stats().accepted === 0, 'N-4 stats().accepted===0');
+  // version 不一致は holdWhen が true でも version 拒否（保留にならない）
+  var g2 = connectGuest(env, '1.1.0', 'def');
+  step(env, 1);
+  check(g2.results.length === 1 && g2.results[0].ok === false && g2.results[0].reason === 'version', 'N-4 version 不一致は version 拒否 (実際=' + JSON.stringify(g2.results[0]) + ')');
+  check(g2.results.length > 0, 'N-4 空振り防止(results2)');
+  check(env.join.pendingList().length === 1, 'N-4 pendingList は1件のまま');
+  check(env.join.stats().rejectedVersion === 1, 'N-4 stats().rejectedVersion===1');
+});
+
+// ============================================================
+// N-5 holdWhen=true 時は満席でも保留；false に戻れば通常の受理/満席拒否
+// ============================================================
+countGroup('N-5 holdWhen=true 時は満席でも保留', function () {
+  var holdFlag = true;
+  var env = newEnv({
+    maxGuests: 1,
+    holdWhen: function () { return holdFlag; }
+  });
+  var g1 = connectGuest(env, '1.0.0', 'a');
+  step(env, 1);
+  check(env.join.pendingList().length === 1, 'N-5a 1人目保留');
+  var g2 = connectGuest(env, '1.0.0', 'b');
+  step(env, 1);
+  check(env.join.pendingList().length === 2, 'N-5a 満席でも2人目保留 (実際=' + env.join.pendingList().length + '件)');
+  check(g2.results.length === 1 && g2.results[0].pending === true, 'N-5a 2人目 pending welcome');
+  check(g2.results.length > 0, 'N-5a 空振り防止(results2)');
+  // holdWhen=false に戻る
+  holdFlag = false;
+  var g3 = connectGuest(env, '1.0.0', 'c');
+  step(env, 1);
+  check(g3.results.length === 1 && g3.results[0].ok === true && g3.results[0].pending === undefined, 'N-5b holdWhen=false 後は通常受理 (実際=' + JSON.stringify(g3.results[0]) + ')');
+  check(g3.results.length > 0, 'N-5b 空振り防止(results3)');
+  check(env.join.accepted().length === 1, 'N-5b accepted() 長が 1');
+  var g4 = connectGuest(env, '1.0.0', 'd');
+  step(env, 1);
+  check(g4.results.length === 1 && g4.results[0].ok === false && g4.results[0].reason === 'full', 'N-5b 以降満席拒否 (実際=' + JSON.stringify(g4.results[0]) + ')');
+  check(g4.results.length > 0, 'N-5b 空振り防止(results4)');
+});
+
+// ============================================================
+// N-6 promote：保留中ゲストを受理
+// ============================================================
+countGroup('N-6 promote', function () {
+  var welcomes = [];
+  var pendingInfos = [];
+  var env = newEnv({
+    maxGuests: 1,
+    holdWhen: function () { return true; },
+    onPending: function (info) { pendingInfos.push(info); },
+    usedNames: function () { return ['ゲスト1']; }
+  });
+  var origSend = env.hostT.send;
+  env.hostT.send = function (peerId, msg) {
+    if (msg && msg.type === 'welcome') {
+      welcomes.push(msg);
+    }
+    origSend.call(env.hostT, peerId, msg);
+  };
+  var g1 = connectGuest(env, '1.0.0', 'ゲスト1');
+  step(env, 1);
+  check(env.join.pendingList().length === 1, 'N-6 pendingList 1件');
+  check(env.join.accepted().length === 0, 'N-6 accepted() 空');
+  var welcomeBefore = welcomes.length;
+
+  check(env.join.promote(1) === true, 'N-6 promote(1)===true');
+  var acc = env.join.accepted();
+  check(acc.length === 1 && acc[0].name === 'ゲスト2', 'N-6 promote 後 accepted()[0].name==="ゲスト2" (実際=' + JSON.stringify(acc[0]) + ')');
+  check(acc.length > 0, 'N-6 空振り防止(acc)');
+  check(env.join.pendingList().length === 0, 'N-6 pendingList から消える');
+  check(env.accepts.length === 1 && env.accepts[0].name === 'ゲスト2', 'N-6 onAccept 1回 name=ゲスト2');
+  check(welcomes.length === welcomeBefore, 'N-6 promote で welcome 追加送信なし');
+
+  // held でない / 既に accepted / 不在の peerId は false
+  check(env.join.promote(1) === false, 'N-6 promote 既にaccepted は false');
+  check(env.join.promote(99) === false, 'N-6 promote 不在peerId は false');
+
+  // 満席時は promote 失敗（order.length >= maxGuests）
+  var g2 = connectGuest(env, '1.0.0', 'b');
+  step(env, 1);
+  check(env.join.pendingList().length === 1, 'N-6 満席でも保留');
+  check(env.join.promote(2) === false, 'N-6 満席時 promote(2)===false');
+  check(env.join.pendingList().length === 1, 'N-6 promote 失敗後も held のまま');
+
+  // destroy 後は false
+  env.join.destroy();
+  check(env.join.promote(2) === false, 'N-6 destroy 後 promote===false');
+
+  // promote 時の名前重複：ゲスト形式は振り直し、通常名は false で held のまま
+  var env2 = newEnv({
+    maxGuests: 5,
+    holdWhen: function () { return true; },
+    usedNames: function () { return ['ゲスト1', 'Taro']; }
+  });
+  var h1 = connectGuest(env2, '1.0.0', 'ゲスト1');
+  var h2 = connectGuest(env2, '1.0.0', 'Taro');
+  step(env2, 1);
+  check(env2.join.pendingList().length === 2, 'N-6 env2 pendingList 2件');
+  check(env2.join.promote(1) === true, 'N-6 ゲスト形式 promote(1)===true');
+  var acc2 = env2.join.accepted();
+  check(acc2.length === 1 && acc2[0].name === 'ゲスト2', 'N-6 promote 後 name=ゲスト2 (実際=' + JSON.stringify(acc2[0]) + ')');
+  check(acc2.length > 0, 'N-6 空振り防止(acc2)');
+  check(env2.join.promote(2) === false, 'N-6 通常名 promote(2)===false held のまま');
+  var pl2 = env2.join.pendingList();
+  check(pl2.length === 1 && pl2[0].peerId === 2, 'N-6 held のまま pendingList に残る (実際=' + JSON.stringify(pl2) + ')');
+  check(pl2.length > 0, 'N-6 空振り防止(pl2)');
+});
+
+// ============================================================
+// N-7 held 切断は leaves 増やさず pendingList から外れ；inRoom/keepAliveAck は ignored；hello タイムアウト対象外
+// ============================================================
+countGroup('N-7 held 切断と無視', function () {
+  var env = newEnv({ holdWhen: function () { return true; } });
+  var g1 = connectGuest(env, '1.0.0', 'a');
+  var g2 = connectGuest(env, '1.0.0', 'b');
+  step(env, 1);
+  check(env.join.pendingList().length === 2, 'N-7 pendingList 2件');
+  check(env.leaves.length === 0, 'N-7 leaves 0件');
+
+  env.ml.disconnect(g1.index);
+  step(env, 1);
+  check(env.join.pendingList().length === 1, 'N-7 切断後 pendingList 1件 (実際=' + env.join.pendingList().length + '件)');
+  check(env.join.pendingList()[0].peerId === 2, 'N-7 pendingList()[0].peerId===2');
+  check(env.leaves.length === 0, 'N-7 leaves 増えない (実際=' + env.leaves.length + '件)');
+
+  // held から inRoom / keepAliveAck は呼ばれず ignored++
+  var inRoomCalls = [];
+  var keepAliveAckCalls = [];
+  var env3 = newEnv({
+    holdWhen: function () { return true; },
+    onInRoom: function (pid) { inRoomCalls.push(pid); },
+    onKeepAliveAck: function (pid, seq) { keepAliveAckCalls.push({ pid: pid, seq: seq }); }
+  });
+  var h1 = connectGuest(env3, '1.0.0', 'x');
+  step(env3, 1);
+  var ignoredBefore = env3.join.stats().ignored;
+  env3.ml.hostEnd(h1.index).emitData(JSON.stringify({ type: 'inRoom' }));
+  env3.ml.hostEnd(h1.index).emitData(JSON.stringify({ type: 'keepAliveAck', seq: 1 }));
+  step(env3, 1);
+  check(inRoomCalls.length === 0, 'N-7 held から inRoom は呼ばれない');
+  check(keepAliveAckCalls.length === 0, 'N-7 held から keepAliveAck は呼ばれない');
+  check(env3.join.stats().ignored === ignoredBefore + 2, 'N-7 stats().ignored +2 (実際=' + env3.join.stats().ignored + ')');
+
+  // held は hello タイムアウトの対象外（5秒以上 step しても kicks が空）
+  var env4 = newEnv({ holdWhen: function () { return true; } });
+  var k1 = connectGuest(env4, '1.0.0', 'k');
+  step(env4, 1);
+  check(env4.join.pendingList().length === 1, 'N-7 env4 保留中');
+  var stepsBefore = Math.floor((5000 - 33) / 33);
+  step(env4, stepsBefore);
+  check(env4.kicks.length === 0, 'N-7 タイムアウト直前 kicks 空');
+  step(env4, 200);
+  check(env4.kicks.length === 0, 'N-7 5秒以上経過しても kicks 空 (実際=' + env4.kicks.length + '件)');
+  check(env4.join.pendingList().length === 1, 'N-7 pendingList 1件のまま');
+});
+
+// ============================================================
+// N-8 保留は到着順；中間切断後も順序保持
+// ============================================================
+countGroup('N-8 保留は到着順', function () {
+  var env = newEnv({ holdWhen: function () { return true; } });
+  var g1 = connectGuest(env, '1.0.0', 'a');
+  var g2 = connectGuest(env, '1.0.0', 'b');
+  var g3 = connectGuest(env, '1.0.0', 'c');
+  step(env, 1);
+  var pl = env.join.pendingList();
+  check(pl.length === 3, 'N-8 pendingList 長が 3 (実際=' + pl.length + '件)');
+  check(pl.length > 0, 'N-8 空振り防止(pl)');
+  check(pl[0].peerId === 1 && pl[0].name === 'a', 'N-8 pl[0]={peerId:1,name:\"a\"}');
+  check(pl[1].peerId === 2 && pl[1].name === 'b', 'N-8 pl[1]={peerId:2,name:\"b\"}');
+  check(pl[2].peerId === 3 && pl[2].name === 'c', 'N-8 pl[2]={peerId:3,name:\"c\"}');
+
+  env.ml.disconnect(g2.index);
+  step(env, 1);
+  var pl2 = env.join.pendingList();
+  check(pl2.length === 2, 'N-8 中間切断後 長が 2 (実際=' + pl2.length + '件)');
+  check(pl2.length > 0, 'N-8 空振り防止(pl2)');
+  check(pl2[0].peerId === 1 && pl2[0].name === 'a', 'N-8 pl2[0]={peerId:1,name:\"a\"}');
+  check(pl2[1].peerId === 3 && pl2[1].name === 'c', 'N-8 pl2[1]={peerId:3,name:\"c\"}');
 });
 
 // ============================================================
