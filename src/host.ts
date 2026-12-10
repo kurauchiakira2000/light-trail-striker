@@ -147,7 +147,7 @@ LTS.host = (function () {
         var owner: PeerState | null = null;
         for (var pi = 0; pi < peers.length; pi++) {
           var cand = peers[pi];
-          if (cand.ackRequired !== false && cand.yourIds.indexOf(i) >= 0) { owner = cand; break; }
+          if (cand.ackRequired && cand.yourIds.indexOf(i) >= 0) { owner = cand; break; }
         }
         if (!owner) { out.push(-1); continue; }
         if (owner.kicked) { out.push(-2); continue; }
@@ -223,7 +223,7 @@ LTS.host = (function () {
         if (!peer) return;  // 該当ピアが無ければ無視（なりすまし等）
 
         if (msg.type === 'resync') {
-          if (peer.ackRequired !== false) {
+          if (peer.ackRequired) {
             peer.needFull = true;
             stats.resyncReceived++;
           }
@@ -293,7 +293,7 @@ LTS.host = (function () {
       if (state.phase === 'playing' && !state.ended) {
         for (var pi = 0; pi < peers.length; pi++) {
           var peer = peers[pi];
-          if (peer.ackRequired !== false && !peer.kicked) {
+          if (peer.ackRequired && !peer.kicked) {
             if (peer.lastAckTick < 0) {
               // playing 開始時点での初期化（それ以前の ack は待たない）
               peer.lastAckTick = tickCount;
@@ -328,7 +328,7 @@ LTS.host = (function () {
         var shouldWait: boolean = false;
         for (var pi = 0; pi < peers.length; pi++) {
           var peer = peers[pi];
-          if (peer.ackRequired !== false && !peer.kicked && LTS.protocol.cycleDiff(peer.lastAckCycle, state.cycle) < -maxLag) {
+          if (peer.ackRequired && !peer.kicked && LTS.protocol.cycleDiff(peer.lastAckCycle, state.cycle) < -maxLag) {
             shouldWait = true;
             break;
           }
@@ -341,7 +341,7 @@ LTS.host = (function () {
           if (waitTicks % C.WAIT_HOLD_INTERVAL_FRAMES === 0) {
             for (var pi = 0; pi < peers.length; pi++) {
               var peer = peers[pi];
-              if (peer.kicked || peer.ackRequired === false) continue;
+              if (peer.kicked || !peer.ackRequired) continue;
               var lagging = LTS.protocol.cycleDiff(peer.lastAckCycle, state.cycle) < -maxLag;
               if (!lagging) {
                 // 健全なピアへ hold を送信
@@ -428,7 +428,7 @@ LTS.host = (function () {
 
         if (sendSync) {
           // 送信直前：ackRequired なピアかつ playing 中かつ未終了・未キックなら sendLog に今回の cycle を記録する（待機中の再送は対象外）
-          if (peer.ackRequired !== false && state.phase === 'playing' && !state.ended && !peer.kicked) {
+          if (peer.ackRequired && state.phase === 'playing' && !state.ended && !peer.kicked) {
             if (peer.sendLog.length === 0 || peer.sendLog[peer.sendLog.length - 1].cycle !== state.cycle) {
               peer.sendLog.push({ cycle: state.cycle, t: now() });
             }
@@ -456,7 +456,7 @@ LTS.host = (function () {
           for (var i = 0; i < state.players.length; i++) {
             if (peer.needFull) {
               ackLens.push({ pathLen: 0, spinLen: 0 });
-            } else if (peer.ackRequired !== false) {
+            } else if (peer.ackRequired) {
               ackLens.push(peer.confirmedLens[i]);
             } else {
               ackLens.push(peer.sentLens[i]);
@@ -477,7 +477,7 @@ LTS.host = (function () {
             players: players,
             events: events
           };
-          if (peer.ackRequired !== false) {
+          if (peer.ackRequired) {
             syncMsg.pings = computePings();
           }
           opts.transport.send(peer.peerId, syncMsg);
