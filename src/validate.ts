@@ -24,6 +24,8 @@ LTS.validate = (function () {
 
   // hello の version 形式チェック（1〜4桁.1〜4桁.1〜4桁）
   var VERSION_RE = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/;
+  // 部屋の操作ID形式チェック（段階6-1b）
+  var ROOM_CONTROL_RE = /^[A-Za-z0-9_-]+$/;
 
   // 孤立サロゲート判定（high のみ・low のみ）
   function isLoneSurrogate(s: string): boolean {
@@ -195,6 +197,24 @@ LTS.validate = (function () {
     if (t === 'inRoom') {
       return { ok: true, reason: '' };
     }
+    if (t === 'roomSet') {
+      if (m.control === undefined && m.colorIdx === undefined) {
+        return { ok: false, reason: 'bad_roomSet' };
+      }
+      if (m.control !== undefined) {
+        var ctrl: unknown = m.control;
+        if (typeof ctrl !== 'string' || ctrl.length < 1 || ctrl.length > 16 || !ROOM_CONTROL_RE.test(ctrl)) {
+          return { ok: false, reason: 'bad_control' };
+        }
+      }
+      if (m.colorIdx !== undefined) {
+        var cidx: unknown = m.colorIdx;
+        if (!isInteger(cidx as number) || (cidx as number) < 0 || (cidx as number) >= C.ROOM_COLOR_COUNT) {
+          return { ok: false, reason: 'bad_colorIdx' };
+        }
+      }
+      return { ok: true, reason: '' };
+    }
     return { ok: false, reason: 'unknown_type' };
   }
 
@@ -213,11 +233,13 @@ LTS.validate = (function () {
 
     var t = m.type;
     if (t === 'welcome') {
+      if (m.name !== undefined && !isSafeDisplayName(m.name)) return { ok: false, reason: 'bad_name' };
+      if (m.pending !== undefined && typeof m.pending !== 'boolean') return { ok: false, reason: 'bad_pending' };
       return { ok: true, reason: '' };
     }
     if (t === 'reject') {
       var r = m.reason;
-      if (r === 'version' || r === 'full' || r === 'started') {
+      if (r === 'version' || r === 'full' || r === 'started' || r === 'duplicate') {
         return { ok: true, reason: '' };
       }
       return { ok: false, reason: 'bad_reject' };
@@ -298,6 +320,18 @@ LTS.validate = (function () {
           return { ok: false, reason: 'bad_rtt' };
         }
       }
+      // 段階6-1b: pings があるときは、配列で長さ 6 以下、各要素が整数かつ -2 以上でなければ拒否する
+      if (m.pings !== undefined) {
+        if (!Array.isArray(m.pings) || m.pings.length > 6) {
+          return { ok: false, reason: 'bad_pings' };
+        }
+        var pings: unknown[] = m.pings as unknown[];
+        for (var i = 0; i < pings.length; i++) {
+          if (!isInteger(pings[i] as number) || (pings[i] as number) < -2) {
+            return { ok: false, reason: 'bad_pings' };
+          }
+        }
+      }
       return { ok: true, reason: '' };
     }
     if (t === 'readyCheck') {
@@ -316,6 +350,34 @@ LTS.validate = (function () {
       for (var i = 0; i < names.length; i++) {
         if (!isSafeDisplayName(names[i])) return { ok: false, reason: 'bad_roster' };
       }
+      return { ok: true, reason: '' };
+    }
+    if (t === 'room') {
+      if (typeof m.confirmed !== 'boolean') return { ok: false, reason: 'bad_room' };
+      if (!isInteger(m.you as number) || (m.you as number) < -1 || (m.you as number) > 5) return { ok: false, reason: 'bad_room' };
+      if (!Array.isArray(m.slots) || m.slots.length < 1 || m.slots.length > MAX_PLAYERS) return { ok: false, reason: 'bad_room' };
+      if ((m.you as number) >= m.slots.length) return { ok: false, reason: 'bad_room' };
+      var slots: unknown[] = m.slots as unknown[];
+      for (var j = 0; j < slots.length; j++) {
+        var s = slots[j];
+        if (s === null || typeof s !== 'object' || Array.isArray(s)) return { ok: false, reason: 'bad_room' };
+        var ss: Record<string, unknown> = s as Record<string, unknown>;
+        if (!isSafeDisplayName(ss.name)) return { ok: false, reason: 'bad_room' };
+        if (ss.kind !== 'host' && ss.kind !== 'guest' && ss.kind !== 'cpu') return { ok: false, reason: 'bad_room' };
+        var ctrl: unknown = ss.control;
+        if (typeof ctrl !== 'string' || ctrl.length < 1 || ctrl.length > 16 || !ROOM_CONTROL_RE.test(ctrl)) return { ok: false, reason: 'bad_room' };
+        var cidx: unknown = ss.colorIdx;
+        if (!isInteger(cidx as number) || (cidx as number) < 0 || (cidx as number) >= C.ROOM_COLOR_COUNT) return { ok: false, reason: 'bad_room' };
+        if (typeof ss.ready !== 'boolean') return { ok: false, reason: 'bad_room' };
+      }
+      if (!Array.isArray(m.pending) || m.pending.length > MAX_PLAYERS) return { ok: false, reason: 'bad_room' };
+      var pend: unknown[] = m.pending as unknown[];
+      for (var j = 0; j < pend.length; j++) {
+        var pe = pend[j];
+        if (pe === null || typeof pe !== 'object' || Array.isArray(pe)) return { ok: false, reason: 'bad_room' };
+        if (!isSafeDisplayName((pe as Record<string, unknown>).name)) return { ok: false, reason: 'bad_room' };
+      }
+      if (m.swapped !== undefined && typeof m.swapped !== 'boolean') return { ok: false, reason: 'bad_room' };
       return { ok: true, reason: '' };
     }
     return { ok: false, reason: 'unknown_type' };

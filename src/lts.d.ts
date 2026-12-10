@@ -212,11 +212,16 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
   // プレイヤー静的情報(init で1回だけ送る)
   interface StaticPlayer { id: number; name: string; colorIdx: number; color: string; isHuman: boolean; }
 
+  // 部屋スロット（段階6-1b。netlobby/netjoin で使用予定。ここでは型のみ追加し、受信側の validate のみ検証する）
+  type RoomSlotKind = 'host' | 'guest' | 'cpu';
+  interface RoomSlot { name: string; kind: RoomSlotKind; control: string; colorIdx: number; ready: boolean; }
+  interface RoomPending { name: string; }
+
   // メッセージ(判別共用体)
   type Msg =
     | { type: 'hello'; version: string; name: string }
-    | { type: 'welcome' }
-    | { type: 'reject'; reason: 'version' | 'full' | 'started' }
+    | { type: 'welcome'; name?: string; pending?: boolean }
+    | { type: 'reject'; reason: 'version' | 'full' | 'started' | 'duplicate' }
     | { type: 'init'; version: string; players: StaticPlayer[]; yourIds: number[]; showPersonality: boolean }
     | { type: 'sync'; cycle: number; frame: number; playFrame: number; countFrame: number;
         phase: 'countdown' | 'playing' | 'ended'; ended: boolean; winnerId: number | null;
@@ -224,13 +229,15 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     | { type: 'syncOk'; cycle: number; input: RelInput; lens?: { pathLen: number; spinLen: number }[] }
     | { type: 'readyCheck'; matchId: string }
     | { type: 'ready'; matchId: string }
-    | { type: 'keepAlive'; seq: number; rtt?: number }
+    | { type: 'keepAlive'; seq: number; rtt?: number; pings?: number[] }
     | { type: 'keepAliveAck'; seq: number }
     | { type: 'hold'; cycle: number }
     | { type: 'resync' }
     | { type: 'startNotice'; sec: number }
     | { type: 'roster'; names: string[] }
-    | { type: 'inRoom' };
+    | { type: 'inRoom' }
+    | { type: 'roomSet'; control?: string; colorIdx?: number }
+    | { type: 'room'; confirmed: boolean; you: number; slots: RoomSlot[]; pending: RoomPending[]; swapped?: boolean };
 
   // audio.js: Web Audio API によるサウンド生成
   interface Audio {

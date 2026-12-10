@@ -255,6 +255,112 @@ var cases = [
     lastOk = false;
   }, false],
 ];
+  // ---- 段階6-1b: roomSet / room / welcome / reject / keepAlive(pings) 追加ケース ----
+  var cases61b = [];
+  cases61b.push(
+    // ---- up/roomSet 正常系 ----
+    ['(up) roomSet control arrows ok', function () { checkUpValid({ type: 'roomSet', control: 'arrows' }, 100, '(up) roomSet control arrows ok'); }, true],
+    ['(up) roomSet colorIdx 0 ok', function () { checkUpValid({ type: 'roomSet', colorIdx: 0 }, 100, '(up) roomSet colorIdx 0 ok'); }, true],
+    ['(up) roomSet colorIdx 5 ok', function () { checkUpValid({ type: 'roomSet', colorIdx: 5 }, 100, '(up) roomSet colorIdx 5 ok'); }, true],
+    ['(up) roomSet 両方 ok', function () { checkUpValid({ type: 'roomSet', control: 'wasd', colorIdx: 3 }, 100, '(up) roomSet 両方 ok'); }, true],
+    // ---- up/roomSet 異常系 ----
+    ['(up) roomSet 空 bad_roomSet', function () { checkUpInvalid({ type: 'roomSet' }, 100, '(up) roomSet 空 bad_roomSet'); }, false],
+    ['(up) roomSet control空 bad_control', function () { checkUpInvalid({ type: 'roomSet', control: '' }, 100, '(up) roomSet control空 bad_control'); }, false],
+    ['(up) roomSet control 17文字 bad_control', function () { checkUpInvalid({ type: 'roomSet', control: 'a'.repeat(17) }, 100, '(up) roomSet control 17文字 bad_control'); }, false],
+    ['(up) roomSet control 空白 bad_control', function () { checkUpInvalid({ type: 'roomSet', control: 'a b' }, 100, '(up) roomSet control 空白 bad_control'); }, false],
+    ['(up) roomSet control 数値 bad_control', function () { checkUpInvalid({ type: 'roomSet', control: 5 }, 100, '(up) roomSet control 数値 bad_control'); }, false],
+    ['(up) roomSet control null bad_control', function () { checkUpInvalid({ type: 'roomSet', control: null }, 100, '(up) roomSet control null bad_control'); }, false],
+    ['(up) roomSet colorIdx -1 bad_colorIdx', function () { checkUpInvalid({ type: 'roomSet', colorIdx: -1 }, 100, '(up) roomSet colorIdx -1 bad_colorIdx'); }, false],
+    ['(up) roomSet colorIdx 6 bad_colorIdx', function () { checkUpInvalid({ type: 'roomSet', colorIdx: 6 }, 100, '(up) roomSet colorIdx 6 bad_colorIdx'); }, false],
+    ['(up) roomSet colorIdx 小数 bad_colorIdx', function () { checkUpInvalid({ type: 'roomSet', colorIdx: 1.5 }, 100, '(up) roomSet colorIdx 小数 bad_colorIdx'); }, false],
+    ['(up) roomSet colorIdx 文字列 bad_colorIdx', function () { checkUpInvalid({ type: 'roomSet', colorIdx: '1' }, 100, '(up) roomSet colorIdx 文字列 bad_colorIdx'); }, false],
+    ['(up) roomSet colorIdx NaN bad_colorIdx', function () { checkUpInvalid({ type: 'roomSet', colorIdx: NaN }, 100, '(up) roomSet colorIdx NaN bad_colorIdx'); }, false],
+    ['(up) roomSet colorIdx null bad_colorIdx', function () { checkUpInvalid({ type: 'roomSet', colorIdx: null }, 100, '(up) roomSet colorIdx null bad_colorIdx'); }, false],
+    ['(up) room unknown_type', function () { checkUpInvalid({ type: 'room', confirmed: true, you: 0, slots: [{ name: 'P', kind: 'host', control: 'arrows', colorIdx: 0, ready: true }], pending: [] }, 100, '(up) room unknown_type'); }, false],
+    ['(up) roomSet CONTROLS 全id ok', function () {
+      var controls = LTS.config.CONTROLS || [];
+      ok(controls.length > 0, '(up) roomSet CONTROLS 存在');
+      for (var k = 0; k < controls.length; k++) {
+        var id = controls[k].id;
+        checkUpValid({ type: 'roomSet', control: id }, 100, '(up) roomSet control ' + id);
+      }
+    }, true],
+  );
+  cases61b.push(
+    // ---- down/room 正常系 ----
+    ['(down) room you=0 1人 ok', function () { checkDownValid({ type: 'room', confirmed: false, you: 0, slots: [{ name: 'ホスト', kind: 'host', control: 'arrows', colorIdx: 0, ready: true }], pending: [] }, 100, '(down) room you=0 1人 ok'); }, true],
+    ['(down) room you=-1 pending2 ok', function () { checkDownValid({ type: 'room', confirmed: false, you: -1, slots: [{ name: 'A', kind: 'guest', control: 'wasd', colorIdx: 1, ready: false }, { name: 'B', kind: 'cpu', control: 'numpad', colorIdx: 2, ready: false }], pending: [{ name: 'C' }, { name: 'D' }] }, 100, '(down) room you=-1 pending2 ok'); }, true],
+    ['(down) room 6人満員 ok', function () { checkDownValid({ type: 'room', confirmed: true, you: 5, slots: [
+      { name: 'P0', kind: 'host', control: 'arrows', colorIdx: 0, ready: true },
+      { name: 'P1', kind: 'guest', control: 'wasd', colorIdx: 1, ready: true },
+      { name: 'P2', kind: 'guest', control: 'numpad', colorIdx: 2, ready: true },
+      { name: 'P3', kind: 'guest', control: 'ijkl', colorIdx: 3, ready: true },
+      { name: 'P4', kind: 'guest', control: 'gamepad', colorIdx: 4, ready: true },
+      { name: 'P5', kind: 'guest', control: 'mouse', colorIdx: 5, ready: true }
+    ], pending: [] }, 100, '(down) room 6人満員 ok'); }, true],
+    ['(down) room swapped:true ok', function () { checkDownValid({ type: 'room', confirmed: true, you: 0, slots: [{ name: 'P', kind: 'guest', control: 'arrows', colorIdx: 1, ready: true }], pending: [], swapped: true }, 100, '(down) room swapped:true ok'); }, true],
+    ['(down) room confirmed:true ok', function () { checkDownValid({ type: 'room', confirmed: true, you: 0, slots: [{ name: 'P', kind: 'host', control: 'dpad', colorIdx: 5, ready: false }], pending: [] }, 100, '(down) room confirmed:true ok'); }, true],
+    // ---- down/room 異常系 ----
+    ['(down) room confirmed 文字列 bad_room', function () { checkDownInvalid({ type: 'room', confirmed: 'yes', you: 0, slots: [{ name: 'P', kind: 'host', control: 'arrows', colorIdx: 0, ready: true }], pending: [] }, 100, '(down) room confirmed 文字列 bad_room'); }, false],
+    ['(down) room you=-2 bad_room', function () { checkDownInvalid({ type: 'room', confirmed: true, you: -2, slots: [{ name: 'P', kind: 'host', control: 'arrows', colorIdx: 0, ready: true }], pending: [] }, 100, '(down) room you=-2 bad_room'); }, false],
+    ['(down) room you=6 bad_room', function () { checkDownInvalid({ type: 'room', confirmed: true, you: 6, slots: [{ name: 'P', kind: 'host', control: 'arrows', colorIdx: 0, ready: true }], pending: [] }, 100, '(down) room you=6 bad_room'); }, false],
+    ['(down) room you=1 slots長1 bad_room', function () { checkDownInvalid({ type: 'room', confirmed: true, you: 1, slots: [{ name: 'P', kind: 'host', control: 'arrows', colorIdx: 0, ready: true }], pending: [] }, 100, '(down) room you=1 slots長1 bad_room'); }, false],
+    ['(down) room you 小数 bad_room', function () { checkDownInvalid({ type: 'room', confirmed: true, you: 1.5, slots: [{ name: 'P', kind: 'host', control: 'arrows', colorIdx: 0, ready: true }], pending: [] }, 100, '(down) room you 小数 bad_room'); }, false],
+  );
+  cases61b.push(
+    ['(down) room slots 空 bad_room', function () { checkDownInvalid({ type: 'room', confirmed: true, you: 0, slots: [], pending: [] }, 100, '(down) room slots 空 bad_room'); }, false],
+    ['(down) room slots 空 you=-1 bad_room', function () { checkDownInvalid({ type: 'room', confirmed: true, you: -1, slots: [], pending: [] }, 100, '(down) room slots 空 you=-1 bad_room'); }, false],
+    ['(down) room slots 7件 bad_room', function () { checkDownInvalid({ type: 'room', confirmed: true, you: 0, slots: [
+      { name: 'P0', kind: 'host', control: 'arrows', colorIdx: 0, ready: true },
+      { name: 'P1', kind: 'guest', control: 'wasd', colorIdx: 1, ready: true },
+      { name: 'P2', kind: 'guest', control: 'numpad', colorIdx: 2, ready: true },
+      { name: 'P3', kind: 'guest', control: 'ijkl', colorIdx: 3, ready: true },
+      { name: 'P4', kind: 'guest', control: 'gamepad', colorIdx: 4, ready: true },
+      { name: 'P5', kind: 'guest', control: 'mouse', colorIdx: 5, ready: true },
+      { name: 'P6', kind: 'guest', control: 'swipe', colorIdx: 0, ready: true }
+    ], pending: [] }, 100, '(down) room slots 7件 bad_room'); }, false],
+    ['(down) room slots 非配列 bad_room', function () { checkDownInvalid({ type: 'room', confirmed: true, you: 0, slots: 'notarray', pending: [] }, 100, '(down) room slots 非配列 bad_room'); }, false],
+    ['(down) room slot kind bot bad_room', function () { checkDownInvalid({ type: 'room', confirmed: true, you: 0, slots: [{ name: 'P', kind: 'bot', control: 'arrows', colorIdx: 0, ready: true }], pending: [] }, 100, '(down) room slot kind bot bad_room'); }, false],
+    ['(down) room slot control 空 bad_room', function () { checkDownInvalid({ type: 'room', confirmed: true, you: 0, slots: [{ name: 'P', kind: 'host', control: '', colorIdx: 0, ready: true }], pending: [] }, 100, '(down) room slot control 空 bad_room'); }, false],
+    ['(down) room slot colorIdx 6 bad_room', function () { checkDownInvalid({ type: 'room', confirmed: true, you: 0, slots: [{ name: 'P', kind: 'host', control: 'arrows', colorIdx: 6, ready: true }], pending: [] }, 100, '(down) room slot colorIdx 6 bad_room'); }, false],
+    ['(down) room slot ready 文字列 bad_room', function () { checkDownInvalid({ type: 'room', confirmed: true, you: 0, slots: [{ name: 'P', kind: 'host', control: 'arrows', colorIdx: 0, ready: 'yes' }], pending: [] }, 100, '(down) room slot ready 文字列 bad_room'); }, false],
+    ['(down) room slot name 空 bad_room', function () { checkDownInvalid({ type: 'room', confirmed: true, you: 0, slots: [{ name: '', kind: 'host', control: 'arrows', colorIdx: 0, ready: true }], pending: [] }, 100, '(down) room slot name 空 bad_room'); }, false],
+    ['(down) room slot name 制御文字 bad_room', function () { checkDownInvalid({ type: 'room', confirmed: true, you: 0, slots: [{ name: 'a\x01b', kind: 'host', control: 'arrows', colorIdx: 0, ready: true }], pending: [] }, 100, '(down) room slot name 制御文字 bad_room'); }, false],
+    ['(down) room slot null bad_room', function () { checkDownInvalid({ type: 'room', confirmed: true, you: 0, slots: [null], pending: [] }, 100, '(down) room slot null bad_room'); }, false],
+    ['(down) room pending 7件 bad_room', function () { checkDownInvalid({ type: 'room', confirmed: true, you: 0, slots: [{ name: 'P', kind: 'host', control: 'arrows', colorIdx: 0, ready: true }], pending: [{ name: 'a' }, { name: 'b' }, { name: 'c' }, { name: 'd' }, { name: 'e' }, { name: 'f' }, { name: 'g' }] }, 100, '(down) room pending 7件 bad_room'); }, false],
+    ['(down) room pending 非配列 bad_room', function () { checkDownInvalid({ type: 'room', confirmed: true, you: 0, slots: [{ name: 'P', kind: 'host', control: 'arrows', colorIdx: 0, ready: true }], pending: 'notarray' }, 100, '(down) room pending 非配列 bad_room'); }, false],
+    ['(down) room pending 要素 name 空 bad_room', function () { checkDownInvalid({ type: 'room', confirmed: true, you: 0, slots: [{ name: 'P', kind: 'host', control: 'arrows', colorIdx: 0, ready: true }], pending: [{ name: '' }] }, 100, '(down) room pending 要素 name 空 bad_room'); }, false],
+    ['(down) room swapped 文字列 bad_room', function () { checkDownInvalid({ type: 'room', confirmed: true, you: 0, slots: [{ name: 'P', kind: 'host', control: 'arrows', colorIdx: 0, ready: true }], pending: [], swapped: 'yes' }, 100, '(down) room swapped 文字列 bad_room'); }, false],
+    ['(down) room too_large bad', function () { checkDownInvalid({ type: 'room', confirmed: true, you: 0, slots: [{ name: 'P', kind: 'host', control: 'arrows', colorIdx: 0, ready: true }], pending: [] }, LTS.config.MAX_MSG_BYTES_DOWN + 1, '(down) room too_large'); }, false],
+    ['(up) room unknown_type (checkUp)', function () { checkUpInvalid({ type: 'room', confirmed: true, you: 0, slots: [{ name: 'P', kind: 'host', control: 'arrows', colorIdx: 0, ready: true }], pending: [] }, 100, '(up) room unknown_type (checkUp)'); }, false],
+    // ---- down/welcome ----
+    ['(down) welcome ok', function () { checkDownValid({ type: 'welcome' }, 100, '(down) welcome ok'); }, true],
+    ['(down) welcome name ゲスト2 ok', function () { checkDownValid({ type: 'welcome', name: 'ゲスト2' }, 100, '(down) welcome name ゲスト2 ok'); }, true],
+    ['(down) welcome pending true ok', function () { checkDownValid({ type: 'welcome', pending: true }, 100, '(down) welcome pending true ok'); }, true],
+    ['(down) welcome name 空 bad_name', function () { checkDownInvalid({ type: 'welcome', name: '' }, 100, '(down) welcome name 空 bad_name'); }, false],
+    ['(down) welcome name 数値 bad_name', function () { checkDownInvalid({ type: 'welcome', name: 42 }, 100, '(down) welcome name 数値 bad_name'); }, false],
+    ['(down) welcome name 制御文字 bad_name', function () { checkDownInvalid({ type: 'welcome', name: 'a\x01b' }, 100, '(down) welcome name 制御文字 bad_name'); }, false],
+    ['(down) welcome pending 文字列 bad_pending', function () { checkDownInvalid({ type: 'welcome', pending: 'yes' }, 100, '(down) welcome pending 文字列 bad_pending'); }, false],
+  );
+  cases61b.push(
+    // ---- down/reject ----
+    ['(down) reject duplicate ok', function () { checkDownValid({ type: 'reject', reason: 'duplicate' }, 100, '(down) reject duplicate ok'); }, true],
+    ['(down) reject bogus bad_reject', function () { checkDownInvalid({ type: 'reject', reason: 'bogus' }, 100, '(down) reject bogus bad_reject'); }, false],
+    // ---- down/keepAlive pings ----
+    ['(down) keepAlive pings 空 ok', function () { checkDownValid({ type: 'keepAlive', seq: 1, pings: [] }, 100, '(down) keepAlive pings 空 ok'); }, true],
+    ['(down) keepAlive pings 負含む ok', function () { checkDownValid({ type: 'keepAlive', seq: 1, pings: [10, -2, -1, 0] }, 100, '(down) keepAlive pings 負含む ok'); }, true],
+    ['(down) keepAlive pings 7個 bad_pings', function () { checkDownInvalid({ type: 'keepAlive', seq: 1, pings: [1, 2, 3, 4, 5, 6, 7] }, 100, '(down) keepAlive pings 7個 bad_pings'); }, false],
+    ['(down) keepAlive pings -3 含む bad_pings', function () { checkDownInvalid({ type: 'keepAlive', seq: 1, pings: [10, -3] }, 100, '(down) keepAlive pings -3 含む bad_pings'); }, false],
+    ['(down) keepAlive pings 小数 bad_pings', function () { checkDownInvalid({ type: 'keepAlive', seq: 1, pings: [1.5] }, 100, '(down) keepAlive pings 小数 bad_pings'); }, false],
+    ['(down) keepAlive pings 文字列要素 bad_pings', function () { checkDownInvalid({ type: 'keepAlive', seq: 1, pings: ['a'] }, 100, '(down) keepAlive pings 文字列要素 bad_pings'); }, false],
+    ['(down) keepAlive pings 非配列 bad_pings', function () { checkDownInvalid({ type: 'keepAlive', seq: 1, pings: 'notarray' }, 100, '(down) keepAlive pings 非配列 bad_pings'); }, false]
+  );
+  for (var j = 0; j < cases61b.length; j++) {
+    cases.push(cases61b[j]);
+  }
+  // ---- 段階6-1b 追加ケース数のガード ----
+  ok(cases61b.length === 61, '段階6-1b 追加ケース数=' + cases61b.length + ' 期待=61');
+
 for (var i = 0; i < cases.length; i++) {
   lastOk = null;  // 各ケース関数が必ず判定ヘルパーを呼ぶことを保証
   var c = cases[i];
