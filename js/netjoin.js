@@ -374,6 +374,9 @@ LTS.netjoin = (function () {
                     invalid: stats.invalid, ignored: stats.ignored, timeouts: stats.timeouts,
                     pending: stats.pending
                 };
+            },
+            feed: function (peerId, msg) {
+                onHostMessage(peerId, msg);
             }
         };
     }

@@ -8,7 +8,10 @@ const netsim = require('./netsim');
 netsim.loadLTS();
 require(path.join(__dirname, '..', 'js', 'peertransport.js'));
 require(path.join(__dirname, '..', 'js', 'netjoin.js'));
+require(path.join(__dirname, '..', 'js', 'netmux.js'));
+require(path.join(__dirname, '..', 'js', 'netsession.js'));
 const { createMemLink } = require('./memlink');
+const { mulberry32 } = require('./netsim');
 
 var violations = 0;
 var checked = 0;
@@ -1193,6 +1196,255 @@ countGroup('N-8 保留は到着順', function () {
   check(pl2.length > 0, 'N-8 空振り防止(pl2)');
   check(pl2[0].peerId === 1 && pl2[0].name === 'a', 'N-8 pl2[0]={peerId:1,name:\"a\"}');
   check(pl2[1].peerId === 3 && pl2[1].name === 'c', 'N-8 pl2[1]={peerId:3,name:\"c\"}');
+});
+
+// ============================================================
+// O-1 feed: onMessage 上書き後も feed で手動受理（段階6-2b）
+// ============================================================
+
+countGroup('O-1 feed: onMessage 上書き後も feed で受理', function () {
+  var env = newEnv();
+
+  // onMessage を他者に奪う
+  var stolen = [];
+  env.hostT.onMessage(function (peerId, msg) { stolen.push({ peerId: peerId, type: msg && msg.type }); });
+
+  var g1 = connectGuest(env, '1.0.0', 'feed-test');
+  // step せずに feed を直接呼ぶ（onMessage は奪われているので hello は届かない）
+  env.join.feed(1, { type: 'hello', version: '1.0.0', name: 'feed-test' });
+  step(env, 1);
+
+  check(g1.results.length === 1 && g1.results[0].ok === true, 'O-1 feed で welcome が届く (実際=' + JSON.stringify(g1.results) + ')');
+  check(g1.results.length > 0, 'O-1 空振り防止(results)');
+  var acc = env.join.accepted();
+  check(acc.length === 1 && acc[0].peerId === 1 && acc[0].name === 'feed-test', 'O-1 accepted() に入る (実際=' + JSON.stringify(acc) + ')');
+  check(acc.length > 0, 'O-1 空振り防止(acc)');
+  check(env.accepts.length === 1, 'O-1 onAccept 1回');
+  check(stolen.length === 1, 'O-1 onMessage 上書きで g1 の初回 hello は奪われている (stolen=' + JSON.stringify(stolen) + ')');
+
+  // destroy 後の feed は何もしない
+  env.join.destroy();
+  env.join.feed(1, { type: 'hello', version: '1.0.0', name: 'feed-test2' });
+  step(env, 1);
+  check(env.join.accepted().length === 1, 'O-1 destroy 後は accepted が増えない');
+  check(g1.results.length === 1, 'O-1 destroy 後は welcome が追加で届かない (実際=' + g1.results.length + '件)');
+  check(g1.results.length === 1, 'O-1 空振り防止(g1results after destroy)');
+
+  // destroy 後に新規ピアの feed を呼んでも受理されない
+  var g2conn = env.ml.connect();
+  var g2t = LTS.peertransport.createClientTransport({ conn: g2conn });
+  env.ml.pump();
+  env.join.feed(2, { type: 'hello', version: '1.0.0', name: 'g2' });
+  step(env, 1);
+  check(env.join.accepted().length === 1, 'O-1 destroy 後 新規feed は受理されない (accepted=' + env.join.accepted().length + ')');
+  check(env.join.accepted().length === 1, 'O-1 空振り防止(accepted after destroy feed)');
+});
+// ============================================================
+// O-2 統合: 試合中の未参加接続メッセージを feed へルーティング（段階6-2b）
+// ============================================================
+
+countGroup('O-2 統合: keepOpen=true で未参加接続の hello を onOther/feed へ', function () {
+  LTS.rng.setSource(mulberry32(7));
+
+  var ml = createMemLink();
+  var hostT = LTS.peertransport.createHostTransport({ host: ml.host, firstPeerId: 100 });
+  var clk = { v: 250000 };
+  var kicks = [];
+  var accepts = [];
+
+  var holdFlag = false;
+  var join = LTS.netjoin.createHost({
+    transport: hostT,
+    version: '1.0.0',
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    kick: function (peerId) { kicks.push(peerId); hostT.closePeer(peerId); },
+    onAccept: function (info) { accepts.push(info); },
+    holdWhen: function () { return holdFlag; },
+    onPending: function () {}
+  });
+
+  var g1conn = ml.connect();
+  var g1t = LTS.peertransport.createClientTransport({ conn: g1conn });
+  var g2conn = ml.connect();
+  var g2t = LTS.peertransport.createClientTransport({ conn: g2conn });
+  ml.pump();
+
+  var g1results = [];
+  var g1guest = LTS.netjoin.createGuest({
+    transport: g1t, version: '1.0.0', name: 'g1',
+    now: function () { return clk.v; },
+    onResult: function (r) { g1results.push(r); }
+  });
+  var g2results = [];
+  var g2guest = LTS.netjoin.createGuest({
+    transport: g2t, version: '1.0.0', name: 'g2',
+    now: function () { return clk.v; },
+    onResult: function (r) { g2results.push(r); }
+  });
+
+  for (var k = 0; k < 3; k++) {
+    clk.v += 33;
+    join.tick();
+    g1guest.tick();
+    g2guest.tick();
+    ml.pump();
+    ml.pump();
+  }
+  check(join.accepted().length === 2, 'O-2 g1,g2 受理 (実際=' + join.accepted().length + '件)');
+  check(join.accepted().length > 0, 'O-2 空振り防止(accepted)');
+
+  holdFlag = true;
+
+  var settings = { count: 3, showPersonality: false, players: [
+    { name: 'CPU-1', colorIdx: 0, control: 'arrows', isHuman: false },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false },
+    { name: 'CPU-3', colorIdx: 2, control: 'arrows', isHuman: false }
+  ]};
+  var acc = join.accepted();
+  var guests = [];
+  var i = 0;
+  while (i < acc.length) {
+    guests.push({ peerId: acc[i].peerId, yourIds: [i + 1] });
+    i++;
+  }
+  check(guests.length === 2, 'O-2 guests 長が 2');
+
+  console.log('O-2 SETUP DONE');
+
+  var onOtherCalls = [];
+  var sess = LTS.netsession.createHost({
+    settings: settings,
+    peerTransport: hostT,
+    guests: guests,
+    keepOpen: true,
+    onOther: function (peerId, msg) { onOtherCalls.push({ peerId: peerId, type: msg && msg.type }); join.feed(peerId, msg); },
+    onEvent: function () {},
+    onKick: function () {},
+    syncMode: 'strict',
+    now: function () { return clk.v; }
+  });
+  ml.pump();
+
+  var rejectedMsgsBefore = sess.host.stats.rejectedMsgs;
+
+  // g1 が syncOk を送信 → onOther を介さずホストに届く（isGame(ゲスト)===true のはず）
+  var onOtherBefore = onOtherCalls.length;
+  var syncOkBefore = sess.host.stats.syncOkAccepted;
+  g1t.send({ type: 'syncOk', cycle: 1, input: 0 });
+  ml.pump();
+  for (var k = 0; k < 3; k++) {
+    clk.v += 33;
+    sess.tick();
+    ml.pump();
+    ml.pump();
+  }
+  check(onOtherCalls.length === onOtherBefore, 'O-2 g1 の syncOk は onOther を介さない (onOtherCalls=' + onOtherCalls.length + ')');
+  check(onOtherCalls.length === onOtherBefore, 'O-2 空振り防止(onOtherBefore)');
+  check(sess.host.stats.syncOkAccepted > syncOkBefore, 'O-2 g1 の syncOk はホストに届く (syncOkAccepted=' + sess.host.stats.syncOkAccepted + ')');
+
+  var g3conn = ml.connect();
+  var g3t = LTS.peertransport.createClientTransport({ conn: g3conn });
+  var g3results = [];
+  var g3guest = LTS.netjoin.createGuest({
+    transport: g3t, version: '1.0.0', name: 'g3',
+    now: function () { return clk.v; },
+    onResult: function (r) { g3results.push(r); }
+  });
+  ml.pump();
+
+  g3t.send({ type: 'hello', version: '1.0.0', name: 'g3' });
+  ml.pump();
+
+  for (var k = 0; k < 5; k++) {
+    clk.v += 33;
+    sess.tick();
+    ml.pump();
+    ml.pump();
+    g1guest.tick();
+    g2guest.tick();
+    g3guest.tick();
+    ml.pump();
+    ml.pump();
+  }
+
+  check(g3results.length === 1 && g3results[0].ok === true && g3results[0].pending === true, 'O-2 g3 welcome{pending:true} が届く (実際=' + JSON.stringify(g3results) + ')');
+  check(g3results.length > 0, 'O-2 空振り防止(g3results)');
+
+  var pl = join.pendingList();
+  check(pl.length === 1, 'O-2 pendingList 長が 1 (実際=' + pl.length + '件)');
+  check(pl.length > 0, 'O-2 空振り防止(pendingList)');
+
+  check(sess.host.stats.rejectedMsgs === rejectedMsgsBefore, 'O-2 host.stats.rejectedMsgs 増えなし (before=' + rejectedMsgsBefore + ' after=' + sess.host.stats.rejectedMsgs + ')');
+
+  var frameBefore = sess.state.frame;
+  for (var k = 0; k < 30; k++) {
+    sess.tick();
+    ml.pump();
+    ml.pump();
+    clk.v += 33;
+  }
+  check(sess.state.frame > frameBefore, 'O-2 frame が進む (before=' + frameBefore + ' after=' + sess.state.frame + ')');
+  check(sess.state.frame > 0, 'O-2 空振り防止(frame)');
+
+  // keepOpen 未指定の対照：従来どおり lock されて新規接続が rejectedConn になる
+  (function () {
+    var ml2 = createMemLink();
+    var hostT2 = LTS.peertransport.createHostTransport({ host: ml2.host, firstPeerId: 200 });
+    var join2 = LTS.netjoin.createHost({
+      transport: hostT2,
+      version: '1.0.0',
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      kick: function () {},
+      onAccept: function () {},
+      holdWhen: function () { return true; },
+      onPending: function () {}
+    });
+    var c1 = ml2.connect();
+    var c2 = ml2.connect();
+    ml2.pump();
+    var gg1results = [];
+    var gg1 = LTS.netjoin.createGuest({ transport: LTS.peertransport.createClientTransport({ conn: c1 }), version: '1.0.0', name: 'a', now: function () { return clk.v; }, onResult: function (r) { gg1results.push(r); } });
+    var gg2results = [];
+    var gg2 = LTS.netjoin.createGuest({ transport: LTS.peertransport.createClientTransport({ conn: c2 }), version: '1.0.0', name: 'b', now: function () { return clk.v; }, onResult: function (r) { gg2results.push(r); } });
+    for (var k = 0; k < 3; k++) { clk.v += 33; join2.tick(); gg1.tick(); gg2.tick(); ml2.pump(); ml2.pump(); }
+    join2.holdWhen = function () { return false; };
+    var pl2 = join2.pendingList();
+    join2.promote(pl2[0].peerId);
+    join2.promote(pl2[1].peerId);
+    for (var k = 0; k < 3; k++) { clk.v += 33; join2.tick(); gg1.tick(); gg2.tick(); ml2.pump(); ml2.pump(); }
+
+    var settings2 = { count: 3, showPersonality: false, players: [
+      { name: 'CPU-1', colorIdx: 0, control: 'arrows', isHuman: false },
+      { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false },
+      { name: 'CPU-3', colorIdx: 2, control: 'arrows', isHuman: false }
+    ]};
+    var acc2 = join2.accepted();
+    var guests2 = [];
+    var j = 0;
+    while (j < acc2.length) { guests2.push({ peerId: acc2[j].peerId, yourIds: [j + 1] }); j++; }
+
+    var sess2 = LTS.netsession.createHost({
+      settings: settings2,
+      peerTransport: hostT2,
+      guests: guests2,
+      onOther: function (peerId, msg) { join2.feed(peerId, msg); },
+      onEvent: function () {},
+      onKick: function () {},
+      syncMode: 'strict',
+      now: function () { return clk.v; }
+    });
+    ml2.pump();
+
+    var rejectedConnBefore = hostT2.stats().rejectedConn;
+
+    var c3 = ml2.connect();
+    ml2.pump();
+    check(hostT2.stats().rejectedConn === rejectedConnBefore + 1, 'O-2 対照: rejectedConn が増える (before=' + rejectedConnBefore + ' after=' + hostT2.stats().rejectedConn + ')');
+    check(hostT2.stats().rejectedConn > 0, 'O-2 対照 空振り防止(rejectedConn)');
+    check(ml2.clientEnd(2).isClosed() === true, 'O-2 対照: 新規接続が即 close される');
+  })();
 });
 
 // ============================================================

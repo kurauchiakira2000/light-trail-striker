@@ -709,6 +709,8 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
     reopen(): void;                          // 参加受付を再開（destroy 後は無効。table は保持する）
     destroy(): void;                         // 以後の受信は無視（onMessage の占有を手放す）
     stats(): JoinStats;
+    // 受信メッセージを手動で処理させる（onMessage を他者に奪われているとき用）
+    feed(peerId: number, msg: unknown): void;
   }
   interface GuestJoinOptions {
     transport: ClientTransport;
@@ -723,10 +725,10 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
     createGuest(opts: GuestJoinOptions): GuestJoin;
   }
 
-  // 複数 HostTransport の束ね（段階5-8a）
-  interface HostMuxPart { transport: HostTransport; closePeer?: (peerId: number) => void; }
+  // 複数 HostTransport の束ね（段階5-8a）。isGame は true ならそのピアは試合に参加している接続、false なら未参加の接続
+  interface HostMuxPart { transport: HostTransport; closePeer?: (peerId: number) => void; isGame?: (peerId: number) => boolean; }
   interface HostMux extends HostTransport { closePeer(peerId: number): void; }
-  interface NetmuxModule { createHostMux(parts: HostMuxPart[]): HostMux; }
+  interface NetmuxModule { createHostMux(parts: HostMuxPart[], opts?: { onOther?: (peerId: number, msg: Msg) => void }): HostMux; }
 
   // ホスト端末用ネットワークセッション（段階5-8b-1）
   interface NetGuestSlot { peerId: number; yourIds: number[]; }
@@ -740,6 +742,8 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
     syncMode?: 'strict' | 'grace';              // host.create の実際の型に合わせる
     graceCycles?: number;
     now?: () => number;
+    keepOpen?: boolean;                         // true なら peerTransport.lock() を呼ばず新規接続を受け続ける
+    onOther?: (peerId: number, msg: Msg) => void;  // 試合に参加していない接続のメッセージの通知先
   }
   interface NetHostSession extends GameSession { localIds: number[]; destroy(): void; }
 

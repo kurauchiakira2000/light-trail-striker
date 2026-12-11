@@ -118,12 +118,29 @@ LTS.netsession = (function () {
             onEvent: opts.onEvent
         });
         // --- mux を作成 ---
-        var mux = LTS.netmux.createHostMux([
+        var muxParts = [
             { transport: hub.host },
             { transport: opts.peerTransport, closePeer: function (id) { opts.peerTransport.closePeer(id); } }
-        ]);
-        // --- ゲーム開始後の新規接続を拒否 ---
-        opts.peerTransport.lock();
+        ];
+        var muxOpts = undefined;
+        if (typeof opts.onOther === 'function') {
+            muxOpts = { onOther: opts.onOther };
+            // peerTransport の part に isGame を付ける。guest の peerId なら true、それ以外は false。
+            muxParts[1].isGame = function (peerId) {
+                var g = 0;
+                while (g < opts.guests.length) {
+                    if (opts.guests[g].peerId === peerId)
+                        return true;
+                    g++;
+                }
+                return false;
+            };
+        }
+        var mux = LTS.netmux.createHostMux(muxParts, muxOpts);
+        // --- ゲーム開始後の新規接続を拒否（keepOpen が true のときは lock しない）---
+        if (opts.keepOpen !== true) {
+            opts.peerTransport.lock();
+        }
         // --- host の peers 配列を構築（ローカルクライアント + ゲスト）---
         var peers = [];
         peers.push({

@@ -322,6 +322,9 @@ LTS.netjoin = (function () {
           invalid: stats.invalid, ignored: stats.ignored, timeouts: stats.timeouts,
           pending: stats.pending
         };
+      },
+      feed: function (peerId: number, msg: unknown): void {
+        onHostMessage(peerId, msg);
       }
     };
   }

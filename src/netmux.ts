@@ -5,30 +5,40 @@ window.LTS = window.LTS || {};
 LTS.netmux = (function () {
   'use strict';
 
-  function createHostMux(parts: LTS.HostMuxPart[]): LTS.HostMux {
+  function createHostMux(parts: LTS.HostMuxPart[], opts?: { onOther?: (peerId: number, msg: LTS.Msg) => void }): LTS.HostMux {
     var muxOnMessage: ((peerId: number, msg: LTS.Msg) => void) | undefined = undefined;
     var muxOnPeerClose: ((peerId: number) => void) | undefined = undefined;
+    var onOther = (opts && opts.onOther) || undefined;
 
     // 各 part の onMessage / onPeerClose を登録（mux のコールバックへ転送）
     var i = 0;
     while (i < parts.length) {
-      var part = parts[i];
-      part.transport.onMessage(function (peerId: number, msg: LTS.Msg) {
-        if (muxOnMessage) {
-          try {
-            muxOnMessage(peerId, msg);
+      (function (p: LTS.HostMuxPart) {
+        p.transport.onMessage(function (peerId: number, msg: LTS.Msg) {
+          // 試合に参加していない接続（isGame が false）は onOther へ。それ以外は muxOnMessage へ。
+          if (typeof onOther === 'function' && typeof p.isGame === 'function' && p.isGame(peerId) === false) {
+            try {
+              onOther(peerId, msg);
+            }
+            catch (e) {}
+            return;
           }
-          catch (e) {}
-        }
-      });
-      part.transport.onPeerClose(function (peerId: number) {
-        if (muxOnPeerClose) {
-          try {
-            muxOnPeerClose(peerId);
+          if (muxOnMessage) {
+            try {
+              muxOnMessage(peerId, msg);
+            }
+            catch (e) {}
           }
-          catch (e) {}
-        }
-      });
+        });
+        p.transport.onPeerClose(function (peerId: number) {
+          if (muxOnPeerClose) {
+            try {
+              muxOnPeerClose(peerId);
+            }
+            catch (e) {}
+          }
+        });
+      })(parts[i]);
       i++;
     }
 

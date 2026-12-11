@@ -362,8 +362,151 @@ countGroup('M-5 peers のコピーと重複除去', function () {
 });
 
 // ============================================================
-// サマリー
+// M-6 isGame/onOther ルーティング（段階6-2b）
 // ============================================================
+
+countGroup('M-6a isGame/onOther 未指定: 全ピア mux.onMessage へ', function () {
+  var env = newEnv();
+  var lc = env.hub.connect();
+  var p0conn = env.ml.connect();
+  var p0t = LTS.peertransport.createClientTransport({ conn: p0conn });
+  var p1conn = env.ml.connect();
+  var p1t = LTS.peertransport.createClientTransport({ conn: p1conn });
+  env.hub.pump();
+  env.ml.pump();
+
+  var muxGot = [];
+  env.mux.onMessage(function (peerId, msg) { muxGot.push({ peerId: peerId, seq: msg.seq }); });
+
+  lc.transport.send({ type: 'keepAlive', seq: 1 });
+  p0t.send({ type: 'keepAlive', seq: 2 });
+  p1t.send({ type: 'keepAlive', seq: 3 });
+  env.hub.pump();
+  env.ml.pump();
+
+  check(muxGot.length === 3, 'M-6a mux.onMessage 3件 (実際=' + muxGot.length + '件)');
+  check(muxGot.length > 0, 'M-6a 空振り防止(muxGot)');
+  var ids = [];
+  var i = 0;
+  while (i < muxGot.length) { ids.push(muxGot[i].peerId); i++; }
+  check(JSON.stringify(ids.sort()) === JSON.stringify([1, 100, 101]), 'M-6a 受信peerId===1,100,101 (実際=' + JSON.stringify(ids.sort()) + ')');
+});
+
+countGroup('M-6b isGame と onOther 指定: false は onOther へ、true は mux.onMessage へ', function () {
+  var env = newEnv();
+  var lc = env.hub.connect();
+  var p0conn = env.ml.connect();
+  var p0t = LTS.peertransport.createClientTransport({ conn: p0conn });
+  var p1conn = env.ml.connect();
+  var p1t = LTS.peertransport.createClientTransport({ conn: p1conn });
+  env.hub.pump();
+  env.ml.pump();
+
+  var muxGot = [];
+  var otherGot = [];
+  var mux = LTS.netmux.createHostMux([
+    { transport: env.hub.host, isGame: function (pid) { return pid === 1; } },
+    { transport: env.peerT, closePeer: function (id) { env.peerT.closePeer(id); }, isGame: function (pid) { return pid === 100; } }
+  ], { onOther: function (peerId, msg) { otherGot.push({ peerId: peerId, seq: msg.seq }); } });
+  mux.onMessage(function (peerId, msg) { muxGot.push({ peerId: peerId, seq: msg.seq }); });
+
+  p0t.send({ type: 'keepAlive', seq: 10 });
+  p1t.send({ type: 'keepAlive', seq: 11 });
+  lc.transport.send({ type: 'keepAlive', seq: 12 });
+  env.hub.pump();
+  env.ml.pump();
+
+  check(muxGot.length === 2, 'M-6b mux.onMessage 2件 (実際=' + muxGot.length + '件)');
+  check(muxGot.length > 0, 'M-6b 空振り防止(muxGot)');
+  check(otherGot.length === 1, 'M-6b onOther 1件 (実際=' + otherGot.length + '件)');
+  check(otherGot.length > 0, 'M-6b 空振り防止(otherGot)');
+  var muxIds = [];
+  var i = 0;
+  while (i < muxGot.length) { muxIds.push(muxGot[i].peerId); i++; }
+  check(JSON.stringify(muxIds.sort()) === JSON.stringify([1, 100]), 'M-6b mux peerId=[1,100] (実際=' + JSON.stringify(muxIds.sort()) + ')');
+  check(otherGot[0].peerId === 101 && otherGot[0].seq === 11, 'M-6b onOther peerId=101 seq=11 (実際=' + JSON.stringify(otherGot[0]) + ')');
+});
+
+countGroup('M-6c onOther だけ指定(isGame なし)、isGame だけ指定(onOther なし): mux.onMessage へ', function () {
+  // onOther だけ
+  (function () {
+    var env = newEnv();
+    var lc = env.hub.connect();
+    var p0conn = env.ml.connect();
+    var p0t = LTS.peertransport.createClientTransport({ conn: p0conn });
+    env.hub.pump();
+    env.ml.pump();
+    var muxGot = [];
+    var mux = LTS.netmux.createHostMux([
+      { transport: env.hub.host },
+      { transport: env.peerT, closePeer: function (id) { env.peerT.closePeer(id); } }
+    ], { onOther: function (peerId, msg) { /* 未使用 */ } });
+    mux.onMessage(function (peerId, msg) { muxGot.push({ peerId: peerId, seq: msg.seq }); });
+    lc.transport.send({ type: 'keepAlive', seq: 1 });
+    p0t.send({ type: 'keepAlive', seq: 2 });
+    env.hub.pump();
+    env.ml.pump();
+    check(muxGot.length === 2, 'M-6c onOtherのみ: mux.onMessage 2件 (実際=' + muxGot.length + '件)');
+    check(muxGot.length > 0, 'M-6c 空振り防止(muxGot)');
+  })();
+  // isGame だけ
+  (function () {
+    var env = newEnv();
+    var lc = env.hub.connect();
+    var p0conn = env.ml.connect();
+    var p0t = LTS.peertransport.createClientTransport({ conn: p0conn });
+    env.hub.pump();
+    env.ml.pump();
+    var muxGot = [];
+    var mux = LTS.netmux.createHostMux([
+      { transport: env.hub.host },
+      { transport: env.peerT, closePeer: function (id) { env.peerT.closePeer(id); }, isGame: function (pid) { return pid === 100; } }
+    ]);
+    mux.onMessage(function (peerId, msg) { muxGot.push({ peerId: peerId, seq: msg.seq }); });
+    lc.transport.send({ type: 'keepAlive', seq: 1 });
+    p0t.send({ type: 'keepAlive', seq: 2 });
+    env.hub.pump();
+    env.ml.pump();
+    check(muxGot.length === 2, 'M-6c isGameのみ: mux.onMessage 2件 (実際=' + muxGot.length + '件)');
+    check(muxGot.length > 0, 'M-6c 空振り防止(muxGot2)');
+  })();
+});
+
+countGroup('M-6d onOther が例外を投げても後続処理が続く', function () {
+  var env = newEnv();
+  var p0conn = env.ml.connect();
+  var p0t = LTS.peertransport.createClientTransport({ conn: p0conn });
+  var p1conn = env.ml.connect();
+  var p1t = LTS.peertransport.createClientTransport({ conn: p1conn });
+  env.hub.pump();
+  env.ml.pump();
+
+  var muxGot = [];
+  var otherCount = 0;
+  var throwOn = [false, true, false];
+  var throwIdx = 0;
+  var mux = LTS.netmux.createHostMux([
+    { transport: env.peerT, closePeer: function (id) { env.peerT.closePeer(id); }, isGame: function (pid) { return false; } }
+  ], { onOther: function (peerId, msg) {
+    otherCount++;
+    if (throwIdx < throwOn.length && throwOn[throwIdx]) { throwIdx++; throw new Error('onOther throw'); }
+    throwIdx++;
+  } });
+  mux.onMessage(function (peerId, msg) { muxGot.push({ peerId: peerId, seq: msg.seq }); });
+
+  p0t.send({ type: 'keepAlive', seq: 100 });
+  p1t.send({ type: 'keepAlive', seq: 101 });
+  env.ml.pump();
+
+  check(otherCount === 2, 'M-6d onOther 呼び出し2件 (実際=' + otherCount + '件)');
+  check(otherCount > 0, 'M-6d 空振り防止(otherCount)');
+  check(muxGot.length === 0, 'M-6d mux.onMessage には届かない (isGame=false 全員)');
+  p0t.send({ type: 'keepAlive', seq: 102 });
+  env.ml.pump();
+  check(otherCount === 3, 'M-6d 例外後も onOther 処理が続く (実際=' + otherCount + '件)');
+  check(otherCount > 0, 'M-6d 空振り防止(otherCount2)');
+});
+
 console.log('検証項目数=' + checked + ' 違反=' + violations);
 if (violations === 0) {
   console.log('✔ netmuxOK');
