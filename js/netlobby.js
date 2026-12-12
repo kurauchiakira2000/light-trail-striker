@@ -51,6 +51,8 @@ LTS.netlobby = (function () {
         var rosterLastKey = {}; // 5-11d-2: ゲストごとに最後に送った名簿のキー(JSON.stringify(names))
         // 段階6-4a: 部屋の確定状態とゲストごとのスロット情報
         var confirmed = false; // 部屋確定フラグ（返却時の room.confirmed に反映）
+        // 段階6-4c: 部屋設定（色・control）が launch に反映済みか。confirm() または handleRoomSet で変更ありで true、destroy で false
+        var roomApplied = false;
         var guestSlot = {}; // ゲスト peerId ごとの control/colorIdx/ready
         var roomLastKey = {}; // ゲストごとに最後に送った room のキー(JSON.stringify)
         var swappedPeers = {}; // 段階6-4b: 次の room 送信で swapped:true を付けるゲスト
@@ -757,6 +759,7 @@ LTS.netlobby = (function () {
             }
             // 変化があったときだけ送信・状態更新・通知を行う
             if (changed) {
+                roomApplied = true;
                 sendRooms();
                 refreshState();
                 emitChange();
@@ -877,10 +880,75 @@ LTS.netlobby = (function () {
                     q = q + 1;
                 }
             }
+            // 段階6-4c: roomApplied が true のときだけ、部屋設定（色・control・CPU化）を players に反映する
+            if (roomApplied === true && players) {
+                // a. hostRows()[0] の colorIdx を players[0].colorIdx に設定
+                var rows = hostRows();
+                if (rows.length > 0 && players[0]) {
+                    players[0].colorIdx = rows[0].colorIdx;
+                }
+                // 使用済み色を記録（a と b で使った色を除外するため）
+                var usedColors = {};
+                if (players[0]) {
+                    usedColors[players[0].colorIdx] = true;
+                }
+                // b. 各ゲスト k の colorIdx / control / isHuman / name を反映
+                var k2 = 0;
+                while (k2 < guests.length) {
+                    var pid = k2 + 1;
+                    var gslot = guestSlot[guests[k2].peerId];
+                    if (players[pid] && gslot !== undefined) {
+                        players[pid].colorIdx = gslot.colorIdx;
+                        usedColors[gslot.colorIdx] = true;
+                        if (gslot.control === 'cpu') {
+                            players[pid].isHuman = false;
+                            players[pid].name = guests[k2].name + '(CPU)';
+                        }
+                        else if (gslot.control !== undefined && gslot.control !== null) {
+                            // CONTROLS の id のときだけ control を変更
+                            var controls = C.CONTROLS;
+                            var c = 0;
+                            var isValidControl = false;
+                            while (c < controls.length) {
+                                if (controls[c].id === gslot.control) {
+                                    isValidControl = true;
+                                    break;
+                                }
+                                c = c + 1;
+                            }
+                            if (isValidControl) {
+                                players[pid].control = gslot.control;
+                            }
+                        }
+                    }
+                    k2 = k2 + 1;
+                }
+                // c. 残りの枠（index >= guests.length + 1）に未使用色を小さい順に割り当て
+                var q2 = guests.length + 1;
+                while (q2 < players.length) {
+                    if (players[q2]) {
+                        var ci = 0;
+                        while (ci < C.ROOM_COLOR_COUNT && usedColors[ci]) {
+                            ci = ci + 1;
+                        }
+                        if (ci < C.ROOM_COLOR_COUNT) {
+                            players[q2].colorIdx = ci;
+                            usedColors[ci] = true;
+                        }
+                    }
+                    q2 = q2 + 1;
+                }
+            }
             var sessionGuests = [];
             k = 0;
             while (k < guests.length) {
-                sessionGuests.push({ peerId: guests[k].peerId, yourIds: [k + 1] });
+                var gslot2 = guestSlot[guests[k].peerId];
+                var entry = { peerId: guests[k].peerId, yourIds: [k + 1] };
+                // 段階6-4c: roomApplied が true かつ control==='cpu' のゲストだけ autopilot:true を付ける
+                if (roomApplied === true && gslot2 !== undefined && gslot2.control === 'cpu') {
+                    entry.autopilot = true;
+                }
+                sessionGuests.push(entry);
                 k = k + 1;
             }
             var sess = null;
@@ -1190,6 +1258,7 @@ LTS.netlobby = (function () {
                     return true;
                 }
                 confirmed = true;
+                roomApplied = true;
                 error = null;
                 refreshState();
                 emitChange();
@@ -1221,6 +1290,7 @@ LTS.netlobby = (function () {
                 destroyed = true;
                 // 段階6-4a: 部屋の確定状態とゲストスロット記録をリセットする
                 confirmed = false;
+                roomApplied = false;
                 guestSlot = {};
                 roomLastKey = {};
                 swappedPeers = {};

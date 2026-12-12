@@ -742,7 +742,8 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
   interface NetmuxModule { createHostMux(parts: HostMuxPart[], opts?: { onOther?: (peerId: number, msg: Msg) => void }): HostMux; }
 
   // ホスト端末用ネットワークセッション（段階5-8b-1）
-  interface NetGuestSlot { peerId: number; yourIds: number[]; }
+  // 段階6-4c: autopilot===true ならネットワーク入力で操作せず、ホストの AI が操作する(remoteControl=false)
+  interface NetGuestSlot { peerId: number; yourIds: number[]; autopilot?: boolean; }
   interface NetHostSessionOptions {
     settings: any;                              // session.ts と同じ（count, showPersonality, players）
     peerTransport: PeerHostTransport;           // リモートゲスト用（firstPeerId は 100 以上にすること）

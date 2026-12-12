@@ -164,12 +164,13 @@ LTS.netsession = (function () {
     g = 0;
     while (g < opts.guests.length) {
       guest = opts.guests[g];
+      // 段階6-4c: autopilot===true のゲストは remoteControl:false（ホストの AI が操作する）
       peers.push({
         peerId: guest.peerId,
         yourIds: guest.yourIds,
         syncEveryFrame: false,
         ackRequired: true,
-        remoteControl: true
+        remoteControl: guest.autopilot === true ? false : true
       });
       g++;
     }

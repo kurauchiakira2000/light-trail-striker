@@ -6108,6 +6108,401 @@ countGroup('RS-8 先着の調停', function () {
 });
 
 // ============================================================
+// TL-1 roomApplied なしで start は従来どおり（段階6-4c）
+// ============================================================
+countGroup('TL-1 roomApplied なしで start は従来どおり', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(100));
+  var rows = [
+    { name: 'ホストA', control: 'arrows', colorIdx: 3 }  // 非既定色（変異c/d 検出用）
+  ];
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    getHostSlots: function () { return rows.slice(); },
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'TL-1 前提 status=open');
+
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRoom(lobby, g0, clk, 200);
+  check(lobby.state().guests.length === 1, 'TL-1 ゲスト参加後 guests 1件');
+
+  // confirm も roomSet も行わない（roomApplied は false のまま）
+  // hostRows() は colorIdx 3 を返すが、roomApplied=false なので players[0].colorIdx は settings の 0 のまま
+  LTS.rng.setSource(mulberry32(101));
+  var sess = lobby.start(makeSettings(4));
+  check(sess !== null, 'TL-1 start セッション非 null');
+  if (sess === null) { cleanup(lobby, g0); return; }
+
+  check(sess.state.players[1].name === 'g0', 'TL-1 players[1].name===g0 (実際=' + String(sess.state.players[1].name) + ')');
+  check(sess.state.players[1].isHuman === true, 'TL-1 players[1].isHuman===true');
+  check(sess.state.players[1].colorIdx === 1, 'TL-1 players[1].colorIdx===1 (従来どおり、実際=' + sess.state.players[1].colorIdx + ')');
+  check(sess.state.players[0].colorIdx === 0, 'TL-1 players[0].colorIdx===0 (roomApplied なしでホスト行の色は変更されない、実際=' + sess.state.players[0].colorIdx + ')');
+  check(sess.host.remote.has(1) === true, 'TL-1 通常ゲスト remote.has(1)===true (autopilot 未付与)');
+
+  pump();
+  var loops = 0;
+  var hostEnded = false;
+  while (loops < 30 * 60 * 20) {
+    pump();
+    sess.tick();
+    pump();
+    if (g0.session) { g0.session.tick(); }
+    pump();
+    clk.v = clk.v + 33;
+    loops++;
+    if (sess.state.ended && !hostEnded) { hostEnded = true; }
+    if (hostEnded) { break; }
+  }
+  check(sess.state.ended === true, 'TL-1 試合が終了');
+  sess.destroy();
+
+  // returnToRoom 後、confirm のみ（roomSet なし）で roomApplied がセットされるか検証（変異d 検出）
+  check(lobby.returnToRoom() === true, 'TL-1 returnToRoom===true');
+  check(lobby.state().guests.length === 1, 'TL-1 returnToRoom 後 guests 1件');
+  check(lobby.confirm() === true, 'TL-1 confirm 成功（roomSet なし）');
+
+  LTS.rng.setSource(mulberry32(102));
+  var sess2 = lobby.start(makeSettings(4));
+  check(sess2 !== null, 'TL-1 2 試合目 start セッション非 null');
+  if (sess2 === null) { cleanup(lobby, g0); return; }
+  // confirm のみで roomApplied=true なので、hostRows() の colorIdx 3 が players[0] に反映される
+  check(sess2.state.players[0].colorIdx === 3, 'TL-1 confirm のみで players[0].colorIdx===3 (実際=' + sess2.state.players[0].colorIdx + ')');
+  // ゲスト色は roomSet なしなので gslot の初期値（host色3 の次で未使用の 0）のまま
+  check(sess2.state.players[1].colorIdx === 0, 'TL-1 2 試合目 players[1].colorIdx===0 (実際=' + sess2.state.players[1].colorIdx + ')');
+
+  sess2.destroy();
+  cleanup(lobby, g0);
+});
+
+// ============================================================
+// TL-2 confirm 後に start で色を反映（段階6-4c）
+// ============================================================
+countGroup('TL-2 confirm 後に start で色を反映', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(200));
+  var rows = [
+    { name: 'ホストA', control: 'arrows', colorIdx: 0 }
+  ];
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    getHostSlots: function () { return rows.slice(); },
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'TL-2 前提 status=open');
+
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRoom(lobby, g0, clk, 200);
+  check(lobby.state().guests.length === 1, 'TL-2 ゲスト参加後 guests 1件');
+
+  g0.transport.send({ type: 'roomSet', colorIdx: 4 });
+  pump(); lobby.tick(); pump(); clk.v = clk.v + 33;
+  check(lobby.roomState().slots[1].colorIdx === 4, 'TL-2 g0 部屋 colorIdx=4');
+
+  check(lobby.confirm() === true, 'TL-2 confirm 成功');
+  check(lobby.roomState().confirmed === true, 'TL-2 confirmed===true');
+
+  LTS.rng.setSource(mulberry32(201));
+  var sess = lobby.start(makeSettings(3));
+  check(sess !== null, 'TL-2 start セッション非 null');
+  if (sess === null) { cleanup(lobby, g0); return; }
+
+  check(sess.state.players[0].colorIdx === 0, 'TL-2 players[0].colorIdx===0 (ホスト行) (実際=' + sess.state.players[0].colorIdx + ')');
+  check(sess.state.players[1].colorIdx === 4, 'TL-2 players[1].colorIdx===4 (g0 部屋の色) (実際=' + sess.state.players[1].colorIdx + ')');
+  check(sess.state.players[1].name === 'g0', 'TL-2 players[1].name===g0');
+  check(sess.host.remote.has(1) === true, 'TL-2 通常ゲスト remote.has(1)===true');
+
+  sess.destroy();
+  cleanup(lobby, g0);
+});
+
+// ============================================================
+// TL-3 roomSet で色を交換（段階6-4c）
+// ============================================================
+countGroup('TL-3 roomSet で色を交換', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(300));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  waitRoom(lobby, g0, clk, 200);
+  waitRoom(lobby, g1, clk, 200);
+  check(lobby.state().guests.length === 2, 'TL-3 ゲスト 2件');
+
+  g0.transport.send({ type: 'roomSet', colorIdx: 2 });
+  pump(); lobby.tick(); pump(); clk.v = clk.v + 33;
+  g1.transport.send({ type: 'roomSet', colorIdx: 1 });
+  pump(); lobby.tick(); pump(); clk.v = clk.v + 33;
+
+  var st = lobby.roomState();
+  check(st.slots[1].colorIdx === 2, 'TL-3 g0 部屋 colorIdx=2 (実際=' + st.slots[1].colorIdx + ')');
+  check(st.slots[2].colorIdx === 1, 'TL-3 g1 部屋 colorIdx=1 (実際=' + st.slots[2].colorIdx + ')');
+
+  check(lobby.confirm() === true, 'TL-3 confirm 成功');
+
+  LTS.rng.setSource(mulberry32(301));
+  var sess = lobby.start(makeSettings(3));
+  check(sess !== null, 'TL-3 start セッション非 null');
+  if (sess === null) { cleanup(lobby, g0); cleanup(lobby, g1); return; }
+
+  check(sess.state.players[1].colorIdx === 2, 'TL-3 players[1].colorIdx===2 (g0) (実際=' + sess.state.players[1].colorIdx + ')');
+  check(sess.state.players[2].colorIdx === 1, 'TL-3 players[2].colorIdx===1 (g1) (実際=' + sess.state.players[2].colorIdx + ')');
+
+  sess.destroy();
+  cleanup(lobby, g0);
+  cleanup(lobby, g1);
+});
+
+// ============================================================
+// TL-4 control cpu / wasd（段階6-4c）
+// ============================================================
+countGroup('TL-4 control cpu / wasd', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(400));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRoom(lobby, g0, clk, 200);
+
+  g0.transport.send({ type: 'roomSet', control: 'cpu' });
+  pump(); lobby.tick(); pump(); clk.v = clk.v + 33;
+  check(lobby.roomState().slots[1].control === 'cpu', 'TL-4 g0 部屋 control=cpu');
+
+  check(lobby.confirm() === true, 'TL-4 confirm 成功');
+
+  LTS.rng.setSource(mulberry32(401));
+  var sess = lobby.start(makeSettings(3));
+  check(sess !== null, 'TL-4 start セッション非 null');
+  if (sess === null) { cleanup(lobby, g0); return; }
+
+  check(sess.state.players[1].isHuman === false, 'TL-4 cpu: players[1].isHuman===false (実際=' + sess.state.players[1].isHuman + ')');
+  check(sess.state.players[1].name === 'g0(CPU)', 'TL-4 cpu: players[1].name===g0(CPU) (実際=' + String(sess.state.players[1].name) + ')');
+  check(sess.host.remote.has(1) === false, 'TL-4 cpu: remote.has(1)===false (autopilot)');
+
+  sess.destroy();
+
+  var clk2 = { v: 250000 };
+  LTS.rng.setSource(mulberry32(402));
+  var lobby2 = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk2.v; },
+    random: function () { return 0.04; }, // 'LTS-CCCC'（第 1 ロビーと異なる ID）
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0b = rawGuest(lobby2.state().roomId, clk2, 'g0');
+  waitRoom(lobby2, g0b, clk2, 200);
+  g0b.transport.send({ type: 'roomSet', control: 'wasd' });
+  pump(); lobby2.tick(); pump(); clk2.v = clk2.v + 33;
+  check(lobby2.roomState().slots[1].control === 'wasd', 'TL-4b g0 部屋 control=wasd');
+  check(lobby2.confirm() === true, 'TL-4b confirm 成功');
+
+  LTS.rng.setSource(mulberry32(403));
+  var sess2 = lobby2.start(makeSettings(3));
+  check(sess2 !== null, 'TL-4b start セッション非 null');
+  if (sess2 === null) { cleanup(lobby2, g0b); return; }
+
+  check(sess2.state.players[1].control === 'wasd', 'TL-4b wasd: players[1].control===wasd (実際=' + String(sess2.state.players[1].control) + ')');
+  check(sess2.state.players[1].isHuman === true, 'TL-4b wasd: players[1].isHuman===true');
+  check(sess2.state.players[1].name === 'g0', 'TL-4b wasd: players[1].name===g0');
+  check(sess2.host.remote.has(1) === true, 'TL-4b wasd: remote.has(1)===true');
+
+  sess2.destroy();
+  cleanup(lobby2, g0b);
+  cleanup(lobby, g0);
+});
+
+// ============================================================
+// TL-5 CPU 枠の色（未使用色を小さい順に）（段階6-4c）
+// ============================================================
+countGroup('TL-5 CPU 枠の色（未使用色を小さい順に）', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(500));
+  var rows = [
+    { name: 'ホストA', control: 'arrows', colorIdx: 0 }
+  ];
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    getHostSlots: function () { return rows.slice(); },
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  waitRoom(lobby, g0, clk, 200);
+  waitRoom(lobby, g1, clk, 200);
+  check(lobby.state().guests.length === 2, 'TL-5 ゲスト 2件');
+
+  check(lobby.roomState().slots[1].colorIdx === 1, 'TL-5 g0 初期 colorIdx=1');
+  check(lobby.roomState().slots[2].colorIdx === 2, 'TL-5 g1 初期 colorIdx=2');
+
+  check(lobby.confirm() === true, 'TL-5 confirm 成功');
+
+  LTS.rng.setSource(mulberry32(501));
+  var settings = makeSettings(6);
+  var sess = lobby.start(settings);
+  check(sess !== null, 'TL-5 start セッション非 null');
+  if (sess === null) { cleanup(lobby, g0); cleanup(lobby, g1); return; }
+
+  var colors = [];
+  var i = 0;
+  while (i < sess.state.players.length) {
+    colors.push(sess.state.players[i].colorIdx);
+    i++;
+  }
+  var dup = false;
+  var a = 0;
+  while (a < colors.length) {
+    var b = a + 1;
+    while (b < colors.length) {
+      if (colors[a] === colors[b]) { dup = true; }
+      b++;
+    }
+    a++;
+  }
+  check(dup === false, 'TL-5 全プレイヤーの色に重複なし (実際=' + JSON.stringify(colors) + ')');
+  var cpuColors = [sess.state.players[3].colorIdx, sess.state.players[4].colorIdx, sess.state.players[5].colorIdx];
+  var cpuSorted = cpuColors.slice().sort(function (x, y) { return x - y; });
+  check(JSON.stringify(cpuSorted) === JSON.stringify([3, 4, 5]), 'TL-5 CPU 枠の色が 3,4,5 (実際=' + JSON.stringify(cpuColors) + ')');
+  check(sess.state.players[0].colorIdx === 0, 'TL-5 players[0].colorIdx===0 (ホスト)');
+  check(sess.state.players[1].colorIdx === 1, 'TL-5 players[1].colorIdx===1 (g0)');
+  check(sess.state.players[2].colorIdx === 2, 'TL-5 players[2].colorIdx===2 (g1)');
+
+  sess.destroy();
+  cleanup(lobby, g0);
+  cleanup(lobby, g1);
+});
+
+// ============================================================
+// TL-6 returnToRoom 後の 2 試合目も部屋設定を反映（段階6-4c）
+// ============================================================
+countGroup('TL-6 returnToRoom 後の 2 試合目も部屋設定を反映', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(600));
+  var rows = [
+    { name: 'ホストA', control: 'arrows', colorIdx: 0 }
+  ];
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0.16; }, // 'LTS-FFFF'（TL-1 と異なる ID）
+    Peer: FakePeer,
+    getHostSlots: function () { return rows.slice(); },
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRoom(lobby, g0, clk, 200);
+  g0.transport.send({ type: 'roomSet', colorIdx: 3 });
+  pump(); lobby.tick(); pump(); clk.v = clk.v + 33;
+  check(lobby.roomState().slots[1].colorIdx === 3, 'TL-6 g0 部屋 colorIdx=3');
+  check(lobby.confirm() === true, 'TL-6 confirm 成功');
+
+  LTS.rng.setSource(mulberry32(601));
+  var sess1 = lobby.start(makeSettings(3));
+  check(sess1 !== null, 'TL-6 1 試合目 start 非 null');
+  if (sess1 === null) { cleanup(lobby, g0); return; }
+  check(sess1.state.players[1].colorIdx === 3, 'TL-6 1 試合目 players[1].colorIdx===3 (実際=' + sess1.state.players[1].colorIdx + ')');
+
+  var loops = 0;
+  var hostEnded = false;
+  while (loops < 30 * 60 * 20) {
+    pump();
+    sess1.tick();
+    pump();
+    if (g0.session) { g0.session.tick(); }
+    pump();
+    clk.v = clk.v + 33;
+    loops++;
+    if (sess1.state.ended && !hostEnded) { hostEnded = true; }
+    if (hostEnded) { break; }
+  }
+  check(sess1.state.ended === true, 'TL-6 1 試合目 終了');
+  sess1.destroy();
+
+  check(lobby.returnToRoom() === true, 'TL-6 returnToRoom===true');
+  check(lobby.state().status === 'open', 'TL-6 returnToRoom 後 status=open');
+  check(lobby.state().guests.length === 1, 'TL-6 returnToRoom 後 guests 1件 (実際=' + lobby.state().guests.length + ')');
+
+  LTS.rng.setSource(mulberry32(602));
+  var sess2 = lobby.start(makeSettings(3));
+  check(sess2 !== null, 'TL-6 2 試合目 start 非 null');
+  if (sess2 === null) { cleanup(lobby, g0); return; }
+  check(sess2.state.players[1].colorIdx === 3, 'TL-6 2 試合目 players[1].colorIdx===3 (実際=' + sess2.state.players[1].colorIdx + ')');
+  check(sess2.state.players[0].colorIdx === 0, 'TL-6 2 試合目 players[0].colorIdx===0 (ホスト行)');
+  check(sess2.state.players[1].colorIdx === 3, 'TL-6 2 試合目 players[1].colorIdx===3 (実際=' + sess2.state.players[1].colorIdx + ')');
+  check(sess2.state.players[0].colorIdx === 0, 'TL-6 2 試合目 players[0].colorIdx===0 (ホスト行)');
+
+  sess2.destroy();
+  cleanup(lobby, g0);
+});
+
+// ============================================================
+// TL-7 autopilot ゲストの peers は remoteControl:false（段階6-4c）
+// ============================================================
+countGroup('TL-7 autopilot ゲストの peers は remoteControl:false', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(700));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  waitRoom(lobby, g0, clk, 200);
+  waitRoom(lobby, g1, clk, 200);
+  check(lobby.state().guests.length === 2, 'TL-7 ゲスト 2件');
+
+  g0.transport.send({ type: 'roomSet', control: 'cpu' });
+  pump(); lobby.tick(); pump(); clk.v = clk.v + 33;
+  check(lobby.roomState().slots[1].control === 'cpu', 'TL-7 g0 control=cpu');
+
+  check(lobby.confirm() === true, 'TL-7 confirm 成功');
+
+  LTS.rng.setSource(mulberry32(701));
+  var sess = lobby.start(makeSettings(3));
+  check(sess !== null, 'TL-7 start セッション非 null');
+  if (sess === null) { cleanup(lobby, g0); cleanup(lobby, g1); return; }
+
+  check(sess.host.remote.has(1) === false, 'TL-7 autopilot ゲスト remote.has(1)===false (実際=' + sess.host.remote.has(1) + ')');
+  check(sess.host.remote.has(2) === true, 'TL-7 通常ゲスト remote.has(2)===true (実際=' + sess.host.remote.has(2) + ')');
+  check(sess.host.remote.has(0) === false, 'TL-7 ホスト remote.has(0)===false');
+
+  sess.destroy();
+  cleanup(lobby, g0);
+  cleanup(lobby, g1);
+});
+
+// ============================================================
 // サマリー
 // ============================================================
 console.log('検証項目数=' + checked + ' 違反=' + violations);

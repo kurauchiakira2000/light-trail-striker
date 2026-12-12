@@ -1159,6 +1159,167 @@ countGroup('N-9 ゲスト notifyInRoom（段階5-11g-1c）', function () {
 });
 
 // ============================================================
+// N-10 autopilot ゲスト（段階6-4c）
+// ============================================================
+countGroup('N-10 autopilot ゲスト', function () {
+  // N-10a autopilot:true ゲストは remote.has=false、通常ゲストは true、ack を送ってもキックされない
+  (function () {
+    LTS.rng.setSource(mulberry32(250000));
+    var clk = { v: 250000 };
+    var ml = createMemLink();
+    var peerT = LTS.peertransport.createHostTransport({ host: ml.host, firstPeerId: 100 });
+    var settings = makeSettings(3);
+
+    ml.connect(); ml.connect();
+    ml.pump();
+    var peers = peerT.peers();
+    check(peers.length === 2, 'N-10a peers 2件 (実際=' + peers.length + ')');
+
+    // ゲストクライアント（ack を返すため）
+    var guestClients = [];
+    var g = 0;
+    while (g < peers.length) {
+      var conn = ml.connect();
+      var transport = LTS.peertransport.createClientTransport({ conn: conn });
+      var client = LTS.client.create({
+        transport: transport,
+        sendAck: true,
+        extrapolate: false,
+        now: function () { return clk.v; }
+      });
+      guestClients.push({ conn: conn, transport: transport, client: client });
+      g++;
+    }
+    ml.pump();
+
+    var sess = LTS.netsession.createHost({
+      settings: settings,
+      peerTransport: peerT,
+      guests: [
+        { peerId: peers[0], yourIds: [1], autopilot: true },
+        { peerId: peers[1], yourIds: [2] }
+      ],
+      onEvent: function () {},
+      onKick: function () {},
+      syncMode: 'strict',
+      now: function () { return clk.v; }
+    });
+    ml.pump();
+
+    // init 待ち
+    var waited = 0;
+    while (!sess.client.inited && waited < 100) {
+      ml.pump();
+      sess.tick();
+      clk.v = clk.v + 33;
+      ml.pump();
+      g = 0;
+      while (g < guestClients.length) {
+        guestClients[g].client.tick();
+        ml.pump();
+        g++;
+      }
+      waited++;
+    }
+    check(sess.client.inited, 'N-10a init 受信 (inited=' + sess.client.inited + ')');
+
+    // autopilot ゲストのプレイヤー id=1 は remote.has=false
+    check(sess.host.remote.has(1) === false, 'N-10a autopilot ゲスト remote.has(1)===false (実際=' + sess.host.remote.has(1) + ')');
+    // 通常ゲストのプレイヤー id=2 は remote.has=true
+    check(sess.host.remote.has(2) === true, 'N-10a 通常ゲスト remote.has(2)===true (実際=' + sess.host.remote.has(2) + ')');
+    // ホスト自身 id=0 は remote.has=false
+    check(sess.host.remote.has(0) === false, 'N-10a ホスト remote.has(0)===false');
+
+    // 数十 tick 進行（ゲストも ack を送る）
+    var f = 0;
+    while (f < 80) {
+      ml.frameTick();
+      ml.pump();
+      sess.tick();
+      clk.v = clk.v + 33;
+      ml.pump();
+      g = 0;
+      while (g < guestClients.length) {
+        guestClients[g].client.tick();
+        ml.pump();
+        g++;
+      }
+      f++;
+    }
+
+    // autopilot ゲストも ack を送っていればキックされない
+    check(sess.host.stats.kicks === 0, 'N-10a autopilot ゲストもキックされない (kicks=' + sess.host.stats.kicks + ')');
+    check(sess.host.stats.kicks === 0, 'N-10a 空振り防止(kicks)');
+
+    sess.destroy();
+  })();
+
+  // N-10b autopilot 未指定は従来どおり remote.has=true
+  (function () {
+    LTS.rng.setSource(mulberry32(250001));
+    var clk = { v: 250000 };
+    var ml = createMemLink();
+    var peerT = LTS.peertransport.createHostTransport({ host: ml.host, firstPeerId: 100 });
+    var settings = makeSettings(3);
+
+    ml.connect(); ml.connect();
+    ml.pump();
+    var peers = peerT.peers();
+
+    var guestClients = [];
+    var g = 0;
+    while (g < peers.length) {
+      var conn = ml.connect();
+      var transport = LTS.peertransport.createClientTransport({ conn: conn });
+      var client = LTS.client.create({
+        transport: transport,
+        sendAck: true,
+        extrapolate: false,
+        now: function () { return clk.v; }
+      });
+      guestClients.push({ conn: conn, transport: transport, client: client });
+      g++;
+    }
+    ml.pump();
+
+    var sess = LTS.netsession.createHost({
+      settings: settings,
+      peerTransport: peerT,
+      guests: [
+        { peerId: peers[0], yourIds: [1] },
+        { peerId: peers[1], yourIds: [2] }
+      ],
+      onEvent: function () {},
+      onKick: function () {},
+      syncMode: 'strict',
+      now: function () { return clk.v; }
+    });
+    ml.pump();
+
+    var waited = 0;
+    while (!sess.client.inited && waited < 100) {
+      ml.pump();
+      sess.tick();
+      clk.v = clk.v + 33;
+      ml.pump();
+      g = 0;
+      while (g < guestClients.length) {
+        guestClients[g].client.tick();
+        ml.pump();
+        g++;
+      }
+      waited++;
+    }
+    check(sess.client.inited, 'N-10b init 受信 (inited=' + sess.client.inited + ')');
+
+    check(sess.host.remote.has(1) === true, 'N-10b autopilot 未指定 remote.has(1)===true (実際=' + sess.host.remote.has(1) + ')');
+    check(sess.host.remote.has(2) === true, 'N-10b autopilot 未指定 remote.has(2)===true (実際=' + sess.host.remote.has(2) + ')');
+
+    sess.destroy();
+  })();
+});
+
+// ============================================================
 // サマリー
 // ============================================================
 console.log('検証項目数=' + checked + ' 違反=' + violations);
