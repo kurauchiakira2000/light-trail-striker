@@ -59,6 +59,8 @@ LTS.netlobby = (function () {
     var guestSlot: { [peerId: number]: { control: string; colorIdx: number; ready: boolean } } = {};  // ゲスト peerId ごとの control/colorIdx/ready
     var roomLastKey: { [peerId: number]: string } = {};  // ゲストごとに最後に送った room のキー(JSON.stringify)
     var swappedPeers: { [peerId: number]: boolean } = {};  // 段階6-4b: 次の room 送信で swapped:true を付けるゲスト
+    // 段階6-4d-1b: kickGuest したゲストの接続を閉じる時刻(ms)＝now() + JOIN_REJECT_LINGER_MS。tick で猶予時間後に closePeer する。
+    var kickClose: { [peerId: number]: number } = {};
 
     var linkHandle: LTS.PeerLinkHostHandle | null = null;
     var peerT: LTS.PeerHostTransport | null = null;
@@ -711,6 +713,55 @@ LTS.netlobby = (function () {
       }
     }
 
+    // 段階6-4d-1b: ゲストを部屋から退出させる（open、確定中を含む。成功で true）。
+    // 失敗時は何もせず error も変更しない。成功時は roomKick を送信し、
+    // JOIN_REJECT_LINGER_MS 後の tick で closePeer する（closePeer は tick 側で行う）。
+    function kickGuest(peerId: number): boolean {
+      if (destroyed) { return false; }
+      if (status !== 'open') { return false; }
+      if (!peerT) { return false; }
+      // 受理済みゲストか確認する
+      var found: boolean = false;
+      var k: number = 0;
+      while (k < guests.length) {
+        if (guests[k].peerId === peerId) { found = true; break; }
+        k = k + 1;
+      }
+      if (!found) { return false; }
+      // roomKick を送信する（例外は握りつぶす）
+      try {
+        peerT.send(peerId, { type: 'roomKick' });
+      } catch (e) {}
+      // 猶予時間後に接続を閉じる時刻を記録する
+      kickClose[peerId] = now() + C.JOIN_REJECT_LINGER_MS;
+      // guests から外す
+      var nextGuests: { peerId: number; name: string }[] = [];
+      var g: number = 0;
+      while (g < guests.length) {
+        if (guests[g].peerId !== peerId) { nextGuests.push(guests[g]); }
+        g = g + 1;
+      }
+      guests = nextGuests;
+      // 関連記録から peerId を削除する
+      delete guestSlot[peerId];
+      delete roomLastKey[peerId];
+      delete rosterLastKey[peerId];
+      delete swappedPeers[peerId];
+      delete inRoom[peerId];
+      delete rttAveragers[peerId];
+      delete lastAckAt[peerId];
+      // ゲストが 0 人になり確定中なら確定を解除する
+      if (guests.length === 0 && confirmed) {
+        confirmed = false;
+      }
+      error = null;
+      refreshState();
+      emitChange();
+      sendRosters();
+      sendRooms();
+      return true;
+    }
+
     // 段階6-4a: 各ゲストへ room メッセージを送信する。
     // status==='open' / 'starting' かつ peerT があるときだけ送り、
     // JSON.stringify で作ったキーが前回と同じなら送らない（重複送信抑制）。
@@ -929,6 +980,18 @@ LTS.netlobby = (function () {
         if (destroyed) { return; }
         // 5-12d-2: シグナリング切断後の再接続試行。status に関わらず（playing 中も）毎 tick 行うため、status 判定より前に置く。
         tickSignaling();
+        // 段階6-4d-1b: kickGuest 後の猶予時間が経過した接続を閉じる。peerT が無ければ何もしない。
+        if (peerT) {
+          var nowMs: number = now();
+          for (var closePid in kickClose) {
+            if (nowMs >= kickClose[closePid]) {
+              try {
+                peerT.closePeer(Number(closePid));
+              } catch (e) {}
+              delete kickClose[closePid];
+            }
+          }
+        }
         // 5-11d-3: 予告中（status==='starting'）も、参加・離脱・名簿送付を処理するため tick を続ける
         if (status !== 'open' && status !== 'starting') { return; }
         if (!join || !peerT) { return; }
@@ -1184,6 +1247,10 @@ LTS.netlobby = (function () {
           sendRooms();
         }
       },
+      // 段階6-4d-1b: ゲストを部屋から退出させる（open、確定中を含む）。成功で true。
+      kickGuest: function (peerId: number): boolean {
+        return kickGuest(peerId);
+      },
       // 段階6-4a: 部屋の現在の状態（confirmed と slots のコピー）を返す。
       // 毎回新しいオブジェクトで、destroyed でも例外を出さない。
       roomState: function (): LTS.RoomState {
@@ -1201,6 +1268,7 @@ LTS.netlobby = (function () {
         guestSlot = {};
         roomLastKey = {};
         swappedPeers = {};
+        kickClose = {};
         // 5-12d-2: シグナリング再接続状態をすべて停止する（destroy 後は reconnect を呼ばない）
         sigLost = false;
         sigAttempts = 0;

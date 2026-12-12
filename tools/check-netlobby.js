@@ -6503,6 +6503,383 @@ countGroup('TL-7 autopilot ゲストの peers は remoteControl:false', function
 });
 
 // ============================================================
+// KG-1〜KG-8 kickGuest（ホスト: 段階6-4d-1b）
+// ============================================================
+
+countGroup('KG-1 kickGuest 成功', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(1000));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'KG-1 status=open (実際=' + lobby.state().status + ')');
+
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  waitRoom(lobby, g0, clk, 200);
+  waitRoom(lobby, g1, clk, 200);
+  check(lobby.state().guests.length === 2, 'KG-1 前提 guests 2件 (実際=' + lobby.state().guests.length + ')');
+  var g0peer = lobby.state().guests[0].peerId;
+  var g1peer = lobby.state().guests[1].peerId;
+  var g0Closed = false;
+  g0.conn.onClose(function () { g0Closed = true; });
+
+  var g1RoomsBefore = roomCountOf(g1);
+
+  var ret = lobby.kickGuest(g0peer);
+  check(ret === true, 'KG-1 kickGuest 戻り値 true (実際=' + ret + ')');
+  pump();
+
+  var kickMsgs = g0.received.filter(function (m) { return m.type === 'roomKick'; });
+  check(kickMsgs.length === 1, 'KG-1 g0 roomKick 受信 1件 (実際=' + kickMsgs.length + ')');
+  check(kickMsgs.length > 0 && kickMsgs[0].type === 'roomKick', 'KG-1 roomKick 型 (実際=' + JSON.stringify(kickMsgs.length > 0 ? kickMsgs[0] : null) + ')');
+  check(g0Closed === false, 'KG-1 kick直後 g0 接続未閉鎖 (closed=' + g0Closed + ')');
+
+  check(lobby.state().guests.length === 1, 'KG-1 guests 1件 (実際=' + lobby.state().guests.length + ')');
+  check(lobby.state().guests[0].peerId === g1peer && lobby.state().guests[0].name === 'g1', 'KG-1 残るゲストは g1');
+
+  var st = lobby.roomState();
+  check(st.slots.length === 2, 'KG-1 roomState slots 長さ2 (実際=' + st.slots.length + ')');
+  check(st.slots[0].kind === 'host', 'KG-1 slots[0] kind=host');
+  check(st.slots[1].name === 'g1', 'KG-1 slots[1] name=g1 (実際=' + JSON.stringify(st.slots[1]) + ')');
+
+  pump();
+  var g1rooms = g1.received.filter(function (m) { return m.type === 'room'; });
+  check(g1rooms.length === g1RoomsBefore + 1, 'KG-1 g1 room 追加受信 (前=' + g1RoomsBefore + ' 後=' + g1rooms.length + ')');
+  if (g1rooms.length > 0) {
+    var lastG1 = g1rooms[g1rooms.length - 1];
+    check(lastG1.you === 1, 'KG-1 g1 room you=1 (前に詰まる) (実際=' + lastG1.you + ')');
+    check(lastG1.confirmed === false, 'KG-1 g1 room confirmed===false (実際=' + lastG1.confirmed + ')');
+  }
+
+  cleanup(lobby, g0);
+  cleanup(lobby, g1);
+});
+
+countGroup('KG-2 kickGuest 後の接続閉鎖タイミング', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(1001));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'KG-2 status=open (実際=' + lobby.state().status + ')');
+
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRoom(lobby, g0, clk, 200);
+  check(lobby.state().guests.length === 1, 'KG-2 前提 guests 1件');
+  var g0peer = lobby.state().guests[0].peerId;
+  var g0Closed = false;
+  g0.conn.onClose(function () { g0Closed = true; });
+
+  check(lobby.kickGuest(g0peer) === true, 'KG-2 kickGuest 戻り値 true');
+  pump();
+  check(g0Closed === false, 'KG-2 kick直後は接続未閉鎖 (closed=' + g0Closed + ')');
+
+  clk.v = clk.v + (C.JOIN_REJECT_LINGER_MS - 1);
+  lobby.tick();
+  pump();
+  check(g0Closed === false, 'KG-2 LINGER-1 後も接続未閉鎖 (closed=' + g0Closed + ')');
+
+  clk.v = clk.v + 1;
+  lobby.tick();
+  pump();
+  check(g0Closed === true, 'KG-2 LINGER 後に接続閉鎖 (closed=' + g0Closed + ')');
+  check(lobby.state().guests.length === 0, 'KG-2 閉鎖後 guests 0件 (実際=' + lobby.state().guests.length + ')');
+
+  lobby.destroy();
+});
+
+countGroup('KG-3 kickGuest 失敗', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(1002));
+
+  (function () {
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+    waitRoom(lobby, g0, clk, 200);
+    check(lobby.state().guests.length === 1, 'KG-3a 前提 guests 1件');
+    var roomsBefore = roomCountOf(g0);
+    check(lobby.kickGuest(9999) === false, 'KG-3a 存在しない peerId は false');
+    pump();
+    check(roomCountOf(g0) === roomsBefore, 'KG-3a room 件数不変 (実際=' + roomCountOf(g0) + ')');
+    var kicks = g0.received.filter(function (m) { return m.type === 'roomKick'; });
+    check(kicks.length === 0, 'KG-3a roomKick 未受信 (実際=' + kicks.length + '件)');
+    cleanup(lobby, g0);
+    lobby.destroy();
+  })();
+
+  (function () {
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+    var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+    waitRoom(lobby, g0, clk, 200);
+    waitRoom(lobby, g1, clk, 200);
+    check(lobby.state().guests.length === 2, 'KG-3b 前提 guests 2件');
+    var g0peer = lobby.state().guests[0].peerId;
+    var roomsBefore = roomCountOf(g0);
+    var kicksBefore = g0.received.filter(function (m) { return m.type === 'roomKick'; }).length;
+
+    check(lobby.requestStart(makeSettings(3)) === true, 'KG-3b requestStart 成功');
+    check(lobby.state().status === 'starting', 'KG-3b status=starting');
+    check(lobby.kickGuest(g0peer) === false, 'KG-3b starting 中は false');
+    pump();
+    check(roomCountOf(g0) === roomsBefore, 'KG-3b room 件数不変 (実際=' + roomCountOf(g0) + ')');
+    check(g0.received.filter(function (m) { return m.type === 'roomKick'; }).length === kicksBefore, 'KG-3b roomKick 未送信');
+    lobby.destroy();
+  })();
+
+  (function () {
+    LTS.rng.setSource(mulberry32(1003));
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+    var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+    waitRoom(lobby, g0, clk, 200);
+    waitRoom(lobby, g1, clk, 200);
+    check(lobby.state().guests.length === 2, 'KG-3c 前提 guests 2件');
+    var g0peer = lobby.state().guests[0].peerId;
+    var roomsBefore = roomCountOf(g0);
+
+    var sess = lobby.start(makeSettings(4));
+    check(sess !== null, 'KG-3c start 成功');
+    if (sess === null) { lobby.destroy(); return; }
+    check(lobby.state().status === 'playing', 'KG-3c status=playing');
+    check(lobby.kickGuest(g0peer) === false, 'KG-3c playing 中は false');
+    pump();
+    check(roomCountOf(g0) === roomsBefore, 'KG-3c room 件数不変 (実際=' + roomCountOf(g0) + ')');
+    check(g0.received.filter(function (m) { return m.type === 'roomKick'; }).length === 0, 'KG-3c roomKick 未送信');
+    sess.destroy();
+    lobby.destroy();
+  })();
+
+  (function () {
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+    waitRoom(lobby, g0, clk, 200);
+    check(lobby.state().guests.length === 1, 'KG-3d 前提 guests 1件');
+    var g0peer = lobby.state().guests[0].peerId;
+
+    lobby.destroy();
+    check(lobby.kickGuest(g0peer) === false, 'KG-3d destroy 後は false');
+    var kicks = g0.received.filter(function (m) { return m.type === 'roomKick'; });
+    check(kicks.length === 0, 'KG-3d roomKick 未送信 (実際=' + kicks.length + '件)');
+    try { g0.conn.close(); } catch (e) {}
+    pump();
+  })();
+});
+
+countGroup('KG-4 確定中のキック', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(1004));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  waitRoom(lobby, g0, clk, 200);
+  waitRoom(lobby, g1, clk, 200);
+  check(lobby.state().guests.length === 2, 'KG-4 前提 guests 2件');
+  var g0peer = lobby.state().guests[0].peerId;
+  var g1peer = lobby.state().guests[1].peerId;
+
+  check(lobby.confirm() === true, 'KG-4 confirm 成功');
+  check(lobby.kickGuest(g0peer) === true, 'KG-4 kickGuest 戻り値 true');
+  pump();
+  check(lobby.state().guests.length === 1, 'KG-4 guests 1件 (実際=' + lobby.state().guests.length + ')');
+  check(lobby.state().guests[0].peerId === g1peer && lobby.state().guests[0].name === 'g1', 'KG-4 残るゲストは g1');
+  check(lobby.roomState().confirmed === true, 'KG-4 confirmed 維持 (実際=' + lobby.roomState().confirmed + ')');
+
+  var g1rooms = g1.received.filter(function (m) { return m.type === 'room'; });
+  var last = g1rooms[g1rooms.length - 1];
+  check(last !== null && last.confirmed === true, 'KG-4 g1 room confirmed===true (実際=' + (last === null ? 'null' : String(last.confirmed)) + ')');
+
+  cleanup(lobby, g0);
+  cleanup(lobby, g1);
+});
+
+countGroup('KG-5 最後のゲストキックで confirmed 解除', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(1005));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  waitRoom(lobby, g0, clk, 200);
+  waitRoom(lobby, g1, clk, 200);
+  check(lobby.state().guests.length === 2, 'KG-5 前提 guests 2件');
+  var g0peer = lobby.state().guests[0].peerId;
+  var g1peer = lobby.state().guests[1].peerId;
+
+  check(lobby.confirm() === true, 'KG-5 confirm 成功');
+  check(lobby.kickGuest(g0peer) === true, 'KG-5 最初のキック true');
+  check(lobby.state().guests.length === 1, 'KG-5 1人残れば guests 1件');
+  check(lobby.roomState().confirmed === true, 'KG-5 1人残れば confirmed 維持 (実際=' + lobby.roomState().confirmed + ')');
+
+  check(lobby.kickGuest(g1peer) === true, 'KG-5 最後のキック true');
+  check(lobby.state().guests.length === 0, 'KG-5 guests 0件 (実際=' + lobby.state().guests.length + ')');
+  check(lobby.roomState().confirmed === false, 'KG-5 confirmed===false (実際=' + lobby.roomState().confirmed + ')');
+
+  cleanup(lobby, g0);
+  cleanup(lobby, g1);
+  lobby.destroy();
+});
+
+countGroup('KG-6 キック後の再入室', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(1006));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRoom(lobby, g0, clk, 200);
+  check(lobby.state().guests.length === 1, 'KG-6 前提 guests 1件');
+  var g0peer = lobby.state().guests[0].peerId;
+  var g0Closed = false;
+  g0.conn.onClose(function () { g0Closed = true; });
+
+  check(lobby.kickGuest(g0peer) === true, 'KG-6 kickGuest 戻り値 true');
+
+  clk.v = clk.v + C.JOIN_REJECT_LINGER_MS;
+  lobby.tick();
+  pump();
+  check(g0Closed === true, 'KG-6 g0 接続閉鎖 (closed=' + g0Closed + ')');
+  check(lobby.state().guests.length === 0, 'KG-6 guests 0件');
+
+  var g2 = rawGuest(lobby.state().roomId, clk, 'g2');
+  waitRoom(lobby, g2, clk, 200);
+  check(lobby.state().guests.length === 1, 'KG-6 再参加後 guests 1件 (実際=' + lobby.state().guests.length + ')');
+  check(lobby.state().guests[0].name === 'g2', 'KG-6 参加者名=g2 (実際=' + lobby.state().guests[0].name + ')');
+  check(roomCountOf(g2) >= 1, 'KG-6 g2 room 受信 (実際=' + roomCountOf(g2) + ')');
+
+  cleanup(lobby, g0);
+  cleanup(lobby, g2);
+});
+
+countGroup('KG-7 閉じ待ち中の無効化', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(1007));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  waitRoom(lobby, g0, clk, 200);
+  waitRoom(lobby, g1, clk, 200);
+  check(lobby.state().guests.length === 2, 'KG-7 前提 guests 2件');
+  var g0peer = lobby.state().guests[0].peerId;
+
+  check(lobby.kickGuest(g0peer) === true, 'KG-7 kickGuest 戻り値 true');
+  var stBefore = JSON.stringify(lobby.roomState());
+
+  var threw = false;
+  try { g0.transport.send({ type: 'roomSet', colorIdx: 9 }); } catch (e) { threw = true; }
+  check(threw === false, 'KG-7 roomSet 送信 例外なし');
+  pump();
+  lobby.tick();
+  pump();
+  var stAfter = JSON.stringify(lobby.roomState());
+  check(stBefore === stAfter, 'KG-7 roomSet 後 roomState 不変');
+
+  threw = false;
+  try { g0.transport.send({ type: 'inRoom' }); } catch (e) { threw = true; }
+  check(threw === false, 'KG-7 inRoom 送信 例外なし');
+  pump();
+  lobby.tick();
+  pump();
+
+  check(lobby.state().guests.length === 1, 'KG-7 g0 は外れたまま (実際=' + lobby.state().guests.length + ')');
+  check(lobby.state().guests[0].name === 'g1', 'KG-7 残るゲストは g1');
+
+  cleanup(lobby, g0);
+  cleanup(lobby, g1);
+});
+
+countGroup('KG-8 destroy で例外なし', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(1008));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRoom(lobby, g0, clk, 200);
+  check(lobby.state().guests.length === 1, 'KG-8 前提 guests 1件');
+  var g0peer = lobby.state().guests[0].peerId;
+
+  check(lobby.kickGuest(g0peer) === true, 'KG-8 kickGuest 戻り値 true');
+
+  var threw = false;
+  try { lobby.destroy(); } catch (e) { threw = true; }
+  check(threw === false, 'KG-8 猶予時間中の destroy 例外なし');
+  check(lobby.state().status === 'closed', 'KG-8 destroy 後 status=closed (実際=' + lobby.state().status + ')');
+
+  try { g0.conn.close(); } catch (e) {}
+  pump();
+});
+
+// ============================================================
 // サマリー
 // ============================================================
 console.log('検証項目数=' + checked + ' 違反=' + violations);

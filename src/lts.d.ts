@@ -835,6 +835,8 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
     confirm(): boolean;
     // 段階6-4a: 部屋の確定を解除する。確定中のときだけ有効。
     unconfirm(): void;
+    // 段階6-4d-1b: 部屋(open、確定中を含む)のゲストを退出させる。成功で true
+    kickGuest(peerId: number): boolean;
     // 段階6-4a: 部屋の現在の状態（confirmed と slots のコピー）を返す。毎回新しいオブジェクトで、destroyed でも例外を出さない。
     roomState(): RoomState;
     // 開始した試合の数（start() が成功して 'playing' に入るたびに +1）。
