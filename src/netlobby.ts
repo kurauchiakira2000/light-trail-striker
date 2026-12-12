@@ -56,6 +56,7 @@ LTS.netlobby = (function () {
     var confirmed: boolean = false;          // 部屋確定フラグ（返却時の room.confirmed に反映）
     var guestSlot: { [peerId: number]: { control: string; colorIdx: number; ready: boolean } } = {};  // ゲスト peerId ごとの control/colorIdx/ready
     var roomLastKey: { [peerId: number]: string } = {};  // ゲストごとに最後に送った room のキー(JSON.stringify)
+    var swappedPeers: { [peerId: number]: boolean } = {};  // 段階6-4b: 次の room 送信で swapped:true を付けるゲスト
 
     var linkHandle: LTS.PeerLinkHostHandle | null = null;
     var peerT: LTS.PeerHostTransport | null = null;
@@ -211,6 +212,10 @@ LTS.netlobby = (function () {
           sendRooms();
           refreshState();
           emitChange();
+        },
+        // 段階6-4b: 受理済みゲストの roomSet を処理する
+        onRoomSet: function (peerId: number, msg: { control?: string; colorIdx?: number }): void {
+          handleRoomSet(peerId, msg);
         }
       });
       status = 'open';
@@ -380,6 +385,17 @@ LTS.netlobby = (function () {
       rosterLastKey = next;
       guestSlot = nextSlot;
       roomLastKey = nextKey;
+      // 段階6-4b: guests から消えたゲストの swappedPeers も削除する（残るゲストの値は保持する）
+      var nextSwapped: { [peerId: number]: boolean } = {};
+      var k3 = 0;
+      while (k3 < newGuests.length) {
+        var pid4 = newGuests[k3].peerId;
+        if (swappedPeers[pid4] === true) {
+          nextSwapped[pid4] = true;
+        }
+        k3 = k3 + 1;
+      }
+      swappedPeers = nextSwapped;
       // 5-11g-2: guests から消えたゲストの inRoom の記録も削除する（残るゲストの値は保持する）
       var nextInRoom: { [peerId: number]: boolean } = {};
       var k2 = 0;
@@ -611,10 +627,91 @@ LTS.netlobby = (function () {
       }
     }
 
+    // 段階6-4b: 受理済みゲストからの roomSet を処理する。
+    // control/colorIdx は netjoin 側で checkUp 済みだが、ここでゲストスロットを更新し、
+    // 色の入れ替えが発生したら swapped:true を相手ゲストに設定する。
+    // 変化があったときだけ sendRooms()/refreshState()/emitChange() を行う。
+    function handleRoomSet(peerId: number, msg: { control?: string; colorIdx?: number }): void {
+      if (destroyed) { return; }
+      if (status !== 'open') { return; }
+      if (guestSlot[peerId] === undefined) { return; }
+      var gs = guestSlot[peerId];
+      var changed = false;
+      // control の更新
+      if (typeof msg.control === 'string' && msg.control.length >= 1) {
+        var allowedIds: string[] = [];
+        var c = 0;
+        var controls = C.CONTROLS;
+        while (c < controls.length) { allowedIds.push(controls[c].id); c = c + 1; }
+        if (typeof LTS.netutil === 'object' && LTS.netutil !== null && typeof LTS.netutil.isValidControl === 'function' && LTS.netutil.isValidControl(msg.control, allowedIds)) {
+          if (gs.control !== msg.control) {
+            gs.control = msg.control;
+            changed = true;
+          }
+        }
+      }
+      // colorIdx の更新（swapColor による入れ替え）
+      if (typeof msg.colorIdx === 'number' && Number.isInteger(msg.colorIdx)) {
+        var slots = roomSlots();
+        var hostCount = 0;
+        while (hostCount < slots.length && slots[hostCount].kind === 'host') { hostCount = hostCount + 1; }
+        // ゲスト自身のスロット配列上の添字（ホスト行＋ゲストの参加順）
+        var gIdx = -1;
+        var g = 0;
+        while (g < guests.length) {
+          if (guests[g].peerId === peerId) { gIdx = g; break; }
+          g = g + 1;
+        }
+        if (gIdx >= 0) {
+          var myIdx = hostCount + gIdx;
+          var colors: number[] = [];
+          var i = 0;
+          while (i < slots.length) { colors.push(slots[i].colorIdx); i = i + 1; }
+          var wanted = msg.colorIdx;
+          // 要求された色がホスト行のいずれかの色なら無視する
+          var hostUsesWanted = false;
+          var h = 0;
+          while (h < hostCount) {
+            if (slots[h].colorIdx === wanted) { hostUsesWanted = true; break; }
+            h = h + 1;
+          }
+          if (!hostUsesWanted) {
+            var result = LTS.netutil.swapColor(colors, myIdx, wanted);
+          if (result.ok && result.changed) {
+            // 結果の colors をホスト行以降の各ゲストの guestSlot.colorIdx に書き戻す
+            var gg = 0;
+            while (gg < guests.length) {
+              var gpid = guests[gg].peerId;
+              var gslot2 = guestSlot[gpid];
+              if (gslot2 !== undefined) {
+                gslot2.colorIdx = result.colors[hostCount + gg];
+              }
+              gg = gg + 1;
+            }
+            changed = true;
+            // swappedSlot が 0 以上かつゲスト行(添字がホスト行数以上)なら、そのゲストの peerId を swappedPeers に入れる
+            if (typeof result.swappedSlot === 'number' && result.swappedSlot >= hostCount) {
+              var sIdx = result.swappedSlot - hostCount;
+              if (sIdx >= 0 && sIdx < guests.length) {
+                swappedPeers[guests[sIdx].peerId] = true;
+              }
+            }
+          }
+          }
+        }
+      }
+      // 変化があったときだけ送信・状態更新・通知を行う
+      if (changed) {
+        sendRooms();
+        refreshState();
+        emitChange();
+      }
+    }
+
     // 段階6-4a: 各ゲストへ room メッセージを送信する。
     // status==='open' / 'starting' かつ peerT があるときだけ送り、
     // JSON.stringify で作ったキーが前回と同じなら送らない（重複送信抑制）。
-    // slots はコピーを送り、例外は握りつぶす。swapped は付けない（段階6-4b で扱う）。
+    // slots はコピーを送り、例外は握りつぶす。swapped は段階6-4b で付与する。
     function sendRooms(): void {
       if (status !== 'open' && status !== 'starting') {
         return;
@@ -634,13 +731,23 @@ LTS.netlobby = (function () {
         var peerId = guests[g].peerId;
         var you = hostCount + g;
         var msg: LTS.Msg = { type: 'room', confirmed: confirmed, you: you, slots: slotsCopy, pending: [] };
+        // swapped を除いた通常形のキーで重複送信を抑制し、roomLastKey も通常形で更新する
         var key = JSON.stringify(msg);
-        if (roomLastKey[peerId] !== key) {
+        var doSend = false;
+        if (swappedPeers[peerId] === true) {
+          // swapped:true 付きの room は通常形のキーが前回と同じでも必ず1回送り、送ったら swappedPeers から外す
+          msg.swapped = true;
+          doSend = true;
+          delete swappedPeers[peerId];
+        } else if (roomLastKey[peerId] !== key) {
+          doSend = true;
+        }
+        if (doSend) {
           try {
             peerT.send(peerId, msg);
           } catch (e) {}
-          roomLastKey[peerId] = key;
         }
+        roomLastKey[peerId] = key;
         g = g + 1;
       }
     }
@@ -1005,11 +1112,13 @@ LTS.netlobby = (function () {
         return true;
       },
       // 段階6-4a: 部屋の確定を解除する。確定中のときだけ有効。
+      // confirm と同じ順序（refreshState → emitChange → sendRooms）に揃える。
       unconfirm: function (): void {
         if (confirmed) {
           confirmed = false;
-          sendRooms();
+          refreshState();
           emitChange();
+          sendRooms();
         }
       },
       // 段階6-4a: 部屋の現在の状態（confirmed と slots のコピー）を返す。
@@ -1027,6 +1136,7 @@ LTS.netlobby = (function () {
         confirmed = false;
         guestSlot = {};
         roomLastKey = {};
+        swappedPeers = {};
         // 5-12d-2: シグナリング再接続状態をすべて停止する（destroy 後は reconnect を呼ばない）
         sigLost = false;
         sigAttempts = 0;

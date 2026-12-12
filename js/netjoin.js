@@ -107,6 +107,32 @@ LTS.netjoin = (function () {
                 stats.ignored++;
                 return;
             }
+            // 段階6-4b: 受理済みゲストからの roomSet を onRoomSet に渡す（checkUp で検証済みのみ。不正なら invalid++、キックしない）
+            if (typeof msg === 'object' && msg !== null && !Array.isArray(msg) && m.type === 'roomSet') {
+                if (rec.state === 'accepted' && typeof opts.onRoomSet === 'function') {
+                    var vr = LTS.validate.checkUp(msg, bytes);
+                    if (vr.ok) {
+                        var out = {};
+                        if (typeof m.control === 'string') {
+                            out.control = m.control;
+                        }
+                        if (typeof m.colorIdx === 'number') {
+                            out.colorIdx = m.colorIdx;
+                        }
+                        try {
+                            opts.onRoomSet(peerId, out);
+                        }
+                        catch (e) { }
+                    }
+                    else {
+                        stats.invalid++;
+                    }
+                }
+                else {
+                    stats.ignored++;
+                }
+                return;
+            }
             if (typeof msg !== 'object' || msg === null || Array.isArray(msg) || typeof m.type !== 'string' || m.type !== 'hello') {
                 stats.ignored++;
                 return;

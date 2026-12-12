@@ -48,12 +48,19 @@ function newEnv(opts) {
   var guests = [];
   var connectCount = 0;
   var keepAliveAcks = [];
+  var roomSetCalls = [];
   // onKeepAliveAck 未指定時は記録用の既定コールバックを設定。noKeepAliveAck===true で未指定（undefined）を再現。
   var onKeepAliveAckCb;
   if (opts && opts.noKeepAliveAck === true) {
     onKeepAliveAckCb = undefined;
   } else {
     onKeepAliveAckCb = (opts && opts.onKeepAliveAck) || function (peerId, seq) { keepAliveAcks.push({ peerId: peerId, seq: seq }); };
+  }
+  var onRoomSetCb;
+  if (opts && opts.noOnRoomSet === true) {
+    onRoomSetCb = undefined;
+  } else {
+    onRoomSetCb = (opts && opts.onRoomSet) || function (peerId, msg) { roomSetCalls.push({ peerId: peerId, msg: msg }); };
   }
   var join = LTS.netjoin.createHost({
     transport: hostT,
@@ -65,6 +72,7 @@ function newEnv(opts) {
     onLeave: function (info) { leaves.push(info); },
     onInRoom: (opts && opts.onInRoom) || undefined,
     onKeepAliveAck: onKeepAliveAckCb,
+    onRoomSet: onRoomSetCb,
     usedNames: (opts && opts.usedNames) || undefined,
     holdWhen: (opts && opts.holdWhen) || undefined,
     onPending: (opts && opts.onPending) || undefined
@@ -72,7 +80,7 @@ function newEnv(opts) {
   return {
     ml: ml, hostT: hostT, clk: clk, kicks: kicks, accepts: accepts,
     leaves: leaves, join: join, guests: guests, connectCount: connectCount,
-    keepAliveAcks: keepAliveAcks
+    keepAliveAcks: keepAliveAcks, roomSetCalls: roomSetCalls
   };
 }
 
@@ -1448,8 +1456,164 @@ countGroup('O-2 統合: keepOpen=true で未参加接続の hello を onOther/fe
 });
 
 // ============================================================
+// P-1 受理済みゲストの roomSet が onRoomSet に届く
+// ============================================================
+countGroup('P-1 受理済みゲストの roomSet が onRoomSet に届く', function () {
+  var env = newEnv();
+  var g1 = connectGuest(env, '1.0.0', 'abc');
+  step(env, 1);
+  check(env.join.accepted().length === 1, 'P-1 受理済みであること');
+  check(env.join.accepted().length > 0, 'P-1 空振り防止(accepted)');
+
+  env.ml.hostEnd(g1.index).emitData(JSON.stringify({ type: 'roomSet', control: 'wasd' }));
+  step(env, 1);
+  check(env.roomSetCalls.length === 1, 'P-1 onRoomSet が 1 回呼ばれる (実際=' + env.roomSetCalls.length + '回)');
+  check(env.roomSetCalls.length > 0, 'P-1 空振り防止(roomSetCalls)');
+  check(env.roomSetCalls[0].peerId === 1, 'P-1 peerId===1 (実際=' + env.roomSetCalls[0].peerId + ')');
+  check(JSON.stringify(env.roomSetCalls[0].msg) === JSON.stringify({ control: 'wasd' }), 'P-1 msg={control:"wasd"} (実際=' + JSON.stringify(env.roomSetCalls[0].msg) + ')');
+  check(env.join.stats().invalid === 0, 'P-1 stats().invalid が増えない (実際=' + env.join.stats().invalid + ')');
+  check(env.kicks.length === 0, 'P-1 kicks が空であること');
+
+  env.ml.hostEnd(g1.index).emitData(JSON.stringify({ type: 'roomSet', colorIdx: 2 }));
+  step(env, 1);
+  check(env.roomSetCalls.length === 2, 'P-1 onRoomSet が 2 回呼ばれる (実際=' + env.roomSetCalls.length + '回)');
+  check(env.roomSetCalls[1].peerId === 1, 'P-1 2 回目 peerId===1 (実際=' + env.roomSetCalls[1].peerId + ')');
+  check(JSON.stringify(env.roomSetCalls[1].msg) === JSON.stringify({ colorIdx: 2 }), 'P-1 2 回目 msg={colorIdx:2} (実際=' + JSON.stringify(env.roomSetCalls[1].msg) + ')');
+  check(env.kicks.length === 0, 'P-1 kicks が空であること (2 回目)');
+});
+
+// ============================================================
+// P-2 不正な roomSet は onRoomSet を呼ばず invalid++ でキックしない
+// ============================================================
+countGroup('P-2 不正な roomSet は onRoomSet を呼ばず invalid++ でキックしない', function () {
+  var env = newEnv();
+  var g1 = connectGuest(env, '1.0.0', 'abc');
+  step(env, 1);
+  check(env.join.accepted().length === 1, 'P-2 受理済みであること');
+
+  var invalidBefore = env.join.stats().invalid;
+  var ignoredBefore = env.join.stats().ignored;
+
+  env.ml.hostEnd(g1.index).emitData(JSON.stringify({ type: 'roomSet', control: 'a b' }));
+  step(env, 1);
+  check(env.roomSetCalls.length === 0, 'P-2 control:"a b" で onRoomSet 呼び出しなし');
+  check(env.join.stats().invalid === invalidBefore + 1, 'P-2 stats().invalid が 1 増える (実際=' + env.join.stats().invalid + ')');
+  check(env.join.stats().ignored === ignoredBefore, 'P-2 stats().ignored は増えない');
+  check(env.kicks.length === 0, 'P-2 kicks が空であること');
+  check(env.ml.clientEnd(g1.index).isClosed() === false, 'P-2 接続が閉じていないこと');
+
+  env.ml.hostEnd(g1.index).emitData(JSON.stringify({ type: 'roomSet', colorIdx: 6 }));
+  step(env, 1);
+  check(env.roomSetCalls.length === 0, 'P-2 colorIdx:6 で onRoomSet 呼び出しなし');
+  check(env.join.stats().invalid === invalidBefore + 2, 'P-2 stats().invalid が 2 増える');
+  check(env.kicks.length === 0, 'P-2 kicks が空であること');
+
+  env.ml.hostEnd(g1.index).emitData(JSON.stringify({ type: 'roomSet' }));
+  step(env, 1);
+  check(env.roomSetCalls.length === 0, 'P-2 キーなしで onRoomSet 呼び出しなし');
+  check(env.join.stats().invalid === invalidBefore + 3, 'P-2 stats().invalid が 3 増える');
+  check(env.kicks.length === 0, 'P-2 kicks が空であること');
+  check(env.ml.clientEnd(g1.index).isClosed() === false, 'P-2 接続が閉じていないこと (最終)');
+});
+
+// ============================================================
+// P-3 未受理・held からの roomSet は onRoomSet を呼ばず ignored++
+// ============================================================
+countGroup('P-3 未受理・held からの roomSet は onRoomSet を呼ばず ignored++', function () {
+  // 未受理: 接続直後（hello 前）の roomSet
+  (function () {
+    var env = newEnv();
+    var conn = env.ml.connect();
+    var index = env.connectCount;
+    env.connectCount++;
+    var transport = LTS.peertransport.createClientTransport({ conn: conn });
+    var guest = LTS.netjoin.createGuest({
+      transport: transport,
+      version: '1.0.0',
+      name: 'pre-accepted',
+      now: function () { return env.clk.v; },
+      onResult: function () {}
+    });
+    env.guests.push(guest);
+    env.ml.hostEnd(index).emitData(JSON.stringify({ type: 'roomSet', control: 'wasd' }));
+    step(env, 1);
+    check(env.roomSetCalls.length === 0, 'P-3a 未受理で onRoomSet 呼び出しなし');
+    check(env.join.stats().ignored >= 1, 'P-3a stats().ignored が増える (実際=' + env.join.stats().ignored + ')');
+    check(env.kicks.length === 0, 'P-3a kicks が空であること');
+  })();
+
+  // held: holdWhen=true で保留中
+  (function () {
+    var env = newEnv({ holdWhen: function () { return true; } });
+    var g1 = connectGuest(env, '1.0.0', 'held');
+    step(env, 1);
+    check(env.join.accepted().length === 0, 'P-3b held 中は accepted にならない');
+    var ignoredBefore = env.join.stats().ignored;
+    env.ml.hostEnd(g1.index).emitData(JSON.stringify({ type: 'roomSet', colorIdx: 3 }));
+    step(env, 1);
+    check(env.roomSetCalls.length === 0, 'P-3b held で onRoomSet 呼び出しなし');
+    check(env.join.stats().ignored === ignoredBefore + 1, 'P-3b stats().ignored が 1 増える (実際=' + env.join.stats().ignored + ')');
+    check(env.kicks.length === 0, 'P-3b kicks が空であること');
+  })();
+
+  // onRoomSet 未指定でも例外が出ず ignored++
+  (function () {
+    var env = newEnv({ noOnRoomSet: true });
+    var g1 = connectGuest(env, '1.0.0', 'no-cb');
+    step(env, 1);
+    check(env.join.accepted().length === 1, 'P-3c 受理済みであること');
+    var threw = false;
+    try {
+      env.ml.hostEnd(g1.index).emitData(JSON.stringify({ type: 'roomSet', control: 'wasd' }));
+      step(env, 1);
+    } catch (e) {
+      threw = true;
+    }
+    check(threw === false, 'P-3c onRoomSet 未指定で例外を出さない');
+    check(env.join.stats().ignored >= 1, 'P-3c stats().ignored が増える (実際=' + env.join.stats().ignored + ')');
+    check(env.kicks.length === 0, 'P-3c kicks が空であること');
+  })();
+});
+
+// ============================================================
+// P-4 onRoomSet が例外を投げても後続のメッセージが処理される
+// ============================================================
+countGroup('P-4 onRoomSet が例外を投げても後続のメッセージが処理される', function () {
+  var throwing = false;
+  var callCount = 0;
+  var lastMsg = null;
+  var env = newEnv({
+    onRoomSet: function (peerId, msg) {
+      callCount = callCount + 1;
+      lastMsg = msg;
+      if (!throwing) {
+        throwing = true;
+        throw new Error('onRoomSet error');
+      }
+    }
+  });
+  var g1 = connectGuest(env, '1.0.0', 'abc');
+  step(env, 1);
+  check(env.join.accepted().length === 1, 'P-4 受理済みであること');
+
+  env.ml.hostEnd(g1.index).emitData(JSON.stringify({ type: 'roomSet', control: 'wasd' }));
+  step(env, 1);
+  check(callCount === 1, 'P-4 onRoomSet が 1 回呼ばれる (実際=' + callCount + '回)');
+  check(callCount > 0, 'P-4 空振り防止(callCount)');
+  check(env.kicks.length === 0, 'P-4 kicks が空であること (例外後)');
+  check(env.ml.clientEnd(g1.index).isClosed() === false, 'P-4 接続が閉じていないこと');
+
+  env.ml.hostEnd(g1.index).emitData(JSON.stringify({ type: 'roomSet', colorIdx: 4 }));
+  step(env, 1);
+  check(callCount === 2, 'P-4 2 回目の roomSet も処理される (実際=' + callCount + '回)');
+  check(JSON.stringify(lastMsg) === JSON.stringify({ colorIdx: 4 }), 'P-4 2 回目 msg={colorIdx:4} (実際=' + JSON.stringify(lastMsg) + ')');
+  check(env.kicks.length === 0, 'P-4 kicks が空であること (2 回目)');
+});
+
+// ============================================================
 // サマリー
 // ============================================================
+
 console.log('検証項目数=' + checked + ' 違反=' + violations);
 if (violations === 0) {
   console.log('✔ 参加ハンドシェイクOK');

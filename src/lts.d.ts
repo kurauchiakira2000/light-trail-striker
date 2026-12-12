@@ -706,6 +706,7 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
     onLeave?: (info: JoinGuestInfo) => void; // 受理済みのゲストが切断された
     onInRoom?: (peerId: number) => void;    // ゲストの inRoom 受信通知（控室にいる間）
     onKeepAliveAck?: (peerId: number, seq: number) => void;  // 段階5-12e-1a: ゲストからの keepAliveAck 受信通知（受理済みのみ）
+    onRoomSet?: (peerId: number, msg: { control?: string; colorIdx?: number }) => void;  // 段階6-4b: 受理済みゲストの roomSet(検証済み)
     usedNames?: () => string[];              // 部屋内の既存名。指定時は受理前に重複を解決する
     holdWhen?: () => boolean;                // 真の間は、バージョンが合う hello を保留にする
     onPending?: (info: JoinGuestInfo) => void;  // 保留になったときに1回呼ばれる
