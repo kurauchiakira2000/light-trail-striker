@@ -380,6 +380,9 @@ LTS.validate = (function () {
       if (m.swapped !== undefined && typeof m.swapped !== 'boolean') return { ok: false, reason: 'bad_room' };
       return { ok: true, reason: '' };
     }
+    if (t === 'roomKick') { // 余分なフィールドは無視する
+      return { ok: true, reason: '' };
+    }
     return { ok: false, reason: 'unknown_type' };
   }
 

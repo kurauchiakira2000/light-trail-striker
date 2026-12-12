@@ -196,7 +196,7 @@ LTS.client = (function () {
         }
 
       // ロビーメッセージ（startNotice / roster / room / readyCheck）：init 前でも届き、リンク状態や時刻には触らない
-      if (msg.type === 'startNotice' || msg.type === 'roster' || msg.type === 'room' || msg.type === 'readyCheck') {
+      if (msg.type === 'startNotice' || msg.type === 'roster' || msg.type === 'room' || msg.type === 'readyCheck' || msg.type === 'roomKick') {
         if (opts.onLobbyMessage) {
           try {
             if (msg.type === 'roster') {
@@ -231,7 +231,7 @@ LTS.client = (function () {
             } else if (msg.type === 'readyCheck') {
               opts.onLobbyMessage({ type: 'readyCheck', matchId: msg.matchId });
             } else {
-              opts.onLobbyMessage(msg);
+              opts.onLobbyMessage(msg.type === 'roomKick' ? { type: 'roomKick' } : msg);
             }
           } catch (e) {
             // コールバック例外は拒否扱いにしない（rejectedMsgs を増やさない）

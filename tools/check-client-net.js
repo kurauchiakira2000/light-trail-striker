@@ -1499,6 +1499,84 @@ function makeHandSync(env) {
   }
 
   ok(fChecks > 0, '(F) room / readyCheck グループで check が呼ばれた (count=' + fChecks + ')');
+  // ---- (G) roomKick ロビーメッセージ（段階6-4d-1a）----
+  {
+    var gChecks = 0;
+    function gCheck(cond, msg) { check(cond, msg); gChecks++; }
+    // (G-1) init 前と init 後に roomKick を受けると onLobbyMessage に { type:'roomKick' }（キーは type だけ）が届き、状態は変わらない
+    {
+      var received = [];
+      var env = makeFClient(function (msg) { received.push(msg); });
+      env.hub.host.send(env.conn.peerId, { type: 'roomKick' });
+      env.hub.pump();
+      gCheck(received.length === 1 && deepEqual(received[0], { type: 'roomKick' }), '(G-1) init 前 roomKick 届く (実際=' + JSON.stringify(received) + ')');
+      gCheck(env.client.rejectedMsgs === 0, '(G-1) rejectedMsgs===0');
+      gCheck(env.client.linkState === 'ok', '(G-1) linkState 変わらず ok');
+      gCheck(env.client.cycle === 0, '(G-1) cycle 変わらず 0');
+      gCheck(env.client.view.frame === 0, '(G-1) view.frame 変わらず 0');
+      env.hub.host.send(env.conn.peerId, { type: 'init', version: '1.0.0', players: [{ id: 0, name: 'CPU-1', colorIdx: 0, color: '#FF0055', isHuman: false }], yourIds: [0], showPersonality: false });
+      env.hub.pump();
+      received = [];
+      env.hub.host.send(env.conn.peerId, { type: 'roomKick' });
+      env.hub.pump();
+      gCheck(received.length === 1 && deepEqual(received[0], { type: 'roomKick' }), '(G-1) init 後 roomKick 届く (実際=' + JSON.stringify(received) + ')');
+      env.hub.pump();
+      gCheck(env.client.rejectedMsgs === 0, '(G-1) init 後 rejectedMsgs===0');
+    }
+    // (G-2) roomKick は lastAnyAt を更新しない（lobbyWatch:true、偽時計 250000 始点で 10 秒後に hostDead、F-8 と同じ形）
+    {
+      var clk = { v: 250000 };
+      var hub = LTS.transport.createLoopbackHub();
+      var conn = hub.connect();
+      var client = LTS.client.create({
+        transport: conn.transport, sendAck: false, extrapolate: false,
+        now: function () { return clk.v; },
+        onLobbyMessage: function () {}, onLinkChange: function () {}, onHostLost: function () {}, onKickedMatchEnd: function () {},
+        lobbyWatch: true
+      });
+      client.yourIds = [0];
+      hub.host.send(conn.peerId, { type: 'roomKick' });
+      hub.pump();
+      client.tick();
+      hub.pump();
+      gCheck(client.linkState === 'ok', '(G-2) roomKick 受信後 linkState=ok (実際=' + client.linkState + ')');
+      clk.v = 259000;
+      hub.host.send(conn.peerId, { type: 'roomKick' });
+      hub.pump();
+      client.tick();
+      hub.pump();
+      gCheck(client.linkState === 'ok', '(G-2) roomKick 再送後 9 秒 linkState=ok (実際=' + client.linkState + ')');
+      clk.v = 260000;
+      client.tick();
+      hub.pump();
+      gCheck(client.linkState === 'hostDead', '(G-2) 10秒後 linkState=hostDead（roomKick は lastAnyAt 未更新）(実際=' + client.linkState + ')');
+    }
+    // (G-3) onLobbyMessage 例外でも rejectedMsgs 増えず、次のメッセージが処理される
+    {
+      var cbCalled = 0;
+      var env = makeFClient(function (msg) { cbCalled++; throw new Error('cb error'); });
+      env.hub.host.send(env.conn.peerId, { type: 'roomKick' });
+      env.hub.pump();
+      gCheck(cbCalled === 1, '(G-3) コールバック呼ばれた (count=' + cbCalled + ')');
+      gCheck(env.client.rejectedMsgs === 0, '(G-3) 1例外後も rejectedMsgs===0 (実際=' + env.client.rejectedMsgs + ')');
+      env.hub.host.send(env.conn.peerId, { type: 'roomKick' });
+      env.hub.pump();
+      gCheck(cbCalled === 2, '(G-3) 次の roomKick も処理される (count=' + cbCalled + ')');
+      gCheck(env.client.rejectedMsgs === 0, '(G-3) 2例外後も rejectedMsgs===0 (実際=' + env.client.rejectedMsgs + ')');
+    }
+    // (G-4) onLobbyMessage 未指定でも roomKick で例外が出ない
+    {
+      var hub = LTS.transport.createLoopbackHub();
+      var conn = hub.connect();
+      var client = LTS.client.create({ transport: conn.transport, sendAck: false, extrapolate: false });
+      client.yourIds = [0];
+      hub.host.send(conn.peerId, { type: 'roomKick' });
+      hub.host.send(conn.peerId, { type: 'roomKick' });
+      gCheck(client.rejectedMsgs === 0, '(G-4) onLobbyMessage未指定 rejectedMsgs===0 (実際=' + client.rejectedMsgs + ')');
+      gCheck(client.inited === false, '(G-4) inited===false');
+    }
+    ok(gChecks > 0, '(G) roomKick グループで check が呼ばれた (count=' + gChecks + ')');
+  }
 }
 console.log('検証項目数=' + checks + ' 違反=' + violations);
 if (violations === 0) {

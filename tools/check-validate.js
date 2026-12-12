@@ -361,6 +361,11 @@ var cases = [
   // ---- 段階6-1b 追加ケース数のガード ----
   ok(cases61b.length === 61, '段階6-1b 追加ケース数=' + cases61b.length + ' 期待=61');
 
+  // ---- 段階6-4d-1a: roomKick 追加ケース ----
+  var cases64d1 = [];
+  cases64d1.push(['(down) roomKick ok', function () { checkDownValid({ type: 'roomKick' }, 100, '(down) roomKick ok'); }, true], ['(down) roomKick 余分なフィールド ok', function () { checkDownValid({ type: 'roomKick', reason: 'kicked' }, 100, '(down) roomKick 余分なフィールド ok'); }, true], ['(down) roomKick too_large', function () { checkDownInvalid({ type: 'roomKick' }, LTS.config.MAX_MSG_BYTES_DOWN + 1, '(down) roomKick too_large'); }, false], ['(up) roomKick unknown_type', function () { checkUpInvalid({ type: 'roomKick' }, 100, '(up) roomKick unknown_type'); }, false]);
+  for (var j = 0; j < cases64d1.length; j++) cases.push(cases64d1[j]);
+  ok(cases64d1.length === 4, '段階6-4d-1a 追加ケース数=' + cases64d1.length + ' 期待=4');
 for (var i = 0; i < cases.length; i++) {
   lastOk = null;  // 各ケース関数が必ず判定ヘルパーを呼ぶことを保証
   var c = cases[i];

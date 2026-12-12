@@ -240,14 +240,16 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     | { type: 'roster'; names: string[] }
     | { type: 'inRoom' }
     | { type: 'roomSet'; control?: string; colorIdx?: number }
-    | { type: 'room'; confirmed: boolean; you: number; slots: RoomSlot[]; pending: RoomPending[]; swapped?: boolean };
+    | { type: 'room'; confirmed: boolean; you: number; slots: RoomSlot[]; pending: RoomPending[]; swapped?: boolean }
+    | { type: 'roomKick' };  // ホストがゲストを部屋から外すときに送る(ホスト→ゲスト)
 
-  // ロビーメッセージ（startNotice / roster / room / readyCheck）。onLobbyMessage の引数型（段階6-3）。
+  // ロビーメッセージ（startNotice / roster / room / readyCheck / roomKick）。onLobbyMessage の引数型（段階6-3）。
   type LobbyMessage =
     | { type: 'startNotice'; sec: number }
     | { type: 'roster'; names: string[] }
     | { type: 'room'; confirmed: boolean; you: number; slots: RoomSlot[]; pending: RoomPending[]; swapped?: boolean }
-    | { type: 'readyCheck'; matchId: string };
+    | { type: 'readyCheck'; matchId: string }
+    | { type: 'roomKick' };
 
   // audio.js: Web Audio API によるサウンド生成
   interface Audio {
