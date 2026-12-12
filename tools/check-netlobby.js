@@ -5117,6 +5117,591 @@ countGroup('RT-9 destroy 後のack 例外なし', function () {
   g.session.destroy();
 });
 
+// 受信メッセージのうち type === 'room' の最後の1件を返す（無ければ null）
+function lastRoomOf(guest) {
+  var room = null;
+  var r = 0;
+  while (r < guest.received.length) {
+    if (guest.received[r].type === 'room') { room = guest.received[r]; }
+    r = r + 1;
+  }
+  return room;
+}
+
+// 受信メッセージのうち type === 'room' の件数を返す
+function roomCountOf(guest) {
+  var n = 0;
+  var r = 0;
+  while (r < guest.received.length) {
+    if (guest.received[r].type === 'room') { n = n + 1; }
+    r = r + 1;
+  }
+  return n;
+}
+
+// 受信メッセージのうち type === 'roster' の件数を返す
+function rosterCountOf(guest) {
+  var n = 0;
+  var r = 0;
+  while (r < guest.received.length) {
+    if (guest.received[r].type === 'roster') { n = n + 1; }
+    r = r + 1;
+  }
+  return n;
+}
+
+// ロビーと raw ゲストを step 進め、ゲストが room を 1 通以上受信するまで待つ
+function waitRoom(lobby, guest, clk, maxSteps) {
+  var steps = 0;
+  while (steps < maxSteps && roomCountOf(guest) === 0) {
+    pump();
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    steps = steps + 1;
+  }
+  return steps;
+}
+
+// raw ゲストの後始末：接続を閉じ、配送させてからロビーを破棄する
+function cleanup(lobby, guest) {
+  if (guest !== null && guest.conn !== null) {
+    try { guest.conn.close(); } catch (e) {}
+    pump();
+  }
+  lobby.tick();
+  pump();
+  lobby.destroy();
+  pump();
+}
+
+// ============================================================
+// R-1〜R-9 部屋情報 / 確定・解除（段階6-4a）
+// ============================================================
+
+countGroup('R-1 オプション未指定', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(1));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'R-1 status=open (実際=' + lobby.state().status + ')');
+
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var steps = waitRoom(lobby, g0, clk, 200);
+  check(g0.conn !== null, 'R-1 ゲスト接続完了 (g0.conn!==null)');
+  check(roomCountOf(g0) === 1, 'R-1 room は参加直後に 1 通 (実際=' + roomCountOf(g0) + ')');
+
+  var room = lastRoomOf(g0);
+  check(room !== null, 'R-1 room メッセージ存在');
+  if (room !== null) {
+    check(room.confirmed === false, 'R-1 confirmed===false (実際=' + room.confirmed + ')');
+    check(room.you === 1, 'R-1 you===1 (実際=' + room.you + ')');
+    check(room.pending.length === 0, 'R-1 pending===[] (実際=' + room.pending.length + ')');
+    check(room.swapped === undefined, 'R-1 swapped は付かない (実際=' + JSON.stringify(room.swapped) + ')');
+    check(room.slots.length === 2, 'R-1 slots 長さ2 (実際=' + room.slots.length + ')');
+    if (room.slots.length >= 2) {
+      check(room.slots[0].kind === 'host' && room.slots[0].name === 'ホスト' && room.slots[0].control === 'arrows' && room.slots[0].colorIdx === 0 && room.slots[0].ready === true, 'R-1 slots[0]={kind:host,name:ホスト,control:arrows,colorIdx:0,ready:true} (実際=' + JSON.stringify(room.slots[0]) + ')');
+      check(room.slots[1].kind === 'guest' && room.slots[1].name === 'g0' && room.slots[1].control === 'arrows' && room.slots[1].colorIdx === 1 && room.slots[1].ready === false, 'R-1 slots[1]={kind:guest,name:g0,control:arrows,colorIdx:1,ready:false} (実際=' + JSON.stringify(room.slots[1]) + ')');
+    }
+  }
+
+  // 状態が変わらない tick を重ねても room が増えない（重複送信抑制）
+  var before = roomCountOf(g0);
+  var i = 0;
+  while (i < 30) {
+    pump();
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    i = i + 1;
+  }
+  check(roomCountOf(g0) === before, 'R-1 変化なし tick 後も room 件数不変 (前=' + before + ' 後=' + roomCountOf(g0) + ')');
+
+  cleanup(lobby, g0);
+});
+
+countGroup('R-2 getHostSlots 指定', function () {
+
+  // ----- (a) 2行指定: colorIdx 0 と 2 → ゲストは colorIdx 1、2人目のゲストは colorIdx 3 -----
+  (function () {
+    var clk = { v: 250000 };
+    LTS.rng.setSource(mulberry32(3));
+    var rows = [
+      { name: 'ホストA', control: 'arrows', colorIdx: 0 },
+      { name: 'ホストB', control: 'arrows', colorIdx: 2 }
+    ];
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      getHostSlots: function () { return rows.slice(); },
+      onChange: function () {}
+    });
+    pump(); pump();
+    var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+    var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+    var steps = 0;
+    while (steps < 300 && roomCountOf(g1) === 0) {
+      pump();
+      lobby.tick();
+      pump();
+      clk.v = clk.v + 33;
+      steps = steps + 1;
+    }
+    var g0room = lastRoomOf(g0);
+    var g1room = lastRoomOf(g1);
+    check(g0.conn !== null && g1.conn !== null, 'R-2(a) ゲスト2名接続完了');
+    check(g0room !== null, 'R-2(a) g0 room 受信');
+    check(g1room !== null, 'R-2(a) g1 room 受信');
+    if (g0room !== null) {
+      check(g0room.slots.length === 4, 'R-2(a) g0 slots 長さ4 (実際=' + g0room.slots.length + ')');
+      check(g0room.you === 2, 'R-2(a) g0 you===2 (実際=' + g0room.you + ')');
+      check(g0room.slots[0].kind === 'host' && g0room.slots[0].name === 'ホストA' && g0room.slots[0].colorIdx === 0, 'R-2(a) slots[0]=ホストA colorIdx 0');
+      check(g0room.slots[1].kind === 'host' && g0room.slots[1].name === 'ホストB' && g0room.slots[1].colorIdx === 2, 'R-2(a) slots[1]=ホストB colorIdx 2');
+      check(g0room.slots[2].kind === 'guest' && g0room.slots[2].name === 'g0' && g0room.slots[2].colorIdx === 1 && g0room.slots[2].ready === false, 'R-2(a) g0 スロット colorIdx 1 ready false');
+      check(g0room.slots.length >= 4 && g0room.slots[3].kind === 'guest' && g0room.slots[3].name === 'g1' && g0room.slots[3].colorIdx === 3, 'R-2(a) g1 スロット colorIdx 3 (実際=' + JSON.stringify(g0room.slots) + ')');
+    }
+    if (g1room !== null) {
+      check(g1room.you === 3, 'R-2(a) g1 you===3 (実際=' + g1room.you + ')');
+      check(g1room.slots.length === 4, 'R-2(a) g1 slots 長さ4');
+      check(g1room.slots.length >= 4 && g1room.slots[3].name === 'g1' && g1room.slots[3].colorIdx === 3, 'R-2(a) g1 自身のスロット colorIdx 3 (実際=' + JSON.stringify(g1room.slots) + ')');
+    }
+    cleanup(lobby, g0);
+    cleanup(lobby, g1);
+  })();
+
+  // ----- (b) 不正行の整形: name 不正/control 不正/colorIdx 6(範囲外)/重複 colorIdx -----
+  (function () {
+    var clk = { v: 250000 };
+    LTS.rng.setSource(mulberry32(4));
+    var badRows = [
+      { name: 123, control: 'a b', colorIdx: 6 },
+      { name: '名前OK', control: 'arrows', colorIdx: 0 },
+      { name: '重複色', control: 'arrows', colorIdx: 0 }
+    ];
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      getHostSlots: function () { return badRows.slice(); },
+      onChange: function () {}
+    });
+    pump(); pump();
+    var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+    waitRoom(lobby, g0, clk, 200);
+    var room = lastRoomOf(g0);
+    check(room !== null, 'R-2(b) room 受信');
+    if (room !== null) {
+      check(room.slots.length === 4, 'R-2(b) slots 長さ4 (ホスト3行+ゲスト1行) (実際=' + room.slots.length + ')');
+      check(room.slots[0].kind === 'host' && room.slots[0].name === 'ホスト' && room.slots[0].control === 'arrows' && room.slots[0].colorIdx === 0 && room.slots[0].ready === true, 'R-2(b) slots[0] 既定ホスト行 (実際=' + JSON.stringify(room.slots[0]) + ')');
+      check(room.slots[1].kind === 'host' && room.slots[1].name === '名前OK' && room.slots[1].control === 'arrows' && room.slots[1].colorIdx === 1, 'R-2(b) slots[1] name 採用 colorIdx 重配 (実際=' + JSON.stringify(room.slots[1]) + ')');
+      check(room.slots[2].kind === 'host' && room.slots[2].name === '重複色' && room.slots[2].control === 'arrows' && room.slots[2].colorIdx === 2, 'R-2(b) slots[2] colorIdx 重配 (実際=' + JSON.stringify(room.slots[2]) + ')');
+      check(room.slots[3].kind === 'guest' && room.slots[3].name === 'g0' && room.slots[3].control === 'arrows' && room.slots[3].colorIdx === 3 && room.you === 3, 'R-2(b) ゲスト colorIdx 3 you 3 (実際=' + JSON.stringify(room.slots[3]) + ' you=' + room.you + ')');
+    }
+    cleanup(lobby, g0);
+  })();
+
+  // ----- (c) getHostSlots が例外 / 空配列 / 非配列 のときは既定の 1 行 -----
+  (function () {
+    var checkDefault = function (getHostSlots, label) {
+      var clk = { v: 250000 };
+      LTS.rng.setSource(mulberry32(7));
+      var lobby = LTS.netlobby.createHostLobby({
+        maxGuests: 2,
+        now: function () { return clk.v; },
+        random: function () { return 0; },
+        Peer: FakePeer,
+        getHostSlots: getHostSlots,
+        onChange: function () {}
+      });
+      pump(); pump();
+      var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+      waitRoom(lobby, g0, clk, 200);
+      var room = lastRoomOf(g0);
+      check(room !== null && room.slots.length === 2 && room.slots[0].kind === 'host' && room.slots[0].name === 'ホスト' && room.slots[0].colorIdx === 0 && room.slots[1].kind === 'guest' && room.slots[1].name === 'g0' && room.slots[1].colorIdx === 1, label + ' 既定の1行+ゲスト (実際=' + (room !== null ? JSON.stringify(room.slots) : 'null') + ')');
+      cleanup(lobby, g0);
+    };
+    checkDefault(function () { throw new Error('boom'); }, 'R-2(c) 例外');
+    checkDefault(function () { return []; }, 'R-2(c) 空配列');
+    checkDefault(function () { return 'not-array'; }, 'R-2(c) 非配列');
+  })();
+
+  // ----- (d) 行が多すぎる場合は ROOM_MAX_PLAYERS - 1 (=5) に切り詰め -----
+  (function () {
+    var clk = { v: 250000 };
+    LTS.rng.setSource(mulberry32(8));
+    var manyRows = [];
+    var i = 0;
+    while (i < 8) {
+      manyRows.push({ name: 'H' + i, control: 'arrows', colorIdx: i % 6 });
+      i = i + 1;
+    }
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      getHostSlots: function () { return manyRows; },
+      onChange: function () {}
+    });
+    pump(); pump();
+    var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+    waitRoom(lobby, g0, clk, 200);
+    var room = lastRoomOf(g0);
+    var hostRows = 0;
+    var s = 0;
+    if (room !== null) {
+      while (s < room.slots.length && room.slots[s].kind === 'host') { hostRows = hostRows + 1; s = s + 1; }
+    }
+    check(hostRows === 5, 'R-2(d) ホスト行は ROOM_MAX_PLAYERS-1=5 に切り詰め (実際=' + hostRows + ')');
+    cleanup(lobby, g0);
+  })();
+});
+
+countGroup('R-3 重複送信抑制', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(5));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var steps = waitRoom(lobby, g0, clk, 200);
+  check(g0.conn !== null, 'R-3 ゲスト接続完了');
+  check(roomCountOf(g0) === 1, 'R-3 参加直後 room は 1 通 (実際=' + roomCountOf(g0) + ')');
+
+  // 状態変化なしの tick を重ねても room は増えない
+  var i = 0;
+  while (i < 30) {
+    pump();
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    i = i + 1;
+  }
+  check(roomCountOf(g0) === 1, 'R-3 変化なし tick 後も room は 1 通 (実際=' + roomCountOf(g0) + ')');
+
+  // ゲストが増えると、既存ゲストにも更新済みの room が届く（you は変わらず slots が増える）
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  steps = 0;
+  while (steps < 300 && roomCountOf(g1) === 0) {
+    pump();
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    steps = steps + 1;
+  }
+  var g0room = lastRoomOf(g0);
+  var g1room = lastRoomOf(g1);
+  check(g1room !== null, 'R-3 g1 room 受信');
+  if (g0room !== null) {
+    check(g0room.you === 1, 'R-3 g0 you 不変=1 (実際=' + g0room.you + ')');
+    check(g0room.slots.length === 3, 'R-3 g0 slots 長さ3 (実際=' + g0room.slots.length + ')');
+    check(g0room.slots.length >= 3 && g0room.slots[2].name === 'g1', 'R-3 g0 slots[2]===g1 (実際=' + (g0room.slots[2] ? g0room.slots[2].name : 'undefined') + ')');
+  }
+  if (g1room !== null) {
+    check(g1room.you === 2, 'R-3 g1 you===2 (実際=' + g1room.you + ')');
+    check(g1room.slots.length === 3, 'R-3 g1 slots 長さ3');
+  }
+  cleanup(lobby, g0);
+  cleanup(lobby, g1);
+});
+
+countGroup('R-4 confirm', function () {
+
+  // ----- (a) open かつゲスト 1 人以上で true; 全ゲストに confirmed:true の room が届く -----
+  (function () {
+    var clk = { v: 250000 };
+    LTS.rng.setSource(mulberry32(9));
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+    waitRoom(lobby, g0, clk, 200);
+    var before = roomCountOf(g0);
+
+    var ret = lobby.confirm();
+    pump();
+    check(ret === true, 'R-4(a) confirm 戻り値 true (実際=' + ret + ')');
+    check(lobby.state().error === null, 'R-4(a) confirm 後 error===null');
+    check(lobby.roomState().confirmed === true, 'R-4(a) roomState().confirmed===true');
+
+    var confirmedRoom = null;
+    var r = 0;
+    while (r < g0.received.length) {
+      if (g0.received[r].type === 'room' && g0.received[r].confirmed === true) { confirmedRoom = g0.received[r]; break; }
+      r = r + 1;
+    }
+    check(confirmedRoom !== null, 'R-4(a) ゲストに confirmed:true の room が届く');
+
+    // 二重 confirm: true を返し、追加の room は送られない
+    var ret2 = lobby.confirm();
+    pump();
+    check(ret2 === true, 'R-4(a) 二重 confirm 戻り値 true');
+    check(roomCountOf(g0) === before + 1, 'R-4(a) 二重 confirm 後も room 件数不変 (前=' + (before + 1) + ' 後=' + roomCountOf(g0) + ')');
+
+    cleanup(lobby, g0);
+  })();
+
+  // ----- (b) ゲスト 0 人は false で error==='no-guests' -----
+  (function () {
+    var clk = { v: 250000 };
+    LTS.rng.setSource(mulberry32(10));
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    check(lobby.state().status === 'open', 'R-4(b) 前提 status=open');
+    var ret = lobby.confirm();
+    check(ret === false, 'R-4(b) ゲスト0人 confirm 戻り値 false');
+    check(lobby.state().error === 'no-guests', 'R-4(b) error===no-guests (実際=' + String(lobby.state().error) + ')');
+    check(lobby.roomState().confirmed === false, 'R-4(b) roomState().confirmed===false');
+    lobby.destroy();
+  })();
+
+  // ----- (c) open でない状態（playing）は false で error==='not-open' -----
+  (function () {
+    var clk = { v: 250000 };
+    LTS.rng.setSource(mulberry32(11));
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+    waitRoom(lobby, g0, clk, 200);
+    LTS.rng.setSource(mulberry32(12));
+    var sess = lobby.start(makeSettings(2));
+    check(sess !== null, 'R-4(c) start 非 null');
+    check(lobby.state().status === 'playing', 'R-4(c) 前提 status=playing');
+    var ret = lobby.confirm();
+    check(ret === false, 'R-4(c) playing 中 confirm 戻り値 false');
+    check(lobby.state().error === 'not-open', 'R-4(c) error===not-open (実際=' + String(lobby.state().error) + ')');
+    check(lobby.roomState().confirmed === false, 'R-4(c) roomState().confirmed===false');
+    if (sess !== null) { sess.destroy(); }
+    cleanup(lobby, g0);
+  })();
+});
+
+countGroup('R-5 unconfirm', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(13));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRoom(lobby, g0, clk, 200);
+
+  check(lobby.confirm() === true, 'R-5 前提 confirm 成功');
+  check(lobby.roomState().confirmed === true, 'R-5 前提 confirmed===true');
+  var before = roomCountOf(g0);
+
+  lobby.unconfirm();
+  pump();
+  check(lobby.roomState().confirmed === false, 'R-5 unconfirm 後 confirmed===false');
+  var unconfirmedRoom = null;
+  var r = 0;
+  while (r < g0.received.length) {
+    if (g0.received[r].type === 'room' && g0.received[r].confirmed === false) { unconfirmedRoom = g0.received[r]; }
+    r = r + 1;
+  }
+  check(unconfirmedRoom !== null, 'R-5 confirmed:false の room が届く');
+  check(roomCountOf(g0) === before + 2, 'R-5 confirm+unconfirm で room 2 通追加 (前=' + before + ' 後=' + roomCountOf(g0) + ')');
+
+  // 未確認での unconfirm は何も送らない
+  var before2 = roomCountOf(g0);
+  lobby.unconfirm();
+  check(roomCountOf(g0) === before2, 'R-5 未確認での unconfirm は room を送らない (前=' + before2 + ' 後=' + roomCountOf(g0) + ')');
+
+  cleanup(lobby, g0);
+});
+
+countGroup('R-6 確定中にゲストが全員抜けると自動解除', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(14));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRoom(lobby, g0, clk, 200);
+  check(lobby.confirm() === true, 'R-6 前提 confirm 成功');
+  check(lobby.roomState().confirmed === true, 'R-6 前提 confirmed===true');
+
+  // ゲストが抜ける
+  g0.conn.close();
+  pump();
+  lobby.tick();
+  pump();
+
+  check(lobby.state().guests.length === 0, 'R-6 ゲスト切断後 guests 0件 (実際=' + lobby.state().guests.length + ')');
+  check(lobby.roomState().confirmed === false, 'R-6 確定が自動解除され roomState().confirmed===false');
+  check(lobby.state().error === null, 'R-6 エラーはクリアされている');
+
+  lobby.destroy();
+  pump();
+});
+
+countGroup('R-7 returnToRoom で確定維持・ready 戻し・room 再送', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(15));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRoom(lobby, g0, clk, 200);
+  check(lobby.confirm() === true, 'R-7 前提 confirm 成功');
+  check(lobby.roomState().confirmed === true, 'R-7 前提 confirmed===true');
+
+  var before = roomCountOf(g0);  // 参加 1 通 + confirm 1 通 = 2 通
+
+  LTS.rng.setSource(mulberry32(16));
+  var sess = lobby.start(makeSettings(2));
+  check(sess !== null, 'R-7 start 非 null');
+  check(lobby.state().status === 'playing', 'R-7 前提 status=playing');
+
+  var ret = lobby.returnToRoom();
+  check(ret === true, 'R-7 returnToRoom 戻り値 true (実際=' + ret + ')');
+  check(lobby.state().status === 'open', 'R-7 returnToRoom 後 status=open');
+  // 確定は維持される
+  check(lobby.roomState().confirmed === true, 'R-7 returnToRoom 後も confirmed===true');
+  // ready は全員 false
+  var st = lobby.roomState();
+  var guestReadyFalse = true;
+  var g = 0;
+  while (g < st.slots.length) {
+    if (st.slots[g].kind === 'guest' && st.slots[g].ready !== false) { guestReadyFalse = false; }
+    g = g + 1;
+  }
+  check(guestReadyFalse, 'R-7 returnToRoom 後 ゲストの ready は全員 false');
+
+  // roomLastKey リセットにより room が再送される
+  var i = 0;
+  var resent = false;
+  while (i < 30 && !resent) {
+    pump();
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    i = i + 1;
+    if (roomCountOf(g0) > before) { resent = true; }
+  }
+  check(resent, 'R-7 returnToRoom 後 room が再送される (前=' + before + ' 後=' + roomCountOf(g0) + ')');
+  var last = lastRoomOf(g0);
+  check(last !== null && last.confirmed === true, 'R-7 再送された room の confirmed===true');
+
+  if (sess !== null) { sess.destroy(); }
+  cleanup(lobby, g0);
+});
+
+countGroup('R-8 roomState 不変性と destroy', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(17));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRoom(lobby, g0, clk, 200);
+
+  var s1 = lobby.roomState();
+  var s2 = lobby.roomState();
+  check(s1 !== s2, 'R-8 roomState は毎回新しいオブジェクト');
+  check(JSON.stringify(s1) === JSON.stringify(s2), 'R-8 2 回の roomState 内容は同一');
+
+  // 戻り値を書き換えても内部に影響しない
+  s1.confirmed = true;
+  if (s1.slots.length > 0) { s1.slots[0].name = '書き換え'; }
+  var s3 = lobby.roomState();
+  check(s3.confirmed === false, 'R-8 書き換え後も内部 confirmed は false');
+  check(s3.slots.length > 0 && s3.slots[0].name !== '書き換え', 'R-8 書き換え後も内部 slots に影響なし');
+
+  // destroy 後も例外を出さず confirmed===false
+  var threw = false;
+  try { lobby.destroy(); } catch (e) { threw = true; }
+  check(threw === false, 'R-8 destroy 例外なし');
+  var s4 = lobby.roomState();
+  check(s4.confirmed === false, 'R-8 destroy 後 roomState().confirmed===false');
+
+  pump(); // destroy の close イベントを配送
+});
+
+countGroup('R-9 既存挙動の不変（roster 件数）', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(18));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var steps = 0;
+  var rosterOk = false;
+  while (steps < 200 && !rosterOk) {
+    pump();
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    steps = steps + 1;
+    var r = 0;
+    while (r < g0.received.length) {
+      if (g0.received[r].type === 'roster') { rosterOk = true; break; }
+      r = r + 1;
+    }
+  }
+  check(g0.conn !== null, 'R-9 ゲスト接続完了');
+  check(rosterCountOf(g0) === 1, 'R-9 room 追加後も roster 件数は従来どおり 1 件 (実際=' + rosterCountOf(g0) + ')');
+  var names = lobby.state().guests.map(function (g) { return g.name; });
+  check(JSON.stringify(names) === JSON.stringify(['g0']), 'R-9 state().guests はゲストのみ (実際=' + JSON.stringify(names) + ')');
+
+  cleanup(lobby, g0);
+});
+
 // ============================================================
 // サマリー
 // ============================================================

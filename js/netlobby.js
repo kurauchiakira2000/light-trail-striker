@@ -49,6 +49,10 @@ LTS.netlobby = (function () {
         var guests = [];
         var error = null;
         var rosterLastKey = {}; // 5-11d-2: ゲストごとに最後に送った名簿のキー(JSON.stringify(names))
+        // 段階6-4a: 部屋の確定状態とゲストごとのスロット情報
+        var confirmed = false; // 部屋確定フラグ（返却時の room.confirmed に反映）
+        var guestSlot = {}; // ゲスト peerId ごとの control/colorIdx/ready
+        var roomLastKey = {}; // ゲストごとに最後に送った room のキー(JSON.stringify)
         var linkHandle = null;
         var peerT = null;
         var join = null;
@@ -189,8 +193,34 @@ LTS.netlobby = (function () {
                     guests.push({ peerId: info.peerId, name: info.name });
                     // 5-11g-2: 受理した時点で控室にいる扱い（予告中に参加したゲストもこれで控室にいる扱いになる）
                     inRoom[info.peerId] = true;
+                    // 段階6-4a: guestSlot の割り当て（control:'arrows'、colorIdx は roomSlots 内の使用済み色を除いた最小の色、ready:false）
+                    var usedColors = {};
+                    var rows = hostRows();
+                    var j = 0;
+                    while (j < rows.length) {
+                        usedColors[rows[j].colorIdx] = true;
+                        j = j + 1;
+                    }
+                    j = 0;
+                    while (j < guests.length) {
+                        var gslot = guestSlot[guests[j].peerId];
+                        if (gslot !== undefined) {
+                            usedColors[gslot.colorIdx] = true;
+                        }
+                        j = j + 1;
+                    }
+                    var ci = 0;
+                    while (ci < C.ROOM_COLOR_COUNT && usedColors[ci]) {
+                        ci = ci + 1;
+                    }
+                    if (ci >= C.ROOM_COLOR_COUNT) {
+                        ci = 0;
+                    }
+                    guestSlot[info.peerId] = { control: 'arrows', colorIdx: ci, ready: false };
                     // 5-11d-2: 受理直後に最新の名簿を全ゲストへ送る（重複送信は sendRosters で抑制）
                     sendRosters();
+                    // 段階6-4a: 部屋情報を全ゲストへ送る（重複送信は sendRooms で抑制）
+                    sendRooms();
                     refreshState();
                     emitChange();
                 }
@@ -338,8 +368,15 @@ LTS.netlobby = (function () {
                 }
             }
             guests = newGuests;
-            // 5-11d-2: 記録は、ゲストが guests から消えたら、削除する（peerId は単調増加で再利用しない）
+            // 段階6-4a: ゲストが 0 人になり確定中なら確定を解除する（emitChange は changed のまとめて行う）
+            if (newGuests.length === 0 && confirmed) {
+                confirmed = false;
+                changed = true;
+            }
+            // 5-11d-2 / 段階6-4a: ゲストが guests から消えたら、rosterLastKey / guestSlot / roomLastKey の記録も削除する（peerId は単調増加で再利用しない）
             var next = {};
+            var nextSlot = {};
+            var nextKey = {};
             var k = 0;
             while (k < newGuests.length) {
                 var pid2 = newGuests[k].peerId;
@@ -347,9 +384,19 @@ LTS.netlobby = (function () {
                 if (prev !== undefined) {
                     next[pid2] = prev;
                 }
+                var prevSlot = guestSlot[pid2];
+                if (prevSlot !== undefined) {
+                    nextSlot[pid2] = prevSlot;
+                }
+                var prevKey = roomLastKey[pid2];
+                if (prevKey !== undefined) {
+                    nextKey[pid2] = prevKey;
+                }
                 k = k + 1;
             }
             rosterLastKey = next;
+            guestSlot = nextSlot;
+            roomLastKey = nextKey;
             // 5-11g-2: guests から消えたゲストの inRoom の記録も削除する（残るゲストの値は保持する）
             var nextInRoom = {};
             var k2 = 0;
@@ -467,6 +514,114 @@ LTS.netlobby = (function () {
             }
             return names;
         }
+        // 段階6-4a: ホストのローカルプレイヤー行を作成する。
+        // getHostSlots を try/catch で呼び、例外・非配列・空配列は既定の 1 行とする。
+        // 配列は長さ 1 以上かつ C.ROOM_MAX_PLAYERS - 1 以下に切り詰めて各要素を整形する。
+        //   name: LTS.netutil.checkName が ok ならそのまま、不正なら hostDisplayName()
+        //   control: /^[A-Za-z0-9_-]{1,16}$/ に合うならそのまま、不正なら 'arrows'
+        //   colorIdx: 0 以上 C.ROOM_COLOR_COUNT 未満の整数で他のホスト行と重複しなければそのまま、
+        //             不正または重複なら未使用の最小の色
+        // 毎回新しいオブジェクトの配列を返す。
+        function hostRows() {
+            var raw;
+            try {
+                raw = opts.getHostSlots !== undefined ? opts.getHostSlots() : undefined;
+            }
+            catch (e) {
+                raw = undefined;
+            }
+            var rows = [];
+            if (Array.isArray(raw)) {
+                var maxLen = C.ROOM_MAX_PLAYERS - 1;
+                var n = raw.length;
+                if (n > maxLen) {
+                    n = maxLen;
+                }
+                var usedColors = {};
+                var i = 0;
+                while (i < n) {
+                    var elem = raw[i];
+                    var name = hostDisplayName();
+                    if (elem !== null && elem !== undefined && typeof elem === 'object' && LTS.netutil && LTS.netutil.checkName) {
+                        var nc = LTS.netutil.checkName(elem.name);
+                        if (nc.ok) {
+                            name = String(elem.name);
+                        }
+                    }
+                    var control = 'arrows';
+                    if (elem !== null && elem !== undefined && typeof elem === 'object' && typeof elem.control === 'string' && /^[A-Za-z0-9_-]{1,16}$/.test(elem.control)) {
+                        control = elem.control;
+                    }
+                    var ci = elem !== null && elem !== undefined && typeof elem === 'object' ? elem.colorIdx : undefined;
+                    var colorIdx;
+                    if (typeof ci === 'number' && isFinite(ci) && Math.floor(ci) === ci && ci >= 0 && ci < C.ROOM_COLOR_COUNT && !usedColors[ci]) {
+                        colorIdx = ci;
+                        usedColors[ci] = true;
+                    }
+                    else {
+                        colorIdx = 0;
+                        while (colorIdx < C.ROOM_COLOR_COUNT && usedColors[colorIdx]) {
+                            colorIdx = colorIdx + 1;
+                        }
+                        if (colorIdx >= C.ROOM_COLOR_COUNT) {
+                            colorIdx = 0;
+                        }
+                        usedColors[colorIdx] = true;
+                    }
+                    rows.push({ name: name, control: control, colorIdx: colorIdx });
+                    i = i + 1;
+                }
+            }
+            if (rows.length === 0) {
+                rows.push({ name: hostDisplayName(), control: 'arrows', colorIdx: 0 });
+            }
+            return rows;
+        }
+        // 段階6-4a: 部屋のスロット配列を作成する。
+        // ホスト行(kind:'host', ready:true) に続き、ゲストを参加順に(kind:'guest')並べる。
+        // ゲストの colorIdx がホスト行や他ゲストと重複する場合は、そのゲストを
+        // 未使用の最小の色に直し、guestSlot も更新する。
+        function roomSlots() {
+            var slots = [];
+            var usedColors = {};
+            var hosts = hostRows();
+            var i = 0;
+            while (i < hosts.length) {
+                var h = hosts[i];
+                slots.push({ name: h.name, kind: 'host', control: h.control, colorIdx: h.colorIdx, ready: true });
+                usedColors[h.colorIdx] = true;
+                i = i + 1;
+            }
+            var g = 0;
+            while (g < guests.length) {
+                var pid = guests[g].peerId;
+                var gs = guestSlot[pid];
+                var control = 'arrows';
+                var colorIdx = 0;
+                var ready = false;
+                if (gs !== undefined) {
+                    control = gs.control;
+                    colorIdx = gs.colorIdx;
+                    ready = gs.ready;
+                }
+                if (typeof colorIdx !== 'number' || !isFinite(colorIdx) || Math.floor(colorIdx) !== colorIdx || colorIdx < 0 || colorIdx >= C.ROOM_COLOR_COUNT || usedColors[colorIdx]) {
+                    colorIdx = 0;
+                    while (colorIdx < C.ROOM_COLOR_COUNT && usedColors[colorIdx]) {
+                        colorIdx = colorIdx + 1;
+                    }
+                    if (colorIdx >= C.ROOM_COLOR_COUNT) {
+                        colorIdx = 0;
+                    }
+                    if (gs !== undefined) {
+                        gs.colorIdx = colorIdx;
+                    }
+                }
+                usedColors[colorIdx] = true;
+                slots.push({ name: guests[g].name, kind: 'guest', control: control, colorIdx: colorIdx, ready: ready });
+                g = g + 1;
+            }
+            return slots;
+        }
         // 5-11d-2: 名簿の送信。status==='open' のときだけ、前回とキーが異なるゲストへ送り、
         // 記録を更新する。5-11d-3: 予告中（status==='starting'）も新規参加ゲストへの送付のため許可する。
         function sendRosters() {
@@ -487,6 +642,40 @@ LTS.netlobby = (function () {
                     }
                     catch (e) { }
                     rosterLastKey[peerId] = key;
+                }
+                g = g + 1;
+            }
+        }
+        // 段階6-4a: 各ゲストへ room メッセージを送信する。
+        // status==='open' / 'starting' かつ peerT があるときだけ送り、
+        // JSON.stringify で作ったキーが前回と同じなら送らない（重複送信抑制）。
+        // slots はコピーを送り、例外は握りつぶす。swapped は付けない（段階6-4b で扱う）。
+        function sendRooms() {
+            if (status !== 'open' && status !== 'starting') {
+                return;
+            }
+            if (!peerT) {
+                return;
+            }
+            var slots = roomSlots();
+            var slotsCopy = slots.slice();
+            // ホスト行は常に先頭にまとまっているため、ホスト行数を数えてゲストの添字を求める
+            var hostCount = 0;
+            while (hostCount < slots.length && slots[hostCount].kind === 'host') {
+                hostCount = hostCount + 1;
+            }
+            var g = 0;
+            while (g < guests.length) {
+                var peerId = guests[g].peerId;
+                var you = hostCount + g;
+                var msg = { type: 'room', confirmed: confirmed, you: you, slots: slotsCopy, pending: [] };
+                var key = JSON.stringify(msg);
+                if (roomLastKey[peerId] !== key) {
+                    try {
+                        peerT.send(peerId, msg);
+                    }
+                    catch (e) { }
+                    roomLastKey[peerId] = key;
                 }
                 g = g + 1;
             }
@@ -618,6 +807,8 @@ LTS.netlobby = (function () {
                 // 5-11d-2: 変化があれば最新の名簿を全ゲストへ送る（重複送信は sendRosters で抑制）。
                 // 5-11d-3: 予告中も新規参加ゲストへの名簿送付のため送る。
                 sendRosters();
+                // 段階6-4a: 部屋情報を全ゲストへ送る（重複送信は sendRooms で抑制）。
+                sendRooms();
                 if (status === 'starting' && pendingSettings !== null) {
                     // 5-11g-2: 離脱で全員が控室になった場合の予告打ち切り
                     maybeCutNotice();
@@ -831,16 +1022,65 @@ LTS.netlobby = (function () {
                 }
                 status = 'open';
                 error = null;
-                syncGuests(); // 切断したゲストを guests から外す
+                syncGuests(); // 切断したゲストを guests から外す（ゲスト0人なら確定も解除する）
+                // 段階6-4a: 全ゲストの ready を false に戻す
+                for (var pid in guestSlot) {
+                    var gs = guestSlot[pid];
+                    if (gs !== undefined) {
+                        gs.ready = false;
+                    }
+                }
                 // 5-11d-2: 名簿送信記録をクリアし、全員に名簿を再送する
                 rosterLastKey = {};
+                // 段階6-4a: room 送信記録もクリアし、最新の部屋情報を再送する
+                roomLastKey = {};
                 // 段階5-12e-1a: 試合前の古い RTT 値をロビーに出さないよう、全ゲストの averager と最終 ack 時刻をリセットする
                 rttAveragers = {};
                 lastAckAt = {};
                 sendRosters();
+                sendRooms();
                 refreshState();
                 emitChange();
                 return true;
+            },
+            // 段階6-4a: 部屋を確定する。open でゲスト 1 人以上のときだけ成功し true を返す。
+            // 既に確定済みなら追加の処理なく true を返す。失敗時は error（'not-open' / 'no-guests'）を設定し false。
+            confirm: function () {
+                if (destroyed || status !== 'open') {
+                    error = 'not-open';
+                    refreshState();
+                    emitChange();
+                    return false;
+                }
+                syncGuests();
+                if (guests.length === 0) {
+                    error = 'no-guests';
+                    refreshState();
+                    emitChange();
+                    return false;
+                }
+                if (confirmed) {
+                    return true;
+                }
+                confirmed = true;
+                error = null;
+                refreshState();
+                emitChange();
+                sendRooms();
+                return true;
+            },
+            // 段階6-4a: 部屋の確定を解除する。確定中のときだけ有効。
+            unconfirm: function () {
+                if (confirmed) {
+                    confirmed = false;
+                    sendRooms();
+                    emitChange();
+                }
+            },
+            // 段階6-4a: 部屋の現在の状態（confirmed と slots のコピー）を返す。
+            // 毎回新しいオブジェクトで、destroyed でも例外を出さない。
+            roomState: function () {
+                return { confirmed: confirmed, slots: roomSlots() };
             },
             roundsPlayed: function () {
                 return roundsPlayed;
@@ -850,6 +1090,10 @@ LTS.netlobby = (function () {
                     return;
                 }
                 destroyed = true;
+                // 段階6-4a: 部屋の確定状態とゲストスロット記録をリセットする
+                confirmed = false;
+                guestSlot = {};
+                roomLastKey = {};
                 // 5-12d-2: シグナリング再接続状態をすべて停止する（destroy 後は reconnect を呼ばない）
                 sigLost = false;
                 sigAttempts = 0;

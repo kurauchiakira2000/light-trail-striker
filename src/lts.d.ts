@@ -217,6 +217,9 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
   interface RoomSlot { name: string; kind: RoomSlotKind; control: string; colorIdx: number; ready: boolean; }
   interface RoomPending { name: string; }
 
+  // 部屋の状態（段階6-4a）。confirmed は確定フラグ、slots はホスト行＋ゲスト行のコピー。
+  interface RoomState { confirmed: boolean; slots: RoomSlot[]; }
+
   // メッセージ(判別共用体)
   type Msg =
     | { type: 'hello'; version: string; name: string }
@@ -789,6 +792,8 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
     random?: () => number;              // 既定 Math.random。部屋 ID 生成用。LTS.rng は使わない
     now?: () => number;                 // 既定 Date.now。netjoin と netsession に渡す
     getHostName?: () => string;         // 5-11d-2: ホスト名の取得。未指定時は常に 'ホスト' を返す
+    // 段階6-4a: ホストのローカルプレイヤー行(1人以上)。未指定時は既定の 1 行を使う。
+    getHostSlots?: () => { name: string; control: string; colorIdx: number }[];
     noticeSec?: number;                 // 5-11d-3: 開始予告秒数（1〜60 の整数。それ以外は既定の 5）
     onChange?: (s: NetHostLobbyState) => void;
     onEvent?: (ev: GameEvent, frame: number) => void;   // netsession.createHost にそのまま渡す（5-10b-3-3d-1）
@@ -821,6 +826,13 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
     startCountdown(): number | null;
     // 試合後も部屋を維持して再開する（status==='playing' のときだけ有効。成功したら true）。
     returnToRoom(): boolean;
+    // 段階6-4a: 部屋を確定する。open でゲスト 1 人以上のときだけ成功し true を返す。
+    // 既に確定済みなら追加の処理なく true を返す。失敗時は error（'not-open' / 'no-guests'）を設定し false。
+    confirm(): boolean;
+    // 段階6-4a: 部屋の確定を解除する。確定中のときだけ有効。
+    unconfirm(): void;
+    // 段階6-4a: 部屋の現在の状態（confirmed と slots のコピー）を返す。毎回新しいオブジェクトで、destroyed でも例外を出さない。
+    roomState(): RoomState;
     // 開始した試合の数（start() が成功して 'playing' に入るたびに +1）。
     roundsPlayed(): number;
     destroy(): void;
