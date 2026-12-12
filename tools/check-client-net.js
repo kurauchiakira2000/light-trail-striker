@@ -1287,6 +1287,219 @@ function makeHandSync(env) {
 
   ok(cChecks > 0, '(C) keepAlive ack/hostRtt グループで check が呼ばれた (count=' + cChecks + ')');
 }
+// ---- (F) room / readyCheck ロビーメッセージ（段階6-3）----
+{
+  var fChecks = 0;
+  function fCheck(cond, msg) { check(cond, msg); fChecks++; }
+
+  function makeFClient(onLobbyMsg) {
+    var hub = LTS.transport.createLoopbackHub();
+    var conn = hub.connect();
+    var client = LTS.client.create({
+      transport: conn.transport,
+      sendAck: false,
+      extrapolate: false,
+      onLobbyMessage: onLobbyMsg
+    });
+    client.yourIds = [0];
+    return { hub: hub, conn: conn, client: client };
+  }
+
+  // (F-1) room: init 前でも届く、slots/pending はコピー、swapped あり
+  {
+    var received = null;
+    var hub = LTS.transport.createLoopbackHub();
+    var conn = hub.connect();
+    var innerTransport = conn.transport;
+    var clientHandler = null;
+    var clientTransport = {
+      send: function (msg) { innerTransport.send(msg); },
+      onMessage: function (cb) { clientHandler = cb; innerTransport.onMessage(cb); },
+      onClose: function (cb) { innerTransport.onClose(cb); }
+    };
+    var client = LTS.client.create({
+      transport: clientTransport,
+      sendAck: false,
+      extrapolate: false,
+      onLobbyMessage: function (msg) { received = msg; }
+    });
+    client.yourIds = [0];
+    var roomMsg = {
+      type: 'room', confirmed: true, you: 0,
+      slots: [
+        { name: 'ホスト', kind: 'host', control: 'arrows', colorIdx: 0, ready: true },
+        { name: 'ゲスト', kind: 'guest', control: 'arrows', colorIdx: 1, ready: false }
+      ],
+      pending: [{ name: '待機1' }, { name: '待機2' }],
+      swapped: true
+    };
+    // ハブの JSON コピーを介さず msg 自体をクライアントの受信ハンドラへ直接届け、
+    // client 側が slots/pending をコピーせず参照を渡していないことを検証する
+    clientHandler(roomMsg);
+    fCheck(received !== null && received.type === 'room', '(F-1) room 受信 (type=' + (received ? received.type : 'なし') + ')');
+    fCheck(received && received.confirmed === true && received.you === 0, '(F-1) confirmed/you 一致');
+    fCheck(received && JSON.stringify(received.slots) === JSON.stringify(roomMsg.slots), '(F-1) slots 中身一致');
+    fCheck(received && JSON.stringify(received.pending) === JSON.stringify(roomMsg.pending), '(F-1) pending 中身一致');
+    fCheck(received && received.swapped === true, '(F-1) swapped=true');
+    roomMsg.slots[0].name = '変更後';
+    roomMsg.pending[0].name = '変更後';
+    fCheck(received && received.slots[0].name === 'ホスト', '(F-1) slots はコピー（元の書き換えに影響されない）');
+    fCheck(received && received.pending[0].name === '待機1', '(F-1) pending はコピー（元の書き換えに影響されない）');
+    fCheck(client.inited === false, '(F-1) init 前でも届く (inited=' + client.inited + ')');
+    fCheck(client.rejectedMsgs === 0, '(F-1) rejectedMsgs===0 (実際=' + client.rejectedMsgs + ')');
+    fCheck(client.linkState === 'ok', '(F-1) linkState 変わらず ok (実際=' + client.linkState + ')');
+    fCheck(client.cycle === 0, '(F-1) cycle 変わらず 0 (実際=' + client.cycle + ')');
+  }
+  // (F-2) room: swapped なし → キー自体を付けない
+  {
+    var received = null;
+    var env = makeFClient(function (msg) { received = msg; });
+    var roomMsg = { type: 'room', confirmed: false, you: -1,
+      slots: [{ name: 'A', kind: 'cpu', control: 'arrows', colorIdx: 2, ready: true }],
+      pending: []
+    };
+    env.hub.host.send(env.conn.peerId, roomMsg);
+    env.hub.pump();
+    fCheck(received && received.swapped === undefined, '(F-2) swapped なし → 値は undefined');
+    fCheck(received && Object.keys(received).join(',') === 'type,confirmed,you,slots,pending', '(F-2) swapped キーなし (実際=' + Object.keys(received).join(',') + ')');
+    fCheck(env.client.rejectedMsgs === 0, '(F-2) rejectedMsgs===0 (実際=' + env.client.rejectedMsgs + ')');
+  }
+
+  // (F-3) room: init 後（試合中）でも view / cycle / linkState / rejectedMsgs 変わらない
+  {
+    var received = null;
+    var env = makeFClient(function (msg) { received = msg; });
+    env.hub.host.send(env.conn.peerId, {
+      type: 'init', version: '1.0.0',
+      players: [{ id: 0, name: 'CPU-1', colorIdx: 0, color: '#FF0055', isHuman: false }],
+      yourIds: [0], showPersonality: false
+    });
+    env.hub.pump();
+    fCheck(env.client.inited === true, '(F-3) init 受信');
+    var frameBefore = env.client.view.frame;
+    var cycleBefore = env.client.cycle;
+    var rejectedBefore = env.client.rejectedMsgs;
+    env.hub.host.send(env.conn.peerId, {
+      type: 'room', confirmed: true, you: 0,
+      slots: [{ name: 'A', kind: 'host', control: 'arrows', colorIdx: 0, ready: true }],
+      pending: []
+    });
+    env.hub.pump();
+    fCheck(received && received.type === 'room', '(F-3) 試合中も room 届く');
+    fCheck(env.client.view.frame === frameBefore, '(F-3) view.frame 変わらず (実際=' + env.client.view.frame + ')');
+    fCheck(env.client.cycle === cycleBefore, '(F-3) cycle 変わらず (実際=' + env.client.cycle + ')');
+    fCheck(env.client.rejectedMsgs === rejectedBefore, '(F-3) rejectedMsgs 変わらず (実際=' + env.client.rejectedMsgs + ')');
+    fCheck(env.client.linkState === 'ok', '(F-3) linkState 変わらず (実際=' + env.client.linkState + ')');
+  }
+  // (F-4) readyCheck: init 前後どちらでも届く
+  {
+    // init 前
+    {
+      var received = null;
+      var env = makeFClient(function (msg) { received = msg; });
+      env.hub.host.send(env.conn.peerId, { type: 'readyCheck', matchId: 'match-abc' });
+      env.hub.pump();
+      fCheck(received && received.type === 'readyCheck' && received.matchId === 'match-abc', '(F-4a) readyCheck init 前 (実際=' + JSON.stringify(received) + ')');
+      fCheck(env.client.rejectedMsgs === 0, '(F-4a) rejectedMsgs===0');
+    }
+    // init 後
+    {
+      var received = null;
+      var env = makeFClient(function (msg) { received = msg; });
+      env.hub.host.send(env.conn.peerId, {
+        type: 'init', version: '1.0.0',
+        players: [{ id: 0, name: 'CPU-1', colorIdx: 0, color: '#FF0055', isHuman: false }],
+        yourIds: [0], showPersonality: false
+      });
+      env.hub.pump();
+      env.hub.host.send(env.conn.peerId, { type: 'readyCheck', matchId: 'match-xyz' });
+      env.hub.pump();
+      fCheck(received && received.type === 'readyCheck' && received.matchId === 'match-xyz', '(F-4b) readyCheck init 後 (実際=' + JSON.stringify(received) + ')');
+      fCheck(env.client.rejectedMsgs === 0, '(F-4b) rejectedMsgs===0');
+    }
+  }
+
+  // (F-5) 不正 room (you >= slots.length): checkDown で拒否、onLobbyMessage 未呼出、rejectedMsgs +1
+  {
+    var received = null;
+    var env = makeFClient(function (msg) { received = msg; });
+    var badRoom = {
+      type: 'room', confirmed: true, you: 5,
+      slots: [{ name: 'A', kind: 'host', control: 'arrows', colorIdx: 0, ready: true }],
+      pending: []
+    };
+    env.hub.host.send(env.conn.peerId, badRoom);
+    env.hub.pump();
+    fCheck(received === null, '(F-5) 不正 room で onLobbyMessage 未呼出 (実際=' + JSON.stringify(received) + ')');
+    fCheck(env.client.rejectedMsgs === 1, '(F-5) rejectedMsgs===1 (実際=' + env.client.rejectedMsgs + ')');
+    fCheck(env.client.linkState === 'ok', '(F-5) linkState 変わらず ok');
+  }
+  // (F-6) onLobbyMessage 例外: rejectedMsgs 増えず、次のメッセージが処理される
+  {
+    var cbCalled = 0;
+    var env = makeFClient(function (msg) { cbCalled++; throw new Error('cb error'); });
+    env.hub.host.send(env.conn.peerId, {
+      type: 'room', confirmed: true, you: 0,
+      slots: [{ name: 'A', kind: 'host', control: 'arrows', colorIdx: 0, ready: true }],
+      pending: []
+    });
+    env.hub.pump();
+    fCheck(cbCalled === 1, '(F-6) コールバック呼ばれた (count=' + cbCalled + ')');
+    fCheck(env.client.rejectedMsgs === 0, '(F-6) 1例外後も rejectedMsgs===0 (実際=' + env.client.rejectedMsgs + ')');
+    env.hub.host.send(env.conn.peerId, { type: 'roster', names: ['x'] });
+    env.hub.pump();
+    fCheck(cbCalled === 2, '(F-6) 次のメッセージも処理される (count=' + cbCalled + ')');
+    fCheck(env.client.rejectedMsgs === 0, '(F-6) 2例外後も rejectedMsgs===0 (実際=' + env.client.rejectedMsgs + ')');
+  }
+
+  // (F-7) onLobbyMessage 未指定: room / readyCheck で例外が出ない
+  {
+    var hub = LTS.transport.createLoopbackHub();
+    var conn = hub.connect();
+    var client = LTS.client.create({ transport: conn.transport, sendAck: false, extrapolate: false });
+    client.yourIds = [0];
+    hub.host.send(conn.peerId, { type: 'room', confirmed: true, you: 0,
+      slots: [{ name: 'A', kind: 'host', control: 'arrows', colorIdx: 0, ready: true }],
+      pending: [], swapped: true });
+    hub.host.send(conn.peerId, { type: 'readyCheck', matchId: 'm' });
+    hub.pump();
+    fCheck(client.rejectedMsgs === 0, '(F-7) onLobbyMessage未指定 rejectedMsgs===0 (実際=' + client.rejectedMsgs + ')');
+    fCheck(client.inited === false, '(F-7) inited===false');
+  }
+
+  // (F-8) room は lastAnyAt を更新しない: lobbyWatch の hostDead 判定に影響しない
+  {
+    var clk = { v: 250000 };
+    var hub = LTS.transport.createLoopbackHub();
+    var conn = hub.connect();
+    var client = LTS.client.create({
+      transport: conn.transport,
+      sendAck: false,
+      extrapolate: false,
+      now: function () { return clk.v; },
+      onLobbyMessage: function () {},
+      onLinkChange: function () {},
+      onHostLost: function () {},
+      onKickedMatchEnd: function () {},
+      lobbyWatch: true
+    });
+    client.yourIds = [0];
+    clk.v = 254000;
+    hub.host.send(conn.peerId, { type: 'room', confirmed: true, you: 0,
+      slots: [{ name: 'A', kind: 'host', control: 'arrows', colorIdx: 0, ready: true }],
+      pending: [] });
+    hub.pump();
+    client.tick();
+    hub.pump();
+    fCheck(client.linkState === 'ok', '(F-8) room 受信後 4秒 linkState=ok (実際=' + client.linkState + ')');
+    clk.v = 260000;
+    client.tick();
+    hub.pump();
+    fCheck(client.linkState === 'hostDead', '(F-8) 作成から10秒 linkState=hostDead（room は lastAnyAt 未更新） (実際=' + client.linkState + ')');
+  }
+
+  ok(fChecks > 0, '(F) room / readyCheck グループで check が呼ばれた (count=' + fChecks + ')');
+}
 console.log('検証項目数=' + checks + ' 違反=' + violations);
 if (violations === 0) {
   console.log('✔ クライアント拡張OK');

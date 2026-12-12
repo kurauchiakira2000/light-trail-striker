@@ -295,8 +295,15 @@ LTS.netsession = (function () {
                 }
                 client = LTS.client.create(clientOpts);
                 // status は 'waiting'（client 作成済み・init 未受信）
+                var joinOk = { ok: true };
+                if (typeof r.name === 'string') {
+                    joinOk.name = r.name;
+                }
+                if (r.pending === true) {
+                    joinOk.pending = true;
+                }
                 try {
-                    opts.onJoinResult({ ok: true });
+                    opts.onJoinResult(joinOk);
                 }
                 catch (e) { }
             }

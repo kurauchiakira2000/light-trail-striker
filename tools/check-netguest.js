@@ -785,6 +785,142 @@ countGroup('N-2 ロビーメッセージ destroy 後 roster', function () {
 });
 
 // ============================================================
+// N-3 welcome の name/pending を onJoinResult に引き継ぎ（段階6-3）
+// ============================================================
+countGroup('N-3 welcome name/pending 引き継ぎ', function () {
+  LTS.rng.setSource(mulberry32(4 * 100 + 3));
+
+  // ---- N-3a: welcome{name:'ゲスト2'} ----
+  (function () {
+    var ml = createMemLink();
+    var peerT = LTS.peertransport.createHostTransport({ host: ml.host, firstPeerId: 100 });
+    var clk = { v: 250000 };  // 偽時計は 250000 始点
+    var join = LTS.netjoin.createHost({
+      transport: peerT,
+      version: C.GAME_VERSION,
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      kick: function (peerId) { peerT.closePeer(peerId); },
+      onAccept: function () {},
+      onLeave: function () {}
+    });
+    var conn = ml.connect();
+    var transport = LTS.peertransport.createClientTransport({ conn: conn });
+    var joinResults = [];
+    var guest = LTS.netsession.createGuest({
+      transport: transport,
+      name: 'g0',
+      version: C.GAME_VERSION,
+      now: function () { return clk.v; },
+      onJoinResult: function (r) { joinResults.push(r); },
+      onEvent: function () {}, onLinkChange: function () {}, onHostLost: function () {}
+    });
+    ml.clientEnd(0).emitData(JSON.stringify({ type: 'welcome', name: 'ゲスト2' }));
+    var r0 = joinResults[0];
+    check(joinResults.length === 1, 'N-3a joinResults 長 1 (実際=' + joinResults.length + '件)');
+    check(joinResults.length > 0, 'N-3a 空振り防止(joinResults)');
+    check(r0 && r0.ok === true && r0.name === 'ゲスト2' && r0.pending === undefined, 'N-3a onJoinResult {ok:true,name:\"ゲスト2\"} (実際=' + JSON.stringify(r0) + ')');
+    check(guest.status() === 'waiting', 'N-3a status waiting (実際=' + guest.status() + ')');
+    check(guest.client() !== null, 'N-3a client 非 null');
+    check(guest.client().inited === false, 'N-3a inited===false');
+    guest.destroy();
+  })();
+
+  // ---- N-3b: welcome{pending:true,name:'abc'}、その後 room が onLobbyMessage に届く ----
+  (function () {
+    var ml = createMemLink();
+    var peerT = LTS.peertransport.createHostTransport({ host: ml.host, firstPeerId: 100 });
+    var clk = { v: 250000 };
+    var join = LTS.netjoin.createHost({
+      transport: peerT,
+      version: C.GAME_VERSION,
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      kick: function (peerId) { peerT.closePeer(peerId); },
+      onAccept: function () {},
+      onLeave: function () {}
+    });
+    var conn = ml.connect();
+    var transport = LTS.peertransport.createClientTransport({ conn: conn });
+    var joinResults = [];
+    var lobbyMsgs = [];
+    var roomMsg = { type: 'room', confirmed: true, you: 0,
+      slots: [{ name: 'ホスト', kind: 'host', control: 'arrows', colorIdx: 0, ready: true }],
+      pending: [{ name: '待機' }],
+      swapped: true };
+    var guest = LTS.netsession.createGuest({
+      transport: transport,
+      name: 'g0',
+      version: C.GAME_VERSION,
+      now: function () { return clk.v; },
+      onJoinResult: function (r) { joinResults.push(r); },
+      onLobbyMessage: function (msg) { lobbyMsgs.push(msg); },
+      onEvent: function () {}, onLinkChange: function () {}, onHostLost: function () {}
+    });
+    ml.clientEnd(0).emitData(JSON.stringify({ type: 'welcome', pending: true, name: 'abc' }));
+    var r0 = joinResults[0];
+    check(joinResults.length === 1, 'N-3b joinResults 長 1 (実際=' + joinResults.length + '件)');
+    check(joinResults.length > 0, 'N-3b 空振り防止(joinResults)');
+    check(r0 && r0.ok === true && r0.pending === true && r0.name === 'abc', 'N-3b onJoinResult {ok:true,pending:true,name:\"abc\"} (実際=' + JSON.stringify(r0) + ')');
+    check(guest.status() === 'waiting', 'N-3b status waiting (実際=' + guest.status() + ')');
+    check(guest.client() !== null, 'N-3b client 非 null');
+    ml.clientEnd(0).emitData(JSON.stringify(roomMsg));
+    ml.pump();
+    check(lobbyMsgs.length === 1, 'N-3b onLobbyMessage 1回 (実際=' + lobbyMsgs.length + '回)');
+    check(lobbyMsgs.length > 0, 'N-3b 空振り防止(lobbyMsgs)');
+    var lm0 = lobbyMsgs[0];
+    check(lm0 && lm0.type === 'room' && lm0.confirmed === true && lm0.you === 0, 'N-3b room confirmed/you (実際=' + JSON.stringify(lm0) + ')');
+    check(lm0 && JSON.stringify(lm0.slots) === JSON.stringify(roomMsg.slots), 'N-3b slots 中身一致');
+    check(lm0 && JSON.stringify(lm0.pending) === JSON.stringify(roomMsg.pending), 'N-3b pending 中身一致');
+    check(lm0 && lm0.swapped === true, 'N-3b swapped=true キーあり');
+    roomMsg.slots[0].name = '変更後';
+    roomMsg.pending[0].name = '変更後';
+    check(lm0 && lm0.slots[0].name === 'ホスト', 'N-3b slots はコピー（元の書き換えに影響されない）');
+    check(lm0 && lm0.pending[0].name === '待機', 'N-3b pending はコピー（元の書き換えに影響されない）');
+    guest.destroy();
+  })();
+// ---- N-3c: 通常 welcome{} → onJoinResult に渡る値のキーは ['ok'] のみ ----
+(function () {
+  var ml = createMemLink();
+  var peerT = LTS.peertransport.createHostTransport({ host: ml.host, firstPeerId: 100 });
+  var clk = { v: 250000 };
+  var join = LTS.netjoin.createHost({
+    transport: peerT,
+    version: C.GAME_VERSION,
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    kick: function (peerId) { peerT.closePeer(peerId); },
+    onAccept: function () {},
+    onLeave: function () {}
+  });
+  var conn = ml.connect();
+  var transport = LTS.peertransport.createClientTransport({ conn: conn });
+  var joinResults = [];
+  var guest = LTS.netsession.createGuest({
+    transport: transport,
+    name: 'g0',
+    version: C.GAME_VERSION,
+    now: function () { return clk.v; },
+    onJoinResult: function (r) { joinResults.push(r); },
+    onEvent: function () {}, onLinkChange: function () {}, onHostLost: function () {}
+  });
+  function stepN() {
+    ml.pump();
+    join.tick();
+    guest.tick();
+    ml.pump();
+    clk.v += 33;
+  }
+  for (var i = 0; i < 10; i++) stepN();
+  check(joinResults.length === 1, 'N-3c joinResults 長 1 (実際=' + joinResults.length + '件)');
+  check(joinResults.length > 0, 'N-3c 空振り防止(joinResults)');
+  var r0 = joinResults[0];
+  check(r0 && r0.ok === true && Object.keys(r0).join(',') === 'ok', 'N-3c onJoinResult キーが [ok] のみ (実際=' + JSON.stringify(r0) + ')');
+  check(guest.status() === 'waiting', 'N-3c status waiting (実際=' + guest.status() + ')');
+  guest.destroy();
+})();
+  });
+// ============================================================
 // サマリー
 // ============================================================
 console.log('検証項目数=' + checked + ' 違反=' + violations);

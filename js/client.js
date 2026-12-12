@@ -189,12 +189,43 @@ LTS.client = (function () {
                     client.rejectedMsgs++;
                     return;
                 }
-                // ロビーメッセージ（startNotice / roster）：init 前でも届き、リンク状態や時刻には触らない
-                if (msg.type === 'startNotice' || msg.type === 'roster') {
+                // ロビーメッセージ（startNotice / roster / room / readyCheck）：init 前でも届き、リンク状態や時刻には触らない
+                if (msg.type === 'startNotice' || msg.type === 'roster' || msg.type === 'room' || msg.type === 'readyCheck') {
                     if (opts.onLobbyMessage) {
                         try {
                             if (msg.type === 'roster') {
                                 opts.onLobbyMessage({ type: 'roster', names: msg.names.slice() });
+                            }
+                            else if (msg.type === 'room') {
+                                // slots/pending はコピーを新規オブジェクトに作って渡す（参照共有を避ける）。
+                                // swapped は undefined のときはキー自体を付けない。
+                                var outSlots = [];
+                                var si = 0;
+                                while (si < msg.slots.length) {
+                                    var slot = msg.slots[si];
+                                    outSlots.push({ name: slot.name, kind: slot.kind, control: slot.control, colorIdx: slot.colorIdx, ready: slot.ready });
+                                    si++;
+                                }
+                                var outPending = [];
+                                var pi = 0;
+                                while (pi < msg.pending.length) {
+                                    outPending.push({ name: msg.pending[pi].name });
+                                    pi++;
+                                }
+                                var roomOut = {
+                                    type: 'room',
+                                    confirmed: msg.confirmed,
+                                    you: msg.you,
+                                    slots: outSlots,
+                                    pending: outPending
+                                };
+                                if (msg.swapped !== undefined) {
+                                    roomOut.swapped = msg.swapped;
+                                }
+                                opts.onLobbyMessage(roomOut);
+                            }
+                            else if (msg.type === 'readyCheck') {
+                                opts.onLobbyMessage({ type: 'readyCheck', matchId: msg.matchId });
                             }
                             else {
                                 opts.onLobbyMessage(msg);

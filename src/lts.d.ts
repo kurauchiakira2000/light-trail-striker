@@ -239,6 +239,13 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     | { type: 'roomSet'; control?: string; colorIdx?: number }
     | { type: 'room'; confirmed: boolean; you: number; slots: RoomSlot[]; pending: RoomPending[]; swapped?: boolean };
 
+  // ロビーメッセージ（startNotice / roster / room / readyCheck）。onLobbyMessage の引数型（段階6-3）。
+  type LobbyMessage =
+    | { type: 'startNotice'; sec: number }
+    | { type: 'roster'; names: string[] }
+    | { type: 'room'; confirmed: boolean; you: number; slots: RoomSlot[]; pending: RoomPending[]; swapped?: boolean }
+    | { type: 'readyCheck'; matchId: string };
+
   // audio.js: Web Audio API によるサウンド生成
   interface Audio {
     init(): void;
@@ -567,7 +574,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     onLinkChange?: (state: LinkState) => void;           // linkState 遷移時通知
     onKickedMatchEnd?: () => void;                       // キック中に ended の sync を受信した際に1回通知
     onHostLost?: () => void;                             // hostDead 遷移時に1回通知
-    onLobbyMessage?: (msg: { type: 'startNotice'; sec: number } | { type: 'roster'; names: string[] }) => void;  // ロビーメッセージ（startNotice / roster）の受信通知
+    onLobbyMessage?: (msg: LobbyMessage) => void;  // ロビーメッセージ（startNotice / roster / room / readyCheck）の受信通知
     now?: () => number;                                  // 時計(ms)。省略時は tick 数由来(tickCount*1000/FPS)。ゲスト端末では performance.now を注入する
     lobbyWatch?: boolean;                                // true のとき、init 前と試合終了後も、無音（keepAlive 含む）が LOBBY_HOST_DEAD_SEC 続いたら hostDead にする。ホスト端末自身のクライアントでは false（既定）
   }
@@ -759,7 +766,7 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
     onLinkChange?: (state: LinkState) => void;
     onKickedMatchEnd?: () => void;
     onHostLost?: () => void;
-    onLobbyMessage?: (msg: { type: 'startNotice'; sec: number } | { type: 'roster'; names: string[] }) => void;  // ロビーメッセージ（startNotice / roster）の受信通知
+    onLobbyMessage?: (msg: LobbyMessage) => void;  // ロビーメッセージ（startNotice / roster / room / readyCheck）の受信通知
   }
   interface NetGuestSession {
     status(): GuestSessionStatus;                // joining: welcome 待ち / waiting: client 作成済みで init 待ち / playing: init 受信済み / failed: join 失敗 / destroyed

@@ -274,7 +274,7 @@ LTS.netsession = (function () {
           ? function (): void { if (!destroyed) { var f = onHostLostCb; if (f) f(); } }
           : undefined;
         var wrappedOnLobbyMessage = onLobbyMessageCb !== undefined
-          ? function (msg: { type: 'startNotice'; sec: number } | { type: 'roster'; names: string[] }): void { if (!destroyed) { var f = onLobbyMessageCb; if (f) f(msg); } }
+          ? function (msg: LTS.LobbyMessage): void { if (!destroyed) { var f = onLobbyMessageCb; if (f) f(msg); } }
           : undefined;
 
         var clientOpts: LTS.ClientOptions = {
@@ -294,7 +294,10 @@ LTS.netsession = (function () {
         client = LTS.client.create(clientOpts);
 
         // status は 'waiting'（client 作成済み・init 未受信）
-        try { opts.onJoinResult({ ok: true }); } catch (e) {}
+        var joinOk: LTS.JoinResult = { ok: true };
+        if (typeof r.name === 'string') { joinOk.name = r.name; }
+        if (r.pending === true) { joinOk.pending = true; }
+        try { opts.onJoinResult(joinOk); } catch (e) {}
       } else {
         failed = true;
         try { opts.onJoinResult(r); } catch (e) {}
