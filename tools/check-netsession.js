@@ -1162,6 +1162,8 @@ countGroup('N-9 ゲスト notifyInRoom（段階5-11g-1c）', function () {
 // N-10 autopilot ゲスト（段階6-4c）
 // ============================================================
 countGroup('N-10 autopilot ゲスト', function () {
+  var before = checked;
+
   // N-10a autopilot:true ゲストは remote.has=false、通常ゲストは true、ack を送ってもキックされない
   (function () {
     LTS.rng.setSource(mulberry32(250000));
@@ -1169,17 +1171,20 @@ countGroup('N-10 autopilot ゲスト', function () {
     var ml = createMemLink();
     var peerT = LTS.peertransport.createHostTransport({ host: ml.host, firstPeerId: 100 });
     var settings = makeSettings(3);
+    var C = LTS.config;
 
-    ml.connect(); ml.connect();
+    // ゲスト client を peers を作る接続そのものにつなぐ（ml.connect() の戻り conn を使い回す）
+    var conns = [];
+    conns.push(ml.connect());
+    conns.push(ml.connect());
     ml.pump();
     var peers = peerT.peers();
     check(peers.length === 2, 'N-10a peers 2件 (実際=' + peers.length + ')');
 
-    // ゲストクライアント（ack を返すため）
     var guestClients = [];
     var g = 0;
     while (g < peers.length) {
-      var conn = ml.connect();
+      var conn = conns[g];
       var transport = LTS.peertransport.createClientTransport({ conn: conn });
       var client = LTS.client.create({
         transport: transport,
@@ -1187,7 +1192,7 @@ countGroup('N-10 autopilot ゲスト', function () {
         extrapolate: false,
         now: function () { return clk.v; }
       });
-      guestClients.push({ conn: conn, transport: transport, client: client });
+      guestClients.push({ transport: transport, client: client });
       g++;
     }
     ml.pump();
@@ -1206,7 +1211,7 @@ countGroup('N-10 autopilot ゲスト', function () {
     });
     ml.pump();
 
-    // init 待ち
+    // init を受信するまで進める
     var waited = 0;
     while (!sess.client.inited && waited < 100) {
       ml.pump();
@@ -1223,16 +1228,35 @@ countGroup('N-10 autopilot ゲスト', function () {
     }
     check(sess.client.inited, 'N-10a init 受信 (inited=' + sess.client.inited + ')');
 
-    // autopilot ゲストのプレイヤー id=1 は remote.has=false
-    check(sess.host.remote.has(1) === false, 'N-10a autopilot ゲスト remote.has(1)===false (実際=' + sess.host.remote.has(1) + ')');
-    // 通常ゲストのプレイヤー id=2 は remote.has=true
-    check(sess.host.remote.has(2) === true, 'N-10a 通常ゲスト remote.has(2)===true (実際=' + sess.host.remote.has(2) + ')');
-    // ホスト自身 id=0 は remote.has=false
-    check(sess.host.remote.has(0) === false, 'N-10a ホスト remote.has(0)===false');
+    // 両ゲストの client.inited===true
+    g = 0;
+    while (g < guestClients.length) {
+      check(guestClients[g].client.inited === true, 'N-10a ゲスト' + g + ' client.inited===true (実際=' + guestClients[g].client.inited + ')');
+      g++;
+    }
 
-    // 数十 tick 進行（ゲストも ack を送る）
+    // state.phase==='playing' になるまで進める
+    waited = 0;
+    while (sess.state.phase !== 'playing' && waited < 500) {
+      ml.frameTick();
+      ml.pump();
+      sess.tick();
+      clk.v = clk.v + 33;
+      ml.pump();
+      g = 0;
+      while (g < guestClients.length) {
+        guestClients[g].client.tick();
+        ml.pump();
+        g++;
+      }
+      waited++;
+    }
+    check(sess.state.phase === 'playing', 'N-10a phase===playing (実際=' + sess.state.phase + ')');
+
+    // そこからさらに C.KICK_SEC*C.FPS の 2 倍の tick を進める
+    var extra = C.KICK_SEC * C.FPS * 2;
     var f = 0;
-    while (f < 80) {
+    while (f < extra) {
       ml.frameTick();
       ml.pump();
       sess.tick();
@@ -1247,9 +1271,12 @@ countGroup('N-10 autopilot ゲスト', function () {
       f++;
     }
 
-    // autopilot ゲストも ack を送っていればキックされない
-    check(sess.host.stats.kicks === 0, 'N-10a autopilot ゲストもキックされない (kicks=' + sess.host.stats.kicks + ')');
-    check(sess.host.stats.kicks === 0, 'N-10a 空振り防止(kicks)');
+    // 検証
+    check(sess.host.stats.syncOkAccepted > 0, 'N-10a host.stats.syncOkAccepted>0 (実際=' + sess.host.stats.syncOkAccepted + ')');
+    check(sess.host.peerAckCycle(peers[0]) > 0, 'N-10a autopilot ゲスト peerAckCycle>0 (実際=' + sess.host.peerAckCycle(peers[0]) + ')');
+    check(sess.host.stats.kicks === 0, 'N-10a host.stats.kicks===0 (実際=' + sess.host.stats.kicks + ')');
+    check(sess.host.remote.has(1) === false, 'N-10a autopilot ゲスト remote.has(1)===false (実際=' + sess.host.remote.has(1) + ')');
+    check(sess.host.remote.has(2) === true, 'N-10a 通常ゲスト remote.has(2)===true (実際=' + sess.host.remote.has(2) + ')');
 
     sess.destroy();
   })();
@@ -1262,14 +1289,18 @@ countGroup('N-10 autopilot ゲスト', function () {
     var peerT = LTS.peertransport.createHostTransport({ host: ml.host, firstPeerId: 100 });
     var settings = makeSettings(3);
 
-    ml.connect(); ml.connect();
+    // N-10a と同様に、ml.connect() の戻り conn を client に使い回す
+    var conns = [];
+    conns.push(ml.connect());
+    conns.push(ml.connect());
     ml.pump();
     var peers = peerT.peers();
+    check(peers.length === 2, 'N-10b peers 2件 (実際=' + peers.length + ')');
 
     var guestClients = [];
     var g = 0;
     while (g < peers.length) {
-      var conn = ml.connect();
+      var conn = conns[g];
       var transport = LTS.peertransport.createClientTransport({ conn: conn });
       var client = LTS.client.create({
         transport: transport,
@@ -1277,7 +1308,7 @@ countGroup('N-10 autopilot ゲスト', function () {
         extrapolate: false,
         now: function () { return clk.v; }
       });
-      guestClients.push({ conn: conn, transport: transport, client: client });
+      guestClients.push({ transport: transport, client: client });
       g++;
     }
     ml.pump();
@@ -1317,6 +1348,115 @@ countGroup('N-10 autopilot ゲスト', function () {
 
     sess.destroy();
   })();
+
+  // 負の対照: autopilot ゲストの client を sendAck:false にすると、playing 後に kicks===1 になる
+  (function () {
+    LTS.rng.setSource(mulberry32(250002));
+    var clk = { v: 250000 };
+    var ml = createMemLink();
+    var peerT = LTS.peertransport.createHostTransport({ host: ml.host, firstPeerId: 100 });
+    var settings = makeSettings(3);
+    var C = LTS.config;
+
+    var conns = [];
+    conns.push(ml.connect());
+    conns.push(ml.connect());
+    ml.pump();
+    var peers = peerT.peers();
+    check(peers.length === 2, 'N-10 負の対照 peers 2件 (実際=' + peers.length + ')');
+
+    var guestClients = [];
+    var g = 0;
+    while (g < peers.length) {
+      var conn = conns[g];
+      var transport = LTS.peertransport.createClientTransport({ conn: conn });
+      var client = LTS.client.create({
+        transport: transport,
+        // ゲスト0(autopilot)のみ ack を送らない
+        sendAck: g === 0 ? false : true,
+        extrapolate: false,
+        now: function () { return clk.v; }
+      });
+      guestClients.push({ transport: transport, client: client });
+      g++;
+    }
+    ml.pump();
+
+    var sess = LTS.netsession.createHost({
+      settings: settings,
+      peerTransport: peerT,
+      guests: [
+        { peerId: peers[0], yourIds: [1], autopilot: true },
+        { peerId: peers[1], yourIds: [2] }
+      ],
+      onEvent: function () {},
+      onKick: function () {},
+      syncMode: 'strict',
+      now: function () { return clk.v; }
+    });
+    ml.pump();
+
+    var waited = 0;
+    while (!sess.client.inited && waited < 100) {
+      ml.pump();
+      sess.tick();
+      clk.v = clk.v + 33;
+      ml.pump();
+      g = 0;
+      while (g < guestClients.length) {
+        guestClients[g].client.tick();
+        ml.pump();
+        g++;
+      }
+      waited++;
+    }
+    check(sess.client.inited, 'N-10 負の対照 init 受信 (inited=' + sess.client.inited + ')');
+
+    waited = 0;
+    while (sess.state.phase !== 'playing' && waited < 500) {
+      ml.frameTick();
+      ml.pump();
+      sess.tick();
+      clk.v = clk.v + 33;
+      ml.pump();
+      g = 0;
+      while (g < guestClients.length) {
+        guestClients[g].client.tick();
+        ml.pump();
+        g++;
+      }
+      waited++;
+    }
+    check(sess.state.phase === 'playing', 'N-10 負の対照 phase===playing (実際=' + sess.state.phase + ')');
+
+    // playing 開始後、autopilot ゲスト（sendAck:false）の lastAckTick は playing 開始で初期化され、
+    // KICK_SEC*FPS tick 後（iteration 61）にキックされる。通常ゲストは ack を送るが厳密待機で同期が止まり、
+    // そのキックウィンドウは iteration 62 以降。extra=KICK_SEC*FPS+2 で autopilot ゲストのみ
+    // キックされ kicks===1 となる（kick 検証が実際に機能する証拠）。
+    var extra = C.KICK_SEC * C.FPS + 2;
+    var f = 0;
+    while (f < extra) {
+      ml.frameTick();
+      ml.pump();
+      sess.tick();
+      clk.v = clk.v + 33;
+      ml.pump();
+      g = 0;
+      while (g < guestClients.length) {
+        guestClients[g].client.tick();
+        ml.pump();
+        g++;
+      }
+      f++;
+    }
+
+    check(sess.host.stats.kicks === 1, 'N-10 負の対照 sendAck:false で kicks===1 (実際=' + sess.host.stats.kicks + ')');
+
+    sess.destroy();
+  })();
+
+  // 空振り防止：グループ内の check 件数が期待どおり（18件 + 本ガードで 19件）
+  check(checked - before === 18, 'N-10 チェック件数が期待どおり(18)');
 });
 
 // ============================================================
