@@ -75,6 +75,7 @@ function newEnv(opts) {
     onRoomSet: onRoomSetCb,
     usedNames: (opts && opts.usedNames) || undefined,
     holdWhen: (opts && opts.holdWhen) || undefined,
+    holdFullWhen: (opts && opts.holdFullWhen) || undefined,
     onPending: (opts && opts.onPending) || undefined
   });
   return {
@@ -1608,6 +1609,92 @@ countGroup('P-4 onRoomSet が例外を投げても後続のメッセージが処
   check(callCount === 2, 'P-4 2 回目の roomSet も処理される (実際=' + callCount + '回)');
   check(JSON.stringify(lastMsg) === JSON.stringify({ colorIdx: 4 }), 'P-4 2 回目 msg={colorIdx:4} (実際=' + JSON.stringify(lastMsg) + ')');
   check(env.kicks.length === 0, 'P-4 kicks が空であること (2 回目)');
+});
+
+// ============================================================
+// Q-1 holdFullWhen=true は保留せず full 拒否
+// ============================================================
+countGroup('Q-1 holdFullWhen=true は保留せず full 拒否', function () {
+  var holdFlag = true;
+  var fullFlag = true;
+  var env = newEnv({
+    maxGuests: 2,
+    holdWhen: function () { return holdFlag; },
+    holdFullWhen: function () { return fullFlag; }
+  });
+  var g1 = connectGuest(env, '1.0.0', 'a');
+  step(env, 1);
+  check(g1.results.length === 1 && g1.results[0].ok === false && g1.results[0].reason === 'full', 'Q-1 holdFullWhen=true で full 拒否 (実際=' + JSON.stringify(g1.results[0]) + ')');
+  check(g1.results.length > 0, 'Q-1 空振り防止(results)');
+  check(env.join.pendingList().length === 0, 'Q-1 pendingList 空');
+  check(env.join.stats().rejectedFull === 1, 'Q-1 stats().rejectedFull===1 (実際=' + env.join.stats().rejectedFull + ')');
+  check(env.join.stats().accepted === 0, 'Q-1 stats().accepted===0');
+  check(env.join.stats().pending === 0, 'Q-1 stats().pending===0');
+  // version 不一致は従来どおり version
+  var g2 = connectGuest(env, '1.1.0', 'b');
+  step(env, 1);
+  check(g2.results.length === 1 && g2.results[0].ok === false && g2.results[0].reason === 'version', 'Q-1 version 不一致は version 拒否 (実際=' + JSON.stringify(g2.results[0]) + ')');
+  check(g2.results.length > 0, 'Q-1 空振り防止(results2)');
+  check(env.join.stats().rejectedVersion === 1, 'Q-1 stats().rejectedVersion===1');
+});
+
+// ============================================================
+// Q-2 holdFullWhen=false/未指定 は従来どおり保留
+// ============================================================
+countGroup('Q-2 holdFullWhen=false/未指定 は従来どおり保留', function () {
+  // holdFullWhen 未指定
+  var env1 = newEnv({
+    holdWhen: function () { return true; }
+  });
+  var g1 = connectGuest(env1, '1.0.0', 'a');
+  step(env1, 1);
+  check(g1.results.length === 1 && g1.results[0].ok === true && g1.results[0].pending === true, 'Q-2a holdFullWhen 未指定で保留 (実際=' + JSON.stringify(g1.results[0]) + ')');
+  check(g1.results.length > 0, 'Q-2a 空振り防止(results)');
+  check(env1.join.pendingList().length === 1, 'Q-2a pendingList 1件');
+  check(env1.join.stats().pending === 1, 'Q-2a stats().pending===1');
+  // holdFullWhen = false
+  var holdFlag = true;
+  var fullFlag = false;
+  var env2 = newEnv({
+    holdWhen: function () { return holdFlag; },
+    holdFullWhen: function () { return fullFlag; }
+  });
+  var g2 = connectGuest(env2, '1.0.0', 'b');
+  step(env2, 1);
+  check(g2.results.length === 1 && g2.results[0].ok === true && g2.results[0].pending === true, 'Q-2b holdFullWhen=false で保留 (実際=' + JSON.stringify(g2.results[0]) + ')');
+  check(g2.results.length > 0, 'Q-2b 空振り防止(results2)');
+  check(env2.join.pendingList().length === 1, 'Q-2b pendingList 1件');
+});
+
+// ============================================================
+// Q-3 holdFullWhen 偽→真 で拒否切替；既存保留はそのまま
+// ============================================================
+countGroup('Q-3 holdFullWhen 偽→真 で拒否切替', function () {
+  var holdFlag = true;
+  var fullFlag = false;
+  var env = newEnv({
+    maxGuests: 2,
+    holdWhen: function () { return holdFlag; },
+    holdFullWhen: function () { return fullFlag; }
+  });
+  // 最初は full=false なので保留
+  var g1 = connectGuest(env, '1.0.0', 'a');
+  step(env, 1);
+  check(env.join.pendingList().length === 1, 'Q-3a 最初は保留 (full=false)');
+  check(g1.results.length === 1 && g1.results[0].pending === true, 'Q-3a pending welcome');
+  // full=true に切替
+  fullFlag = true;
+  var g2 = connectGuest(env, '1.0.0', 'b');
+  step(env, 1);
+  check(g2.results.length === 1 && g2.results[0].ok === false && g2.results[0].reason === 'full', 'Q-3b full=true で full 拒否 (実際=' + JSON.stringify(g2.results[0]) + ')');
+  check(g2.results.length > 0, 'Q-3b 空振り防止(results2)');
+  check(env.join.pendingList().length === 1, 'Q-3b 既存の保留はそのまま');
+  check(env.join.stats().rejectedFull === 1, 'Q-3b stats().rejectedFull===1');
+  // さらに full=true のまま
+  var g3 = connectGuest(env, '1.0.0', 'c');
+  step(env, 1);
+  check(g3.results.length === 1 && g3.results[0].ok === false && g3.results[0].reason === 'full', 'Q-3c full=true で引き続き full 拒否 (実際=' + JSON.stringify(g3.results[0]) + ')');
+  check(g3.results.length > 0, 'Q-3c 空振り防止(results3)');
 });
 
 // ============================================================

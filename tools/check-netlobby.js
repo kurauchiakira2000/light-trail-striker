@@ -5139,6 +5139,28 @@ function roomCountOf(guest) {
   return n;
 }
 
+// 受信メッセージのうち type === 'welcome' の件数を返す
+function welcomeCountOf(guest) {
+  var n = 0;
+  var r = 0;
+  while (r < guest.received.length) {
+    if (guest.received[r].type === 'welcome') { n = n + 1; }
+    r = r + 1;
+  }
+  return n;
+}
+
+// 最後の welcome メッセージを返す（無ければ null）
+function lastWelcomeOf(guest) {
+  var wel = null;
+  var r = 0;
+  while (r < guest.received.length) {
+    if (guest.received[r].type === 'welcome') { wel = guest.received[r]; }
+    r = r + 1;
+  }
+  return wel;
+}
+
 // 受信メッセージのうち type === 'roster' の件数を返す
 function rosterCountOf(guest) {
   var n = 0;
@@ -6880,8 +6902,546 @@ countGroup('KG-8 destroy で例外なし', function () {
 });
 
 // ============================================================
-// サマリー
+// PD-1 pendingMode 未指定: confirm 後は従来どおり受理
 // ============================================================
+countGroup('PD-1 pendingMode 未指定: confirm 後は従来どおり受理', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(11));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'PD-1 status=open (実際=' + lobby.state().status + ')');
+  check(lobby.pendingList().length === 0, 'PD-1 pendingList 空 (初期)');
+  
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRoom(lobby, g0, clk, 200);
+  check(lobby.state().guests.length === 1, 'PD-1 g0 受理 guests 1件 (実際=' + lobby.state().guests.length + '件)');
+  check(lobby.pendingList().length === 0, 'PD-1 pendingList 空 (g0受理後)');
+  
+  var g0room = lastRoomOf(g0);
+  check(g0room !== null && g0room.pending.length === 0, 'PD-1 g0 room pending===[] (実際=' + JSON.stringify(g0room && g0room.pending) + ')');
+  
+  check(lobby.confirm() === true, 'PD-1 confirm 成功');
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  waitRoom(lobby, g1, clk, 200);
+  check(lobby.state().guests.length === 2, 'PD-1 confirm 後 g1 受理 guests 2件 (実際=' + lobby.state().guests.length + '件)');
+  check(lobby.pendingList().length === 0, 'PD-1 pendingList 空 (confirm後)');
+  
+  var g1room = lastRoomOf(g1);
+  check(g1room !== null && g1room.pending.length === 0, 'PD-1 g1 room pending===[] (実際=' + JSON.stringify(g1room && g1room.pending) + ')');
+  
+  try { g0.conn.close(); } catch (e) {}
+  try { g1.conn.close(); } catch (e) {}
+  pump();
+  lobby.tick();
+  pump();
+  lobby.destroy();
+  pump();
+});
+
+// ============================================================
+// PD-2 pendingMode=true 確定中: 新規ゲストは保留
+// ============================================================
+countGroup('PD-2 pendingMode=true 確定中: 新規ゲストは保留', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(12));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    pendingMode: true,
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'PD-2 status=open (実際=' + lobby.state().status + ')');
+  
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRoom(lobby, g0, clk, 200);
+  check(lobby.state().guests.length === 1, 'PD-2 g0 受理 guests 1件 (実際=' + lobby.state().guests.length + '件)');
+  check(lobby.pendingList().length === 0, 'PD-2 pendingList 空 (g0受理後)');
+  
+  check(lobby.confirm() === true, 'PD-2 confirm 成功');
+  
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  var waited = 0;
+  while (waited < 200 && welcomeCountOf(g1) === 0) {
+    pump();
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    waited = waited + 1;
+  }
+  check(welcomeCountOf(g1) === 1, 'PD-2 g1 welcome 1通 (実際=' + welcomeCountOf(g1) + '通)');
+  var wel = lastWelcomeOf(g1);
+  check(wel !== null && wel.pending === true && wel.name === 'g1', 'PD-2 welcome={pending:true,name:\"g1\"} (実際=' + JSON.stringify(wel) + ')');
+  check(wel !== null && wel.pending === true, 'PD-2 空振り防念(wel)');
+  check(lobby.state().guests.length === 1, 'PD-2 guests は増えない (実際=' + lobby.state().guests.length + '件)');
+  check(lobby.pendingList().length === 1, 'PD-2 pendingList 1件 (実際=' + lobby.pendingList().length + '件)');
+  check(lobby.pendingList()[0].name === 'g1', 'PD-2 pendingList[0].name===g1 (実際=' + JSON.stringify(lobby.pendingList()[0]) + ')');
+  
+  waited = 0;
+  while (waited < 200 && roomCountOf(g1) === 0) {
+    pump();
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    waited = waited + 1;
+  }
+  var g1room = lastRoomOf(g1);
+  check(g1room !== null, 'PD-2 g1 room 受信');
+  if (g1room !== null) {
+    check(g1room.you === -1, 'PD-2 g1 you===-1 (実際=' + g1room.you + ')');
+    check(g1room.pending.length === 1, 'PD-2 g1 pending 長1 (実際=' + g1room.pending.length + ')');
+    check(g1room.pending[0].name === 'g1', 'PD-2 g1 pending[0].name===g1');
+  }
+  
+  waited = 0;
+  while (waited < 200 && roomCountOf(g0) < 2) {
+    pump();
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    waited = waited + 1;
+  }
+  var g0room = lastRoomOf(g0);
+  check(g0room !== null, 'PD-2 g0 room 再送');
+  if (g0room !== null) {
+    check(g0room.pending.length === 1, 'PD-2 g0 pending 長1 (実際=' + g0room.pending.length + ')');
+    check(g0room.pending[0].name === 'g1', 'PD-2 g0 pending[0].name===g1');
+  }
+  
+  try { g0.conn.close(); } catch (e) {}
+  try { g1.conn.close(); } catch (e) {}
+  pump();
+  lobby.tick();
+  pump();
+  lobby.destroy();
+  pump();
+});
+// ============================================================
+// PD-3 pendingMode=true 未確定 open: 新規ゲストは従来どおり受理
+// ============================================================
+countGroup('PD-3 pendingMode=true 未確定 open: 新規ゲストは従来どおり受理', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(13));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    pendingMode: true,
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'PD-3 status=open');
+  
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRoom(lobby, g0, clk, 200);
+  check(lobby.state().guests.length === 1, 'PD-3 g0 受理 guests 1件 (実際=' + lobby.state().guests.length + '件)');
+  check(lobby.pendingList().length === 0, 'PD-3 pendingList 空 (未確定なので保留にならない)');
+  
+  var g0room = lastRoomOf(g0);
+  check(g0room !== null && g0room.pending.length === 0, 'PD-3 g0 room pending===[]');
+  
+  try { g0.conn.close(); } catch (e) {}
+  pump();
+  lobby.tick();
+  pump();
+  lobby.destroy();
+  pump();
+});
+
+// ============================================================
+// PD-4 保留の定員
+// ============================================================
+countGroup('PD-4 保留の定員', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(14));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    pendingMode: true,
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  
+  // --- ケースA: guests 1人 + 保留1件 → 新規接続は full ---
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRoom(lobby, g0, clk, 200);
+  check(lobby.state().guests.length === 1, 'PD-4A g0 受理 guests 1件');
+  check(lobby.confirm() === true, 'PD-4A confirm 成功');
+  
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  var waited = 0;
+  while (waited < 200 && welcomeCountOf(g1) === 0) {
+    pump();
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    waited = waited + 1;
+  }
+  check(welcomeCountOf(g1) === 1, 'PD-4A g1 welcome 1通 (pending)');
+  check(lobby.pendingList().length === 1, 'PD-4A pendingList 1件');
+  
+  var g2results = [];
+  var g2conn = null;
+  LTS.peerlink.connect({
+    hostId: lobby.state().roomId,
+    Peer: FakePeer,
+    onOpen: function (conn) { g2conn = conn; },
+    onError: function (e) {}
+  });
+  var w2 = 0;
+  while (g2conn === null && w2 < 50) { pump(); w2 = w2 + 1; }
+  if (g2conn !== null) {
+    var g2t = LTS.peertransport.createClientTransport({ conn: g2conn });
+    g2t.onMessage(function (msg) { g2results.push(msg); });
+    g2t.send({ type: 'hello', version: C.GAME_VERSION, name: 'g2' });
+  }
+  waited = 0;
+  while (waited < 100 && g2results.length === 0) {
+    pump();
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    waited = waited + 1;
+  }
+  var g2rej = null;
+  var r2 = 0;
+  while (r2 < g2results.length) { if (g2results[r2].type === 'reject') { g2rej = g2results[r2]; break; } r2 = r2 + 1; }
+  check(g2rej !== null && g2rej.reason === 'full', 'PD-4A g2 reject full (実際=' + JSON.stringify(g2rej) + ')');
+  check(lobby.pendingList().length === 1, 'PD-4A g2 拒否後も pendingList 1件');
+  
+  try { g2conn !== null && g2conn.close(); } catch (e) {}
+  pump();
+  
+  // --- ケースB: guests 2人 → 最初の保留要求は full ---
+  lobby.destroy();
+  pump();
+  
+  var lobbyB = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    pendingMode: true,
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  
+  var h0 = rawGuest(lobbyB.state().roomId, clk, 'h0');
+  waitRoom(lobbyB, h0, clk, 200);
+  check(lobbyB.state().guests.length === 1, 'PD-4B h0 受理 guests 1件');
+  
+  var h1 = rawGuest(lobbyB.state().roomId, clk, 'h1');
+  waitRoom(lobbyB, h1, clk, 200);
+  check(lobbyB.state().guests.length === 2, 'PD-4B h1 受理 guests 2件');
+  
+  check(lobbyB.confirm() === true, 'PD-4B confirm 成功');
+  
+  // guests=2 なので holdFullWhen=isRoomFull(2,0,2)=true → h2 は即 full 拒否
+  var h2results = [];
+  var h2conn = null;
+  LTS.peerlink.connect({
+    hostId: lobbyB.state().roomId,
+    Peer: FakePeer,
+    onOpen: function (conn) { h2conn = conn; },
+    onError: function (e) {}
+  });
+  w2 = 0;
+  while (h2conn === null && w2 < 50) { pump(); w2 = w2 + 1; }
+  if (h2conn !== null) {
+    var h2t = LTS.peertransport.createClientTransport({ conn: h2conn });
+    h2t.onMessage(function (msg) { h2results.push(msg); });
+    h2t.send({ type: 'hello', version: C.GAME_VERSION, name: 'h2' });
+  }
+  waited = 0;
+  while (waited < 100 && h2results.length === 0) {
+    pump();
+    lobbyB.tick();
+    pump();
+    clk.v = clk.v + 33;
+    waited = waited + 1;
+  }
+  var h2rej = null;
+  var r2b = 0;
+  while (r2b < h2results.length) { if (h2results[r2b].type === 'reject') { h2rej = h2results[r2b]; break; } r2b = r2b + 1; }
+  check(h2rej !== null && h2rej.reason === 'full', 'PD-4B h2 reject full (guests=2 → 最初の保留要求から full) (実際=' + JSON.stringify(h2rej) + ')');
+  
+  try { h0.conn.close(); } catch (e) {}
+  try { h1.conn.close(); } catch (e) {}
+  if (h2conn !== null) { try { h2conn.close(); } catch (e) {} }
+  pump();
+  lobbyB.tick();
+  pump();
+  lobbyB.destroy();
+  pump();
+});
+
+// ============================================================
+// PD-5 保留の切断
+// ============================================================
+countGroup('PD-5 保留の切断: pendingList 空になり room 再送', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(15));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    pendingMode: true,
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRoom(lobby, g0, clk, 200);
+  check(lobby.state().guests.length === 1, 'PD-5 g0 受理 guests 1件');
+  check(lobby.confirm() === true, 'PD-5 confirm 成功');
+  
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  var waited = 0;
+  while (waited < 200 && welcomeCountOf(g1) === 0) {
+    pump();
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    waited = waited + 1;
+  }
+  check(welcomeCountOf(g1) === 1, 'PD-5 g1 welcome 1通 (pending)');
+  check(lobby.pendingList().length === 1, 'PD-5 pendingList 1件');
+  
+  try { g1.conn.close(); } catch (e) {}
+  pump();
+  
+  var waited2 = 0;
+  while (waited2 < 200 && lobby.pendingList().length !== 0) {
+    pump();
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    waited2 = waited2 + 1;
+  }
+  check(lobby.pendingList().length === 0, 'PD-5 tick 後 pendingList 空 (実際=' + lobby.pendingList().length + '件)');
+  
+  waited2 = 0;
+  while (waited2 < 200 && roomCountOf(g0) < 2) {
+    pump();
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    waited2 = waited2 + 1;
+  }
+  var g0room = lastRoomOf(g0);
+  check(g0room !== null, 'PD-5 g0 room 再送');
+  if (g0room !== null) {
+    check(g0room.pending.length === 0, 'PD-5 g0 room pending===[] (実際=' + g0room.pending.length + '件)');
+  }
+  
+  try { g0.conn.close(); } catch (e) {}
+  pump();
+  lobby.tick();
+  pump();
+  lobby.destroy();
+  pump();
+});
+
+// ============================================================
+// PD-6 名前の重複: 保留中は usedNames に含まれない
+// ============================================================
+countGroup('PD-6 名前の重複: 保留中は usedNames に含まれない', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(16));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 4,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    pendingMode: true,
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRoom(lobby, g0, clk, 200);
+  check(lobby.state().guests.length === 1, 'PD-6 g0 受理 guests 1件');
+  check(lobby.confirm() === true, 'PD-6 confirm 成功');
+  
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  var waited = 0;
+  while (waited < 200 && welcomeCountOf(g1) === 0) {
+    pump();
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    waited = waited + 1;
+  }
+  check(welcomeCountOf(g1) === 1, 'PD-6 g1 welcome 1通 (pending)');
+  check(lobby.pendingList().length === 1, 'PD-6 pendingList 1件');
+  
+  var g2 = rawGuest(lobby.state().roomId, clk, 'g1');
+  waited = 0;
+  while (waited < 200 && welcomeCountOf(g2) === 0) {
+    pump();
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    waited = waited + 1;
+  }
+  check(welcomeCountOf(g2) === 1, 'PD-6 g2 同名でも welcome 1通 (pending)');
+  check(lobby.pendingList().length === 2, 'PD-6 pendingList 2件 (同名でも保留に入る)');
+  
+  var g3 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waited = 0;
+  while (waited < 200 && welcomeCountOf(g3) === 0) {
+    pump();
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    waited = waited + 1;
+  }
+  check(welcomeCountOf(g3) === 1, 'PD-6 g3 guests 名と同名でも welcome 1通 (pending)');
+  check(lobby.pendingList().length === 3, 'PD-6 pendingList 3件');
+  
+  try { g0.conn.close(); } catch (e) {}
+  try { g1.conn.close(); } catch (e) {}
+  try { g2.conn.close(); } catch (e) {}
+  try { g3.conn.close(); } catch (e) {}
+  pump();
+  lobby.tick();
+  pump();
+  lobby.destroy();
+  pump();
+});
+
+// ============================================================
+// PD-7 playing 中: 新規ゲストは従来どおり拒否（started）
+// ============================================================
+countGroup('PD-7 playing 中: 新規ゲストは従来どおり拒否', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(17));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    pendingMode: true,
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRoom(lobby, g0, clk, 200);
+  check(lobby.state().guests.length === 1, 'PD-7 g0 受理 guests 1件');
+  
+  var settings = { count: 2, showPersonality: false, players: [
+    { name: 'ホスト', colorIdx: 0, control: 'arrows', isHuman: false },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ]};
+  LTS.rng.setSource(mulberry32(20));
+  var sess = lobby.start(settings);
+  check(sess !== null, 'PD-7 start 成功');
+  check(lobby.state().status === 'playing', 'PD-7 status=playing (実際=' + lobby.state().status + ')');
+  
+  var g1results = [];
+  var g1conn = null;
+  LTS.peerlink.connect({
+    hostId: lobby.state().roomId,
+    Peer: FakePeer,
+    onOpen: function (conn) { g1conn = conn; },
+    onError: function (e) {}
+  });
+  var w7 = 0;
+  while (g1conn === null && w7 < 50) { pump(); w7 = w7 + 1; }
+  if (g1conn !== null) {
+    var g1t = LTS.peertransport.createClientTransport({ conn: g1conn });
+    g1t.onMessage(function (msg) { g1results.push(msg); });
+    g1t.send({ type: 'hello', version: C.GAME_VERSION, name: 'g1' });
+  }
+  var waited = 0;
+  while (waited < 100 && g1results.length === 0 && g1conn !== null) {
+    pump();
+    if (sess) { sess.tick(); }
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    waited = waited + 1;
+  }
+  // 接続が輸送層で拒否された場合（g1conn===null）または started reject を受信した場合は OK
+  var rejected = (g1conn === null);
+  if (!rejected) {
+    var g1rej = null;
+    var r7 = 0;
+    while (r7 < g1results.length) { if (g1results[r7].type === 'reject') { g1rej = g1results[r7]; break; } r7 = r7 + 1; }
+    rejected = (g1rej !== null && g1rej.reason === 'started');
+  }
+  check(rejected, 'PD-7 playing 中は拒否される（g1conn null または started reject）');
+  check(lobby.state().guests.length === 1, 'PD-7 guests は増えない (実際=' + lobby.state().guests.length + '件)');
+  
+  try { g0.conn.close(); } catch (e) {}
+  if (g1conn !== null) { try { g1conn.close(); } catch (e) {} }
+  pump();
+  if (sess) { sess.destroy(); }
+  lobby.tick();
+  pump();
+  lobby.destroy();
+  pump();
+});
+
+// ============================================================
+// PD-8 pendingMode=true 未確定 open: 通常フローが従来どおり
+// ============================================================
+countGroup('PD-8 pendingMode=true 未確定 open: 通常フローが従来どおり', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(18));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    pendingMode: true,
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'PD-8 status=open');
+  
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRoom(lobby, g0, clk, 200);
+  check(lobby.state().guests.length === 1, 'PD-8 g0 受理 guests 1件 (実際=' + lobby.state().guests.length + '件)');
+  check(lobby.pendingList().length === 0, 'PD-8 pendingList 空 (未確定なので保留にならない)');
+  
+  var waited = 0;
+  while (waited < 200 && rosterCountOf(g0) === 0) {
+    pump();
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    waited = waited + 1;
+  }
+  check(rosterCountOf(g0) >= 1, 'PD-8 g0 roster 受信 (回数=' + rosterCountOf(g0) + ')');
+  
+  var g0room = lastRoomOf(g0);
+  check(g0room !== null, 'PD-8 g0 room 受信');
+  if (g0room !== null) {
+    check(g0room.pending.length === 0, 'PD-8 g0 room pending===[]');
+  }
+  
+  try { g0.conn.close(); } catch (e) {}
+  pump();
+  lobby.tick();
+  pump();
+  lobby.destroy();
+  pump();
+});
+
 console.log('検証項目数=' + checked + ' 違反=' + violations);
 if (violations === 0) {
   console.log('✔ netlobby OK');

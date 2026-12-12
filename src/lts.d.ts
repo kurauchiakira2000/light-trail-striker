@@ -711,6 +711,7 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
     onRoomSet?: (peerId: number, msg: { control?: string; colorIdx?: number }) => void;  // 段階6-4b: 受理済みゲストの roomSet(検証済み)
     usedNames?: () => string[];              // 部屋内の既存名。指定時は受理前に重複を解決する
     holdWhen?: () => boolean;                // 真の間は、バージョンが合う hello を保留にする
+    holdFullWhen?: () => boolean;            // holdWhen が真のとき、これも真なら保留せず 'full' で拒否する
     onPending?: (info: JoinGuestInfo) => void;  // 保留になったときに1回呼ばれる
   }
   interface HostJoin {
@@ -799,6 +800,7 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
     // 段階6-4a: ホストのローカルプレイヤー行(1人以上)。未指定時は既定の 1 行を使う。
     getHostSlots?: () => { name: string; control: string; colorIdx: number }[];
     noticeSec?: number;                 // 5-11d-3: 開始予告秒数（1〜60 の整数。それ以外は既定の 5）
+    pendingMode?: boolean;              // true のとき確定中・試合中の新規参加を保留にする(既定 false)
     onChange?: (s: NetHostLobbyState) => void;
     onEvent?: (ev: GameEvent, frame: number) => void;   // netsession.createHost にそのまま渡す（5-10b-3-3d-1）
     onKick?: (peerId: number, ids: number[]) => void;   // netsession.createHost にそのまま渡す（5-10b-3-3d-1）
@@ -839,6 +841,7 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
     kickGuest(peerId: number): boolean;
     // 段階6-4a: 部屋の現在の状態（confirmed と slots のコピー）を返す。毎回新しいオブジェクトで、destroyed でも例外を出さない。
     roomState(): RoomState;
+    pendingList(): { name: string }[];  // 保留中の名前(到着順)
     // 開始した試合の数（start() が成功して 'playing' に入るたびに +1）。
     roundsPlayed(): number;
     destroy(): void;

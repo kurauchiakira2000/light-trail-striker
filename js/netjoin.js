@@ -175,6 +175,11 @@ LTS.netjoin = (function () {
                 if (!compatible) {
                     doReject = 'version';
                 }
+                else if (typeof opts.holdFullWhen === 'function' && opts.holdFullWhen()) {
+                    // holdFullWhen が真：保留せず 'full' で拒否（バージョン照合後、保留処理の前）
+                    reject(peerId, rec, 'full');
+                    return;
+                }
                 else if (typeof opts.holdWhen === 'function' && opts.holdWhen()) {
                     // バージョンが合う hello を保留にする（満席判定・名前解決は行わない）
                     rec.state = 'held';

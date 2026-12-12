@@ -47,6 +47,8 @@ LTS.netlobby = (function () {
       noticeSec = noticeSecOpt;
     }
 
+    var pendingMode: boolean = (opts.pendingMode === true);  // 段階6-4d-2a: true のとき確定中・試合中の新規参加を保留にする(既定 false)
+
     var status: LTS.NetHostLobbyState['status'] = 'opening';
     var roomId: string | null = null;
     var guests: { peerId: number; name: string }[] = [];
@@ -220,7 +222,36 @@ LTS.netlobby = (function () {
         // 段階6-4b: 受理済みゲストの roomSet を処理する
         onRoomSet: function (peerId: number, msg: { control?: string; colorIdx?: number }): void {
           handleRoomSet(peerId, msg);
-        }
+        },
+        // 段階6-4d-2a: pendingMode===true のときだけ用名・保留判定・保留通知を join に渡す
+        usedNames: pendingMode ? function (): string[] {
+          // ホスト行と受理済みゲストの名前（保留中は含めない）を毎回新しく返す
+          var names: string[] = [];
+          var rows = hostRows();
+          var i = 0;
+          while (i < rows.length) {
+            names.push(rows[i].name);
+            i = i + 1;
+          }
+          var g = 0;
+          while (g < guests.length) {
+            names.push(guests[g].name);
+            g = g + 1;
+          }
+          return names;
+        } : undefined,
+        holdWhen: pendingMode ? function (): boolean {
+          return confirmed || status === 'starting' || status === 'playing';
+        } : undefined,
+        holdFullWhen: pendingMode ? function (): boolean {
+          if (join === null) { return false; }
+          return LTS.netutil.isRoomFull(guests.length, join.pendingList().length, maxGuests);
+        } : undefined,
+        onPending: pendingMode ? function (info: LTS.JoinGuestInfo): void {
+          sendRooms();
+          refreshState();
+          emitChange();
+        } : undefined
       });
       status = 'open';
       refreshState();
@@ -784,7 +815,7 @@ LTS.netlobby = (function () {
       while (g < guests.length) {
         var peerId = guests[g].peerId;
         var you = hostCount + g;
-        var msg: LTS.Msg = { type: 'room', confirmed: confirmed, you: you, slots: slotsCopy, pending: [] };
+        var msg: LTS.Msg = { type: 'room', confirmed: confirmed, you: you, slots: slotsCopy, pending: pendingMode ? lobby.pendingList() : [] };
         // swapped を除いた通常形のキーで重複送信を抑制し、roomLastKey も通常形で更新する
         var key = JSON.stringify(msg);
         var doSend = false;
@@ -803,6 +834,23 @@ LTS.netlobby = (function () {
         }
         roomLastKey[peerId] = key;
         g = g + 1;
+      }
+      // 段階6-4d-2a: pendingMode=true なら保留中のゲストにも room を送る（you=-1、roomLastKey で重複抑制）
+      if (pendingMode && join) {
+        var pends = join.pendingList();
+        var p = 0;
+        while (p < pends.length) {
+          var ppid = pends[p].peerId;
+          var msg2: LTS.Msg = { type: 'room', confirmed: confirmed, you: -1, slots: slotsCopy, pending: lobby.pendingList() };
+          var key2 = JSON.stringify(msg2);
+          if (roomLastKey[ppid] !== key2) {
+            try {
+              peerT.send(ppid, msg2);
+            } catch (e) {}
+          }
+          roomLastKey[ppid] = key2;
+          p = p + 1;
+        }
       }
     }
 
@@ -1255,6 +1303,19 @@ LTS.netlobby = (function () {
       // 毎回新しいオブジェクトで、destroyed でも例外を出さない。
       roomState: function (): LTS.RoomState {
         return { confirmed: confirmed, slots: roomSlots() };
+      },
+      // 段階6-4d-2a: 保留中の名前を到着順で返す。pendingMode が false または join が null なら []。
+      pendingList: function (): { name: string }[] {
+        if (!pendingMode) { return []; }
+        if (!join) { return []; }
+        var src = join.pendingList();
+        var result: { name: string }[] = [];
+        var i = 0;
+        while (i < src.length) {
+          result.push({ name: src[i].name });
+          i = i + 1;
+        }
+        return result;
       },
       roundsPlayed: function (): number {
         return roundsPlayed;
