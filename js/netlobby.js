@@ -382,6 +382,8 @@ LTS.netlobby = (function () {
                 return false;
             }
             var transportPeers = peerT.peers();
+            // この呼び出しでゲスト0人により confirmed が true→false に変わったか（段階6-4d-3 で保留ゲストを自動追加する）
+            var autoUnconfirmed = false;
             var peerSet = {};
             var i = 0;
             while (i < transportPeers.length) {
@@ -413,6 +415,7 @@ LTS.netlobby = (function () {
             if (newGuests.length === 0 && confirmed) {
                 confirmed = false;
                 changed = true;
+                autoUnconfirmed = true;
             }
             // 5-11d-2 / 段階6-4a: ゲストが guests から消えたら、rosterLastKey / guestSlot / roomLastKey の記録も削除する（peerId は単調増加で再利用しない）
             var next = {};
@@ -469,9 +472,58 @@ LTS.netlobby = (function () {
                 // UI が参照の変化で更新を判断できるようにする。
                 refreshState();
                 emitChange();
+                // 段階6-4d-3: ゲスト0人による自動解除のときだけ保留ゲストを自動追加する
+                if (autoUnconfirmed) {
+                    promotePending();
+                }
                 return true;
             }
             return false;
+        }
+        // 段階6-4d-3: 確定解除などで保留ゲストを到着順に自動追加する。
+        // pendingMode が false、destroyed、join が null、confirmed、status!=='open' のいずれかなら何もしない。
+        // join.pendingList() のコピーを取ってから順に join.promote(peerId) を try/catch で呼び、
+        // 1件以上成功したら error=null, refreshState(), emitChange() を行う
+        //（sendRooms は onAccept 内で呼ばれるため重ねない）。
+        function promotePending() {
+            if (!pendingMode) {
+                return;
+            }
+            if (destroyed) {
+                return;
+            }
+            if (join === null) {
+                return;
+            }
+            if (confirmed) {
+                return;
+            }
+            if (status !== 'open') {
+                return;
+            }
+            var pends = join.pendingList();
+            var ids = [];
+            var i = 0;
+            while (i < pends.length) {
+                ids.push(pends[i].peerId);
+                i = i + 1;
+            }
+            var success = false;
+            var k = 0;
+            while (k < ids.length) {
+                try {
+                    if (join.promote(ids[k])) {
+                        success = true;
+                    }
+                }
+                catch (e) { }
+                k = k + 1;
+            }
+            if (success) {
+                error = null;
+                refreshState();
+                emitChange();
+            }
         }
         // 5-11g-2: ゲスト全員が控室にいるか。guests が 1 人以上で、全員の peerId について
         // inRoom[peerId] === true なら true を返す。
@@ -851,6 +903,7 @@ LTS.netlobby = (function () {
             delete rttAveragers[peerId];
             delete lastAckAt[peerId];
             // ゲストが 0 人になり確定中なら確定を解除する
+            var autoUnconfirmed = (guests.length === 0 && confirmed);
             if (guests.length === 0 && confirmed) {
                 confirmed = false;
             }
@@ -859,6 +912,10 @@ LTS.netlobby = (function () {
             emitChange();
             sendRosters();
             sendRooms();
+            // 段階6-4d-3: ゲスト0人による自動解除のときだけ保留ゲストを自動追加する
+            if (autoUnconfirmed) {
+                promotePending();
+            }
             return true;
         }
         // 段階6-4a: 各ゲストへ room メッセージを送信する。
@@ -1386,6 +1443,8 @@ LTS.netlobby = (function () {
                 sendRooms();
                 refreshState();
                 emitChange();
+                // 段階6-4d-3: confirmed が true のままなら promotePending 内で何もしない
+                promotePending();
                 return true;
             },
             // 段階6-4a: 部屋を確定する。open でゲスト 1 人以上のときだけ成功し true を返す。
@@ -1423,6 +1482,8 @@ LTS.netlobby = (function () {
                     refreshState();
                     emitChange();
                     sendRooms();
+                    // 段階6-4d-3: 確定解除で保留ゲストを到着順に自動追加する
+                    promotePending();
                 }
             },
             // 段階6-4d-1b: ゲストを部屋から退出させる（open、確定中を含む）。成功で true。
