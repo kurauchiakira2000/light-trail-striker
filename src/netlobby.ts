@@ -895,11 +895,18 @@ LTS.netlobby = (function () {
       inRoom = {};
       status = 'starting';
       // peerT は status==='open' のとき onLinkOpen で代入済みのため非 null
-      // join は破棄せず残す（試合後も部屋を維持するため）。以降の hello は 'started' で拒否。
-      if (join) {
-        join.start();
+      // join は破棄せず残す（試合後も部屋を維持するため）。
+      // 段階6-4d-2b: pendingMode===true では join.start()/peerT.lock() は呼ばない。
+      // keepOpen:true で peerTransport.lock() を呼ばせず、onOther で試合に参加していない接続（試合中の新規 hello 等）を
+      // join.feed へ回す。join.tick() は tick() で回し、保留・切断を処理する。
+      if (pendingMode) {
+        // join.start()/lock() は呼ばない（netsession 側で lock しない）
+      } else {
+        if (join) {
+          join.start();
+        }
+        peerT!.lock();
       }
-      peerT!.lock();
       // 入力は書き換えない：settings のディープコピーを作る
       var settingsCopy: any = JSON.parse(JSON.stringify(settings));
       // players[k+1] の name を guests[k].name に、isHuman を true にする（ゲスト k はプレイヤー ID k+1 を担当、ホストは 0）
@@ -991,20 +998,30 @@ LTS.netlobby = (function () {
         sessionGuests.push(entry);
         k = k + 1;
       }
+      // 段階6-4d-2b: pendingMode===true なら keepOpen:true/onOther を渡し、試合中の新規接続を join が保留する
+      var nsOpts: LTS.NetHostSessionOptions = {
+        settings: settingsCopy,
+        peerTransport: peerT!, // non-null: onLinkOpen で代入済み
+        guests: sessionGuests,
+        now: now,
+        onEvent: onEvent !== undefined ? onEvent : function () {},
+        onKick: onKick,
+        // 5-11g-2: 試合中のゲスト inRoom 受信で控室フラグを立てる（returnToRoom 後の即時開始で使用）
+        onInRoom: markInRoom,
+        syncMode: 'strict'
+      };
+      if (pendingMode) {
+        nsOpts.keepOpen = true;
+        nsOpts.onOther = function (peerId: number, msg: LTS.Msg): void {
+          if (join) {
+            join.feed(peerId, msg);
+          }
+        };
+      }
       var sess: LTS.NetHostSession | null = null;
       try {
         // peerT は status==='open' のとき onLinkOpen で設定済みのため非 null
-        sess = LTS.netsession.createHost({
-          settings: settingsCopy,
-          peerTransport: peerT!, // non-null: onLinkOpen で代入済み
-          guests: sessionGuests,
-          now: now,
-          onEvent: onEvent !== undefined ? onEvent : function () {},
-          onKick: onKick,
-          // 5-11g-2: 試合中のゲスト inRoom 受信で控室フラグを立てる（returnToRoom 後の即時開始で使用）
-          onInRoom: markInRoom,
-          syncMode: 'strict'
-        });
+        sess = LTS.netsession.createHost(nsOpts);
         // onEvent/onKick は createHostLobby の opts から受け取り、netsession.createHost へそのまま渡す（5-10b-3-3d-1）
         status = 'playing';
         roundsPlayed = roundsPlayed + 1;  // 試合を 1 回開始
@@ -1039,6 +1056,10 @@ LTS.netlobby = (function () {
               delete kickClose[closePid];
             }
           }
+        }
+        // 段階6-4d-2b: pendingMode===true で試合中は join.tick() を回し、保留ゲストの hello/切断を処理する（syncGuests は呼ばない）。
+        if (pendingMode && status === 'playing' && join) {
+          join.tick();
         }
         // 5-11d-3: 予告中（status==='starting'）も、参加・離脱・名簿送付を処理するため tick を続ける
         if (status !== 'open' && status !== 'starting') { return; }
@@ -1231,7 +1252,8 @@ LTS.netlobby = (function () {
       // 切断済みゲストを guests から除外する。session / host 自体の破棄は呼び出し側（match/main）が行う。
       returnToRoom: function (): boolean {
         if (status !== 'playing') { return false; }
-        if (peerT) { peerT.unlock(); }
+        // 段階6-4d-2b: pendingMode===true では launch で lock しないため、ここでも unlock しない（join.reopen()/tick() は従来どおり）。
+        if (!pendingMode && peerT) { peerT.unlock(); }
         if (join) { join.reopen(); }
         // 5-11d-2: 切断済みのゲストを join の表から除くため tick を実行する
         if (join) { join.tick(); }

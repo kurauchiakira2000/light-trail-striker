@@ -7323,9 +7323,9 @@ countGroup('PD-6 名前の重複: 保留中は usedNames に含まれない', fu
 });
 
 // ============================================================
-// PD-7 playing 中: 新規ゲストは従来どおり拒否（started）
+// PD-7 playing 中: pendingMode=true なら新規ゲストは保留（welcome{pending:true}）・接続は閉じられない
 // ============================================================
-countGroup('PD-7 playing 中: 新規ゲストは従来どおり拒否', function () {
+countGroup('PD-7 playing 中: 新規ゲストは保留（welcome{pending:true}）', function () {
   var clk = { v: 250000 };
   LTS.rng.setSource(mulberry32(17));
   var lobby = LTS.netlobby.createHostLobby({
@@ -7375,15 +7375,13 @@ countGroup('PD-7 playing 中: 新規ゲストは従来どおり拒否', function
     clk.v = clk.v + 33;
     waited = waited + 1;
   }
-  // 接続が輸送層で拒否された場合（g1conn===null）または started reject を受信した場合は OK
-  var rejected = (g1conn === null);
-  if (!rejected) {
-    var g1rej = null;
-    var r7 = 0;
-    while (r7 < g1results.length) { if (g1results[r7].type === 'reject') { g1rej = g1results[r7]; break; } r7 = r7 + 1; }
-    rejected = (g1rej !== null && g1rej.reason === 'started');
-  }
-  check(rejected, 'PD-7 playing 中は拒否される（g1conn null または started reject）');
+  // 接続は閉じられず、welcome{pending:true,name:'g1'} を受信する
+  check(g1conn !== null, 'PD-7 接続が閉じられない (g1conn!==null)');
+  var g1wel = null;
+  var r7 = 0;
+  while (r7 < g1results.length) { if (g1results[r7].type === 'welcome') { g1wel = g1results[r7]; break; } r7 = r7 + 1; }
+  check(g1wel !== null && g1wel.pending === true && g1wel.name === 'g1', 'PD-7 welcome={pending:true,name:\\\"g1\\\"} (実際=' + JSON.stringify(g1wel) + ')');
+  check(g1wel !== null && g1wel.pending === true, 'PD-7 空振り防止(wel)');
   check(lobby.state().guests.length === 1, 'PD-7 guests は増えない (実際=' + lobby.state().guests.length + '件)');
   
   try { g0.conn.close(); } catch (e) {}
@@ -7441,6 +7439,518 @@ countGroup('PD-8 pendingMode=true 未確定 open: 通常フローが従来どお
   lobby.destroy();
   pump();
 });
+
+// ============================================================
+// PL-1 pendingMode:true 試合中の新規ゲストは保留（welcome{pending:true}）・試合は進行
+// ============================================================
+countGroup('PL-1 pendingMode:true 試合中の新規ゲストは保留', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(31));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    pendingMode: true,
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRoom(lobby, g0, clk, 200);
+  check(lobby.state().guests.length === 1, 'PL-1 g0 受理 guests 1件');
+
+  var settings = { count: 2, showPersonality: false, players: [
+    { name: 'ホスト', colorIdx: 0, control: 'arrows', isHuman: false },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ]};
+  LTS.rng.setSource(mulberry32(32));
+  var sess = lobby.start(settings);
+  check(sess !== null, 'PL-1 start 成功');
+  check(lobby.state().status === 'playing', 'PL-1 status=playing (実際=' + lobby.state().status + ')');
+
+  // 試合が進行する（sess.tick を数十回呼んで state.frame が増える）
+  var frameBefore = sess.state.frame;
+  var i = 0;
+  while (i < 40) {
+    pump();
+    if (sess) { sess.tick(); }
+    pump();
+    clk.v = clk.v + 33;
+    i = i + 1;
+  }
+  check(sess.state.frame > frameBefore, 'PL-1 試合が進行 (frame ' + frameBefore + '→' + sess.state.frame + ')');
+  check(sess.state.frame > 0, 'PL-1 空振り防止(frame)');
+
+  // 新規 raw ゲスト g2 が hello → 接続は閉じられず welcome{pending:true,name:'g2'}
+  var g2results = [];
+  var g2conn = null;
+  LTS.peerlink.connect({
+    hostId: lobby.state().roomId,
+    Peer: FakePeer,
+    onOpen: function (conn) { g2conn = conn; },
+    onError: function (e) {}
+  });
+  var w2 = 0;
+  while (g2conn === null && w2 < 50) { pump(); w2 = w2 + 1; }
+  if (g2conn !== null) {
+    var g2t = LTS.peertransport.createClientTransport({ conn: g2conn });
+    g2t.onMessage(function (msg) { g2results.push(msg); });
+    g2t.send({ type: 'hello', version: C.GAME_VERSION, name: 'g2' });
+  }
+  var waited = 0;
+  while (waited < 100 && g2results.length === 0 && g2conn !== null) {
+    pump();
+    if (sess) { sess.tick(); }
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    waited = waited + 1;
+  }
+  check(g2conn !== null, 'PL-1 接続が閉じられない (g2conn!==null)');
+  var g2wel = null;
+  var r2 = 0;
+  while (r2 < g2results.length) { if (g2results[r2].type === 'welcome') { g2wel = g2results[r2]; break; } r2 = r2 + 1; }
+  check(g2wel !== null && g2wel.pending === true && g2wel.name === 'g2', 'PL-1 welcome={pending:true,name:g2} (実際=' + JSON.stringify(g2wel) + ')');
+  check(g2wel !== null && g2wel.pending === true, 'PL-1 空振り防止(wel)');
+  check(lobby.state().guests.length === 1, 'PL-1 guests は増えない (実際=' + lobby.state().guests.length + '件)');
+  check(lobby.pendingList().length === 1, 'PL-1 pendingList 1件 (実際=' + lobby.pendingList().length + '件)');
+  check(lobby.pendingList()[0].name === 'g2', 'PL-1 pendingList[0].name===g2');
+
+  try { g0.conn.close(); } catch (e) {}
+  if (g2conn !== null) { try { g2conn.close(); } catch (e) {} }
+  pump();
+  if (sess) { sess.destroy(); }
+  lobby.tick();
+  pump();
+  lobby.destroy();
+  pump();
+});
+
+// ============================================================
+// PL-2 pendingMode:true 試合中の既存ゲストは影響を受けない
+// ============================================================
+countGroup('PL-2 pendingMode:true 試合中の既存ゲストは影響を受けない', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(33));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    pendingMode: true,
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRoom(lobby, g0, clk, 200);
+  check(lobby.state().guests.length === 1, 'PL-2 g0 受理 guests 1件');
+
+  var settings = { count: 2, showPersonality: false, players: [
+    { name: 'ホスト', colorIdx: 0, control: 'arrows', isHuman: false },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ]};
+  LTS.rng.setSource(mulberry32(34));
+  var sess = lobby.start(settings);
+  check(sess !== null, 'PL-2 start 成功');
+  check(lobby.state().status === 'playing', 'PL-2 status=playing (実際=' + lobby.state().status + ')');
+
+  var rejectedMsgsBefore = sess.host.stats.rejectedMsgs;
+  var g0Closed = false;
+  g0.conn.onClose(function () { g0Closed = true; });
+
+  // 試合中に新規ゲスト g2 が hello → 保留（g0 には影響しない）
+  var g2results = [];
+  var g2conn = null;
+  LTS.peerlink.connect({
+    hostId: lobby.state().roomId,
+    Peer: FakePeer,
+    onOpen: function (conn) { g2conn = conn; },
+    onError: function (e) {}
+  });
+  var w2 = 0;
+  while (g2conn === null && w2 < 50) { pump(); w2 = w2 + 1; }
+  if (g2conn !== null) {
+    var g2t = LTS.peertransport.createClientTransport({ conn: g2conn });
+    g2t.onMessage(function (msg) { g2results.push(msg); });
+    g2t.send({ type: 'hello', version: C.GAME_VERSION, name: 'g2' });
+  }
+  var waited = 0;
+  while (waited < 100 && g2results.length === 0 && g2conn !== null) {
+    pump();
+    if (sess) { sess.tick(); }
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    waited = waited + 1;
+  }
+  check(welcomePendingCount(g2results) === 1, 'PL-2 g2 welcome{pending:true} 1通 (実際=' + welcomePendingCount(g2results) + '通)');
+  check(lobby.pendingList().length === 1, 'PL-2 pendingList 1件 (実際=' + lobby.pendingList().length + '件)');
+
+  // 数 tick 回しても g0 の接続は閉じられず、ホストの rejectedMsgs も増えない
+  for (var k = 0; k < 10; k++) {
+    pump();
+    if (sess) { sess.tick(); }
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+  }
+
+  check(g0Closed === false, 'PL-2 g0 接続が閉じない');
+  check(sess.host.stats.rejectedMsgs === rejectedMsgsBefore, 'PL-2 host.stats.rejectedMsgs 増えなし (before=' + rejectedMsgsBefore + ' after=' + sess.host.stats.rejectedMsgs + ')');
+  check(lobby.state().guests.length === 1, 'PL-2 guests は 1 件のまま (実際=' + lobby.state().guests.length + '件)');
+  check(lobby.pendingList().length === 1, 'PL-2 pendingList 1件 (g2 保留) (実際=' + lobby.pendingList().length + '件)');
+
+  try { g0.conn.close(); } catch (e) {}
+  if (g2conn !== null) { try { g2conn.close(); } catch (e) {} }
+  pump();
+  if (sess) { sess.destroy(); }
+  lobby.tick();
+  pump();
+  lobby.destroy();
+  pump();
+});
+
+// ============================================================
+// PL-3 試合中の保留ゲストが接続を閉じると tick 後に pendingList が空になる
+// ============================================================
+countGroup('PL-3 試合中の保留ゲスト切断で pendingList が空になる', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(35));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    pendingMode: true,
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRoom(lobby, g0, clk, 200);
+  check(lobby.state().guests.length === 1, 'PL-3 g0 受理 guests 1件');
+
+  var settings = { count: 2, showPersonality: false, players: [
+    { name: 'ホスト', colorIdx: 0, control: 'arrows', isHuman: false },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ]};
+  LTS.rng.setSource(mulberry32(36));
+  var sess = lobby.start(settings);
+  check(sess !== null, 'PL-3 start 成功');
+  check(lobby.state().status === 'playing', 'PL-3 status=playing (実際=' + lobby.state().status + ')');
+
+  var g1conn = null;
+  LTS.peerlink.connect({
+    hostId: lobby.state().roomId,
+    Peer: FakePeer,
+    onOpen: function (conn) { g1conn = conn; },
+    onError: function (e) {}
+  });
+  var w1 = 0;
+  while (g1conn === null && w1 < 50) { pump(); w1 = w1 + 1; }
+  if (g1conn !== null) {
+    var g1t = LTS.peertransport.createClientTransport({ conn: g1conn });
+    g1t.onMessage(function (msg) { /* 保留通知を受信 */ });
+    g1t.send({ type: 'hello', version: C.GAME_VERSION, name: 'g1' });
+  }
+  var waited = 0;
+  while (waited < 200 && lobby.pendingList().length === 0 && g1conn !== null) {
+    pump();
+    if (sess) { sess.tick(); }
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    waited = waited + 1;
+  }
+  check(lobby.pendingList().length === 1, 'PL-3 g1 保留 pendingList 1件 (実際=' + lobby.pendingList().length + '件)');
+
+  try { g1conn.close(); } catch (e) {}
+  pump();
+  lobby.tick();
+  pump();
+
+  check(lobby.pendingList().length === 0, 'PL-3 tick 後 pendingList 空 (実際=' + lobby.pendingList().length + '件)');
+  check(lobby.state().guests.length === 1, 'PL-3 guests は 1 件のまま');
+
+  try { g0.conn.close(); } catch (e) {}
+  pump();
+  if (sess) { sess.destroy(); }
+  lobby.tick();
+  pump();
+  lobby.destroy();
+  pump();
+});
+
+// ============================================================
+// PL-4 試合中の保留は定員を超えると full 拒否
+// ============================================================
+countGroup('PL-4 試合中の保留は定員超過で full 拒否', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(37));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    pendingMode: true,
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRoom(lobby, g0, clk, 200);
+  check(lobby.state().guests.length === 1, 'PL-4 g0 受理 guests 1件');
+
+  var settings = { count: 2, showPersonality: false, players: [
+    { name: 'ホスト', colorIdx: 0, control: 'arrows', isHuman: false },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ]};
+  LTS.rng.setSource(mulberry32(38));
+  var sess = lobby.start(settings);
+  check(sess !== null, 'PL-4 start 成功');
+  check(lobby.state().status === 'playing', 'PL-4 status=playing (実際=' + lobby.state().status + ')');
+
+  // g1 が hello → 保留（pendingList 1件）
+  var g1conn = null;
+  LTS.peerlink.connect({
+    hostId: lobby.state().roomId,
+    Peer: FakePeer,
+    onOpen: function (conn) { g1conn = conn; },
+    onError: function (e) {}
+  });
+  var w1 = 0;
+  while (g1conn === null && w1 < 50) { pump(); w1 = w1 + 1; }
+  if (g1conn !== null) {
+    var g1t = LTS.peertransport.createClientTransport({ conn: g1conn });
+    g1t.onMessage(function (msg) { /* 保留通知を受信 */ });
+    g1t.send({ type: 'hello', version: C.GAME_VERSION, name: 'g1' });
+  }
+  var waited = 0;
+  while (waited < 100 && lobby.pendingList().length === 0 && g1conn !== null) {
+    pump();
+    if (sess) { sess.tick(); }
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    waited = waited + 1;
+  }
+  check(lobby.pendingList().length === 1, 'PL-4 g1 保留 pendingList 1件 (実際=' + lobby.pendingList().length + '件)');
+
+  // g3 が hello → 定員超過で full 拒否
+  var g3results = [];
+  var g3conn = null;
+  LTS.peerlink.connect({
+    hostId: lobby.state().roomId,
+    Peer: FakePeer,
+    onOpen: function (conn) { g3conn = conn; },
+    onError: function (e) {}
+  });
+  var w3 = 0;
+  while (g3conn === null && w3 < 50) { pump(); w3 = w3 + 1; }
+  if (g3conn !== null) {
+    var g3t = LTS.peertransport.createClientTransport({ conn: g3conn });
+    g3t.onMessage(function (msg) { g3results.push(msg); });
+    g3t.send({ type: 'hello', version: C.GAME_VERSION, name: 'g3' });
+  }
+  waited = 0;
+  while (waited < 100 && g3results.length === 0 && g3conn !== null) {
+    pump();
+    if (sess) { sess.tick(); }
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    waited = waited + 1;
+  }
+  var g3rej = null;
+  var r3 = 0;
+  while (r3 < g3results.length) { if (g3results[r3].type === 'reject') { g3rej = g3results[r3]; break; } r3 = r3 + 1; }
+  check(g3rej !== null && g3rej.reason === 'full', 'PL-4 g3 reject full (実際=' + JSON.stringify(g3rej) + ')');
+  check(g3rej !== null && g3rej.reason === 'full', 'PL-4 空振り防止(reject full)');
+  check(lobby.pendingList().length === 1, 'PL-4 g3 拒否後も pendingList 1件');
+  check(lobby.state().guests.length === 1, 'PL-4 guests は 1 件のまま');
+
+  try { g0.conn.close(); } catch (e) {}
+  if (g1conn !== null) { try { g1conn.close(); } catch (e) {} }
+  if (g3conn !== null) { try { g3conn.close(); } catch (e) {} }
+  pump();
+  if (sess) { sess.destroy(); }
+  lobby.tick();
+  pump();
+  lobby.destroy();
+  pump();
+});
+
+// ============================================================
+// PL-5 pendingMode 未指定: start 後は従来どおり新規接続を閉じる
+// ============================================================
+countGroup('PL-5 pendingMode 未指定: start 後は従来どおり新規接続を閉じる', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(39));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'PL-5 status=open');
+
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRoom(lobby, g0, clk, 200);
+  check(lobby.state().guests.length === 1, 'PL-5 g0 受理 guests 1件');
+
+  var settings = { count: 2, showPersonality: false, players: [
+    { name: 'ホスト', colorIdx: 0, control: 'arrows', isHuman: false },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ]};
+  LTS.rng.setSource(mulberry32(40));
+  var sess = lobby.start(settings);
+  check(sess !== null, 'PL-5 start 成功');
+  check(lobby.state().status === 'playing', 'PL-5 status=playing (実際=' + lobby.state().status + ')');
+
+  // 新規接続は輸送層で閉じられる（lock が保たれる）
+  var gNewConn = null;
+  var gNewErr = null;
+  LTS.peerlink.connect({
+    hostId: lobby.state().roomId,
+    Peer: FakePeer,
+    onOpen: function (conn) { gNewConn = conn; },
+    onError: function (e) { gNewErr = e; }
+  });
+  var wait = 0;
+  while (gNewConn === null && gNewErr === null && wait < 50) { pump(); wait = wait + 1; }
+  check(gNewConn === null, 'PL-5 新規接続 onOpen 未呼出 (gNewConn===' + String(gNewConn === null) + ')');
+  check(gNewErr !== null && gNewErr.type === 'closed', 'PL-5 新規接続 onError type=closed (実際=' + JSON.stringify(gNewErr) + ')');
+  check(lobby.state().guests.length === 1, 'PL-5 guests は 1 件のまま (実際=' + lobby.state().guests.length + '件)');
+
+  try { g0.conn.close(); } catch (e) {}
+  if (gNewConn !== null) { try { gNewConn.close(); } catch (e) {} }
+  pump();
+  if (sess) { sess.destroy(); }
+  lobby.tick();
+  pump();
+  lobby.destroy();
+  pump();
+});
+
+// ============================================================
+// PL-6 試合後の returnToRoom(pendingMode:true)
+// ============================================================
+countGroup('PL-6 試合後の returnToRoom(pendingMode:true)', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(41));
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 3,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    pendingMode: true,
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRoom(lobby, g0, clk, 200);
+  check(lobby.state().guests.length === 1, 'PL-6 g0 受理 guests 1件');
+
+  // 確定せずに開始（confirmed === false のまま）
+  var settings = { count: 2, showPersonality: false, players: [
+    { name: 'ホスト', colorIdx: 0, control: 'arrows', isHuman: false },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ]};
+  LTS.rng.setSource(mulberry32(42));
+  var sess = lobby.start(settings);
+  check(sess !== null, 'PL-6 start 成功');
+  check(lobby.state().status === 'playing', 'PL-6 status=playing (実際=' + lobby.state().status + ')');
+
+  // 試合中に g2 が hello → 保留
+  var g2conn = null;
+  LTS.peerlink.connect({
+    hostId: lobby.state().roomId,
+    Peer: FakePeer,
+    onOpen: function (conn) { g2conn = conn; },
+    onError: function (e) {}
+  });
+  var w2 = 0;
+  while (g2conn === null && w2 < 50) { pump(); w2 = w2 + 1; }
+  if (g2conn !== null) {
+    var g2t = LTS.peertransport.createClientTransport({ conn: g2conn });
+    g2t.onMessage(function (msg) { /* 保留通知を受信 */ });
+    g2t.send({ type: 'hello', version: C.GAME_VERSION, name: 'g2' });
+  }
+  var waited = 0;
+  while (waited < 100 && lobby.pendingList().length === 0 && g2conn !== null) {
+    pump();
+    if (sess) { sess.tick(); }
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    waited = waited + 1;
+  }
+  check(lobby.pendingList().length === 1, 'PL-6 g2 保留 pendingList 1件 (実際=' + lobby.pendingList().length + '件)');
+
+  // 試合後の returnToRoom
+  check(lobby.returnToRoom() === true, 'PL-6 returnToRoom 成功');
+  check(lobby.state().status === 'open', 'PL-6 status=open (実際=' + lobby.state().status + ')');
+  check(lobby.state().guests.length === 1, 'PL-6 returnToRoom 後 guests 1件 (実際=' + lobby.state().guests.length + '件)');
+  check(lobby.pendingList().length === 1, 'PL-6 returnToRoom 後 pendingList 1件 (g2 保留継続) (実際=' + lobby.pendingList().length + '件)');
+
+  // 未確定の open なので新規ゲスト g3 は通常どおり受理される
+  var g3conn = null;
+  LTS.peerlink.connect({
+    hostId: lobby.state().roomId,
+    Peer: FakePeer,
+    onOpen: function (conn) { g3conn = conn; },
+    onError: function (e) {}
+  });
+  var w3 = 0;
+  while (g3conn === null && w3 < 50) { pump(); w3 = w3 + 1; }
+  var g3results = [];
+  if (g3conn !== null) {
+    var g3t = LTS.peertransport.createClientTransport({ conn: g3conn });
+    g3t.onMessage(function (msg) { g3results.push(msg); });
+    g3t.send({ type: 'hello', version: C.GAME_VERSION, name: 'g3' });
+  }
+  waited = 0;
+  while (waited < 100 && g3results.length === 0 && g3conn !== null) {
+    pump();
+    lobby.tick();
+    pump();
+    clk.v = clk.v + 33;
+    waited = waited + 1;
+  }
+  var g3wel = null;
+  var r3b = 0;
+  while (r3b < g3results.length) { if (g3results[r3b].type === 'welcome') { g3wel = g3results[r3b]; break; } r3b = r3b + 1; }
+  check(g3wel !== null && g3wel.type === 'welcome', 'PL-6 空振り防止(welcome)');
+  check(g3wel !== null && g3wel.pending !== true, 'PL-6 g3 welcome（未保留で受理） (実際=' + JSON.stringify(g3wel) + ')');
+  check(lobby.state().guests.length === 2, 'PL-6 g3 受理後 guests 2件 (実際=' + lobby.state().guests.length + '件)');
+  check(lobby.pendingList().length === 1, 'PL-6 g3 受理後も pendingList 1件 (g2 保留継続) (実際=' + lobby.pendingList().length + '件)');
+
+  try { g0.conn.close(); } catch (e) {}
+  if (g2conn !== null) { try { g2conn.close(); } catch (e) {} }
+  if (g3conn !== null) { try { g3conn.close(); } catch (e) {} }
+  pump();
+  if (sess) { sess.destroy(); }
+  lobby.tick();
+  pump();
+  lobby.destroy();
+  pump();
+});
+
+// welcome 配列の中から pending===true の welcome 件数を返す（PL-2 用ヘルパー）
+function welcomePendingCount(results) {
+  var n = 0;
+  var r = 0;
+  while (r < results.length) {
+    if (results[r].type === 'welcome' && results[r].pending === true) { n = n + 1; }
+    r = r + 1;
+  }
+  return n;
+}
 
 console.log('検証項目数=' + checked + ' 違反=' + violations);
 if (violations === 0) {
