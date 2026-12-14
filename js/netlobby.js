@@ -56,6 +56,8 @@ LTS.netlobby = (function () {
         var roomApplied = false;
         var guestSlot = {}; // ゲスト peerId ごとの control/colorIdx/ready
         var roomLastKey = {}; // ゲストごとに最後に送った room のキー(JSON.stringify)
+        // 段階6-5b: 準備確認中の matchId（null のときは受け付けない）
+        var readyMatchId = null;
         var swappedPeers = {}; // 段階6-4b: 次の room 送信で swapped:true を付けるゲスト
         // 段階6-4d-1b: kickGuest したゲストの接続を閉じる時刻(ms)＝now() + JOIN_REJECT_LINGER_MS。tick で猶予時間後に closePeer する。
         var kickClose = {};
@@ -233,6 +235,10 @@ LTS.netlobby = (function () {
                 // 段階6-4b: 受理済みゲストの roomSet を処理する
                 onRoomSet: function (peerId, msg) {
                     handleRoomSet(peerId, msg);
+                },
+                // 段階6-5b: 受理済みゲストの ready を処理する（pendingMode に依らず常に渡す）
+                onReady: function (peerId, matchId) {
+                    handleReady(peerId, matchId);
                 },
                 // 段階6-4d-2a: pendingMode===true のときだけ用名・保留判定・保留通知を join に渡す
                 usedNames: pendingMode ? function () {
@@ -416,6 +422,10 @@ LTS.netlobby = (function () {
                 confirmed = false;
                 changed = true;
                 autoUnconfirmed = true;
+            }
+            // 段階6-5b: ゲスト0人になったら準備確認も取り消す
+            if (readyMatchId !== null && newGuests.length === 0) {
+                readyMatchId = null;
             }
             // 5-11d-2 / 段階6-4a: ゲストが guests から消えたら、rosterLastKey / guestSlot / roomLastKey の記録も削除する（peerId は単調増加で再利用しない）
             var next = {};
@@ -851,6 +861,127 @@ LTS.netlobby = (function () {
                 emitChange();
             }
         }
+        // 段階6-5b: ゲストからの ready を処理する。checkUp 済みで matchId が一致する受理済みゲストだけを ready にする。
+        function handleReady(peerId, matchId) {
+            if (destroyed) {
+                return;
+            }
+            if (readyMatchId === null) {
+                return;
+            }
+            if (matchId !== readyMatchId) {
+                return;
+            }
+            if (status !== 'open' && status !== 'starting') {
+                return;
+            }
+            var found = false;
+            var k = 0;
+            while (k < guests.length) {
+                if (guests[k].peerId === peerId) {
+                    found = true;
+                    break;
+                }
+                k = k + 1;
+            }
+            if (!found) {
+                return;
+            }
+            var gs = guestSlot[peerId];
+            if (gs === undefined) {
+                return;
+            }
+            if (gs.ready === true) {
+                return;
+            }
+            gs.ready = true;
+            sendRooms();
+            refreshState();
+            emitChange();
+        }
+        // 段階6-5b: 準備確認を始める。成功で matchId を返す。失敗は null（error は変更しない）。
+        function beginReadyCheck() {
+            if (destroyed) {
+                return null;
+            }
+            if (status !== 'open') {
+                return null;
+            }
+            if (confirmed === false) {
+                return null;
+            }
+            syncGuests();
+            if (guests.length === 0) {
+                return null;
+            }
+            if (peerT === null) {
+                return null;
+            }
+            readyMatchId = LTS.netutil.makeMatchId(random);
+            var g = 0;
+            while (g < guests.length) {
+                var pid = guests[g].peerId;
+                var gs = guestSlot[pid];
+                if (gs !== undefined) {
+                    gs.ready = false;
+                }
+                g = g + 1;
+            }
+            var g2 = 0;
+            while (g2 < guests.length) {
+                var pid2 = guests[g2].peerId;
+                try {
+                    // 直上で readyMatchId を代入済みのため非 null（非nullアサーション: 代入直後の参照なので安全）
+                    peerT.send(pid2, { type: 'readyCheck', matchId: readyMatchId });
+                }
+                catch (e) { }
+                g2 = g2 + 1;
+            }
+            sendRooms();
+            refreshState();
+            emitChange();
+            return readyMatchId;
+        }
+        // 段階6-5b: 準備確認を取り消す。
+        function cancelReadyCheck() {
+            if (readyMatchId === null) {
+                return;
+            }
+            readyMatchId = null;
+            var g = 0;
+            while (g < guests.length) {
+                var pid = guests[g].peerId;
+                var gs = guestSlot[pid];
+                if (gs !== undefined) {
+                    gs.ready = false;
+                }
+                g = g + 1;
+            }
+            sendRooms();
+            refreshState();
+            emitChange();
+        }
+        // 段階6-5b: 準備状態を返す。ready はゲスト参加順。毎回新しいオブジェクトで、destroyed でも例外なし。
+        function readyState() {
+            var readyArr = [];
+            var g = 0;
+            while (g < guests.length) {
+                var pid = guests[g].peerId;
+                var gs = guestSlot[pid];
+                readyArr.push(gs !== undefined && gs.ready === true);
+                g = g + 1;
+            }
+            var allReady = guests.length > 0;
+            var g2 = 0;
+            while (g2 < readyArr.length) {
+                if (readyArr[g2] !== true) {
+                    allReady = false;
+                    break;
+                }
+                g2 = g2 + 1;
+            }
+            return { matchId: readyMatchId, ready: readyArr, allReady: allReady };
+        }
         // 段階6-4d-1b: ゲストを部屋から退出させる（open、確定中を含む。成功で true）。
         // 失敗時は何もせず error も変更しない。成功時は roomKick を送信し、
         // JOIN_REJECT_LINGER_MS 後の tick で closePeer する（closePeer は tick 側で行う）。
@@ -906,6 +1037,10 @@ LTS.netlobby = (function () {
             var autoUnconfirmed = (guests.length === 0 && confirmed);
             if (guests.length === 0 && confirmed) {
                 confirmed = false;
+            }
+            // 段階6-5b: ゲスト0人になったら準備確認も取り消す
+            if (readyMatchId !== null && guests.length === 0) {
+                readyMatchId = null;
             }
             error = null;
             refreshState();
@@ -1432,6 +1567,8 @@ LTS.netlobby = (function () {
                         gs.ready = false;
                     }
                 }
+                // 段階6-5b: 準備確認も取り消す
+                readyMatchId = null;
                 // 5-11d-2: 名簿送信記録をクリアし、全員に名簿を再送する
                 rosterLastKey = {};
                 // 段階6-4a: room 送信記録もクリアし、最新の部屋情報を再送する
@@ -1479,6 +1616,19 @@ LTS.netlobby = (function () {
             unconfirm: function () {
                 if (confirmed) {
                     confirmed = false;
+                    // 段階6-5b: 準備確認も取り消す
+                    if (readyMatchId !== null) {
+                        readyMatchId = null;
+                        var g = 0;
+                        while (g < guests.length) {
+                            var pid = guests[g].peerId;
+                            var gs = guestSlot[pid];
+                            if (gs !== undefined) {
+                                gs.ready = false;
+                            }
+                            g = g + 1;
+                        }
+                    }
                     refreshState();
                     emitChange();
                     sendRooms();
@@ -1494,6 +1644,18 @@ LTS.netlobby = (function () {
             // 毎回新しいオブジェクトで、destroyed でも例外を出さない。
             roomState: function () {
                 return { confirmed: confirmed, slots: roomSlots() };
+            },
+            // 段階6-5b: 準備確認を始める。成功で matchId を返す。
+            beginReadyCheck: function () {
+                return beginReadyCheck();
+            },
+            // 段階6-5b: 準備確認を取り消す。
+            cancelReadyCheck: function () {
+                cancelReadyCheck();
+            },
+            // 段階6-5b: 準備状態を返す。ready はゲスト参加順。
+            readyState: function () {
+                return readyState();
             },
             // 段階6-4d-2a: 保留中の名前を到着順で返す。pendingMode が false または join が null なら []。
             pendingList: function () {
@@ -1527,6 +1689,8 @@ LTS.netlobby = (function () {
                 roomLastKey = {};
                 swappedPeers = {};
                 kickClose = {};
+                // 段階6-5b: 準備確認もリセットする
+                readyMatchId = null;
                 // 5-12d-2: シグナリング再接続状態をすべて停止する（destroy 後は reconnect を呼ばない）
                 sigLost = false;
                 sigAttempts = 0;

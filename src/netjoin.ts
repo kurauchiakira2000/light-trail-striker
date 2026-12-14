@@ -114,6 +114,20 @@ LTS.netjoin = (function () {
         }
         return;
       }
+      // 段階6-5b: 受理済みゲストからの ready を onReady に渡す（checkUp で検証済みのみ。不正なら invalid++、キックしない）
+      if (typeof msg === 'object' && msg !== null && !Array.isArray(msg) && m.type === 'ready') {
+        if (rec.state === 'accepted' && typeof opts.onReady === 'function') {
+          var rr = LTS.validate.checkUp(msg, bytes);
+          if (rr.ok) {
+            try { opts.onReady(peerId, m.matchId as string); } catch (e) {}
+          } else {
+            stats.invalid++;
+          }
+        } else {
+          stats.ignored++;
+        }
+        return;
+      }
       if (typeof msg !== 'object' || msg === null || Array.isArray(msg) || typeof m.type !== 'string' || m.type !== 'hello') {
         stats.ignored++;
         return;

@@ -73,6 +73,7 @@ function newEnv(opts) {
     onInRoom: (opts && opts.onInRoom) || undefined,
     onKeepAliveAck: onKeepAliveAckCb,
     onRoomSet: onRoomSetCb,
+    onReady: (opts && opts.onReady) || undefined,
     usedNames: (opts && opts.usedNames) || undefined,
     holdWhen: (opts && opts.holdWhen) || undefined,
     holdFullWhen: (opts && opts.holdFullWhen) || undefined,
@@ -1695,6 +1696,118 @@ countGroup('Q-3 holdFullWhen 偽→真 で拒否切替', function () {
   step(env, 1);
   check(g3.results.length === 1 && g3.results[0].ok === false && g3.results[0].reason === 'full', 'Q-3c full=true で引き続き full 拒否 (実際=' + JSON.stringify(g3.results[0]) + ')');
   check(g3.results.length > 0, 'Q-3c 空振り防止(results3)');
+});
+
+// ============================================================
+// R-1 受理済みの ready が onReady に届く（段階6-5b：netjoin.ts）
+// ============================================================
+countGroup('R-1 受理済み ready が onReady に届く', function () {
+  var readyCalls = [];
+  var env = newEnv({ onReady: function (peerId, matchId) { readyCalls.push({ peerId: peerId, matchId: matchId }); } });
+  var g1 = connectGuest(env, '1.0.0', 'abc');
+  step(env, 1);
+  check(env.join.accepted().length === 1, 'R-1 受理済みであること');
+
+  env.ml.hostEnd(g1.index).emitData(JSON.stringify({ type: 'ready', matchId: 'abc123def456ghi7' }));
+  step(env, 1);
+
+  check(readyCalls.length === 1, 'R-1 onReady が 1 回呼ばれる (実際=' + readyCalls.length + '回)');
+  check(readyCalls.length > 0, 'R-1 空振り防止(readyCalls)');
+  check(readyCalls[0].peerId === 1 && readyCalls[0].matchId === 'abc123def456ghi7', 'R-1 onReady 引数 peerId=1,matchId="abc123def456ghi7" (実際=' + JSON.stringify(readyCalls[0]) + ')');
+  check(env.join.stats().invalid === 0, 'R-1 stats().invalid が増えない (実際=' + env.join.stats().invalid + ')');
+  check(env.join.stats().ignored === 0, 'R-1 stats().ignored が増えない (実際=' + env.join.stats().ignored + ')');
+  check(env.kicks.length === 0, 'R-1 kicks が空であること');
+  check(env.ml.clientEnd(g1.index).isClosed() === false, 'R-1 接続が閉じていないこと');
+});
+
+countGroup('R-2 不正な ready は onReady を呼ばず invalid++（キックなし・接続継続）', function () {
+  var readyCalls = [];
+  var cases = [
+    { label: 'matchId が数値', msg: { type: 'ready', matchId: 123 } },
+    { label: 'matchId が 65 文字', msg: { type: 'ready', matchId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' } },
+    { label: 'matchId キー無し', msg: { type: 'ready' } }
+  ];
+  var c = 0;
+  while (c < cases.length) {
+    var env = newEnv({ onReady: function (peerId, matchId) { readyCalls.push({ peerId: peerId, matchId: matchId }); } });
+    var g = connectGuest(env, '1.0.0', 'abc');
+    step(env, 1);
+    check(env.join.accepted().length === 1, cases[c].label + ' 受理済みであること');
+
+    env.ml.hostEnd(g.index).emitData(JSON.stringify(cases[c].msg));
+    step(env, 1);
+
+    check(readyCalls.length === 0, cases[c].label + ' onReady が呼ばれない (実際=' + readyCalls.length + '回)');
+    check(env.join.stats().invalid >= 1, cases[c].label + ' stats().invalid が増えている (実際=' + env.join.stats().invalid + ')');
+    check(env.kicks.length === 0, cases[c].label + ' kicks が空であること');
+    check(env.ml.clientEnd(g.index).isClosed() === false, cases[c].label + ' 接続が閉じていないこと');
+    c++;
+  }
+});
+
+countGroup('R-3 未受理・held・onReady 未指定の ready は呼ばれず ignored++（例外なし）', function () {
+  // 未受理ピアからの ready（onReady 指定でも呼ばれない）
+  (function () {
+    var readyCalls = [];
+    var env = newEnv({ onReady: function (peerId, matchId) { readyCalls.push({ peerId: peerId, matchId: matchId }); } });
+    var conn = env.ml.connect();
+    var index = env.connectCount;
+    env.connectCount++;
+    var ignoredBefore = env.join.stats().ignored;
+    env.ml.hostEnd(index).emitData(JSON.stringify({ type: 'ready', matchId: 'abc123' }));
+    step(env, 1);
+    check(readyCalls.length === 0, 'R-3a 未受理 ready で onReady が呼ばれない (実際=' + readyCalls.length + '回)');
+    check(env.join.stats().ignored === ignoredBefore + 1, 'R-3a 未受理 ready で stats().ignored が 1 増える (実際=' + env.join.stats().ignored + ')');
+    check(env.kicks.length === 0, 'R-3a kicks が空であること');
+    check(env.ml.clientEnd(index).isClosed() === false, 'R-3a 接続が閉じていないこと');
+  })();
+
+  // held ピアからの ready
+  (function () {
+    var holdFlag = true;
+    var env = newEnv({ holdWhen: function () { return holdFlag; } });
+    var conn = env.ml.connect();
+    var index = env.connectCount;
+    env.connectCount++;
+    var transport = LTS.peertransport.createClientTransport({ conn: conn });
+    var results = [];
+    var guest = LTS.netjoin.createGuest({
+      transport: transport,
+      version: '1.0.0',
+      name: 'held',
+      now: function () { return env.clk.v; },
+      onResult: function (r) { results.push(r); }
+    });
+    env.guests.push(guest);
+    step(env, 1);
+    check(env.join.pendingList().length === 1, 'R-3b 保留中であること');
+
+    var ignoredBefore = env.join.stats().ignored;
+    env.ml.hostEnd(index).emitData(JSON.stringify({ type: 'ready', matchId: 'abc123' }));
+    step(env, 1);
+    check(env.join.stats().ignored === ignoredBefore + 1, 'R-3b held ready で stats().ignored が 1 増える (実際=' + env.join.stats().ignored + ')');
+    check(env.kicks.length === 0, 'R-3b kicks が空であること');
+  })();
+
+  // onReady 未指定
+  (function () {
+    var env = newEnv();
+    var g1 = connectGuest(env, '1.0.0', 'abc');
+    step(env, 1);
+    check(env.join.accepted().length === 1, 'R-3c 受理済みであること');
+
+    var ignoredBefore = env.join.stats().ignored;
+    var threw = false;
+    try {
+      env.ml.hostEnd(g1.index).emitData(JSON.stringify({ type: 'ready', matchId: 'abc123' }));
+      step(env, 1);
+    } catch (e) {
+      threw = true;
+    }
+    check(threw === false, 'R-3c 例外を出さない');
+    check(env.join.stats().ignored === ignoredBefore + 1, 'R-3c onReady 未指定で stats().ignored が 1 増える (実際=' + env.join.stats().ignored + ')');
+    check(env.kicks.length === 0, 'R-3c kicks が空であること');
+  })();
 });
 
 // ============================================================

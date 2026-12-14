@@ -709,6 +709,7 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
     onInRoom?: (peerId: number) => void;    // ゲストの inRoom 受信通知（控室にいる間）
     onKeepAliveAck?: (peerId: number, seq: number) => void;  // 段階5-12e-1a: ゲストからの keepAliveAck 受信通知（受理済みのみ）
     onRoomSet?: (peerId: number, msg: { control?: string; colorIdx?: number }) => void;  // 段階6-4b: 受理済みゲストの roomSet(検証済み)
+    onReady?: (peerId: number, matchId: string) => void;  // 段階6-5b: 受理済みゲストの ready(検証済み)
     usedNames?: () => string[];              // 部屋内の既存名。指定時は受理前に重複を解決する
     holdWhen?: () => boolean;                // 真の間は、バージョンが合う hello を保留にする
     holdFullWhen?: () => boolean;            // holdWhen が真のとき、これも真なら保留せず 'full' で拒否する
@@ -839,6 +840,12 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
     unconfirm(): void;
     // 段階6-4d-1b: 部屋(open、確定中を含む)のゲストを退出させる。成功で true
     kickGuest(peerId: number): boolean;
+    // 段階6-5b: 準備確認を始める。成功で matchId を返す。失敗は null（error は変更しない）。
+    beginReadyCheck(): string | null;
+    // 段階6-5b: 準備確認を取り消す。
+    cancelReadyCheck(): void;
+    // 段階6-5b: 準備状態を返す。ready はゲスト参加順。毎回新しいオブジェクトで、destroyed でも例外を出さない。
+    readyState(): { matchId: string | null; ready: boolean[]; allReady: boolean };
     // 段階6-4a: 部屋の現在の状態（confirmed と slots のコピー）を返す。毎回新しいオブジェクトで、destroyed でも例外を出さない。
     roomState(): RoomState;
     pendingList(): { name: string }[];  // 保留中の名前(到着順)
