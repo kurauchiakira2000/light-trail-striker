@@ -55,6 +55,46 @@ LTS.host = (function () {
                 lastRttAt: -1
             });
         }
+        // 統計（kickedAtStart 処理で stats.kicks を使うため、init 送信より前に宣言する）
+        var stats = {
+            syncSent: 0,
+            syncOkAccepted: 0,
+            pingSamples: 0, // 受理された syncOk から得た RTT サンプル累計
+            kicks: 0, // キック累計
+            syncOkRejected: 0,
+            takeCalls: 0,
+            takeOnNonRide: 0,
+            waitFrames: 0,
+            holdSent: 0, // 待機中に健全ピアへ送った hold 累計
+            resendSent: 0, // 待機中に遅れピアへ再送した sync 累計
+            keepAliveSent: 0, // キック後ピアへ送った keepAlive 累計
+            resyncReceived: 0,
+            fullSent: 0,
+            rejectedMsgs: 0, // validate で拒否した受信メッセージ累計
+            rateLimited: 0 // レート制限で拒否した syncOk 累計
+        };
+        // 開始時キック(kickedAtStart): 準備確認の期限切れなどで開始時点でキック済みのピア。
+        // kickPlayer で ride/spin/explode を fade にし、stats.kicks を増やし、opts.onKick を try/catch で通知する。
+        // kickedAtStart 未指定・false のとき、このループは何も行わず挙動は完全に従来どおり。
+        // init は続く送信ループで従来どおり送る（kicked だからといって init を省略しない）。
+        // playing 以降のこのピアへの sync 送信は、tick の通常キック判定（peer.kicked === true は対象外）で止まる。
+        for (var pi = 0; pi < peers.length; pi++) {
+            var srcPeer = opts.peers[pi];
+            if (srcPeer.kickedAtStart === true) {
+                var peer = peers[pi];
+                peer.kicked = true;
+                for (var yi = 0; yi < peer.yourIds.length; yi++) {
+                    LTS.game.kickPlayer(state, peer.yourIds[yi]);
+                }
+                stats.kicks++;
+                if (opts.onKick) {
+                    try {
+                        opts.onKick(peer.peerId, peer.yourIds.slice());
+                    }
+                    catch (e) { }
+                }
+            }
+        }
         // 各ピアに init を送信
         var showPersonality = !!settings.showPersonality;
         for (var i = 0; i < peers.length; i++) {
@@ -74,23 +114,6 @@ LTS.host = (function () {
         var tickCount = 0; // ホスト内 tick 累計（待機中も毎 tick インクリメント）
         var waitTicks = 0; // 待機中の連続 tick 数（待機解除で0に戻す）
         var keepAliveSeq = 0; // keepAlive の連番（単調増加）
-        var stats = {
-            syncSent: 0,
-            syncOkAccepted: 0,
-            pingSamples: 0, // 受理された syncOk から得た RTT サンプル累計
-            kicks: 0, // キック累計
-            syncOkRejected: 0,
-            takeCalls: 0,
-            takeOnNonRide: 0,
-            waitFrames: 0,
-            holdSent: 0, // 待機中に健全ピアへ送った hold 累計
-            resendSent: 0, // 待機中に遅れピアへ再送した sync 累計
-            keepAliveSent: 0, // キック後ピアへ送った keepAlive 累計
-            resyncReceived: 0,
-            fullSent: 0,
-            rejectedMsgs: 0, // validate で拒否した受信メッセージ累計
-            rateLimited: 0 // レート制限で拒否した syncOk 累計
-        };
         // lens 検証: Array で長さ===players.length、各要素が object で pathLen/spinLen が整数かつ 0 以上、
         // pathLen <= 現在の state.players[i].path.length、spinLen <= spinCells 長
         function validateLens(lens) {

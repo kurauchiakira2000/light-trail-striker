@@ -465,6 +465,185 @@ function nextSample(env, delta, ci) {
 }
 
 // ============================================================
+// (L) 開始時キック(kickedAtStart)
+// ============================================================
+{
+  var lChecks = 0;
+  function lCheck(cond, msg) { check(cond, msg); lChecks++; }
+
+  function lMakeSettings() {
+    var players = [];
+    for (var i = 0; i < 3; i++) {
+      players.push({ name: 'CPU-' + (i + 1), colorIdx: i, control: 'arrows', isHuman: false });
+    }
+    return { count: 3, showPersonality: false, players: players };
+  }
+
+  // L-1: count=3、ゲスト2人([1],[2])のうち1人(peer 0)を kickedAtStart:true にして host を作る
+  (function () {
+    LTS.rng.setSource(mulberry32(301));
+    var settings = lMakeSettings();
+    var hub = LTS.transport.createLoopbackHub();
+    var clk = { v: 0 };
+    var conns = [];
+    var peers = [];
+    var specs = [ { yourIds: [1], kickedAtStart: true }, { yourIds: [2] } ];
+    for (var pi = 0; pi < specs.length; pi++) {
+      var spec = specs[pi];
+      var conn = hub.connect();
+      conns.push(conn);
+      peers.push({
+        peerId: conn.peerId,
+        yourIds: spec.yourIds.slice(),
+        syncEveryFrame: false,
+        ackRequired: true,
+        remoteControl: false,
+        kickedAtStart: spec.kickedAtStart === true
+      });
+    }
+    var onKickCalls = [];
+    var inits = [];
+    var syncKickedPlaying = 0;
+    var syncOtherPlaying = 0;
+    var kickEventsToOther = 0;
+    var host;
+    var origSend = hub.host.send;
+    hub.host.send = function (peerId, msg) {
+      if (msg.type === 'init') { inits.push(peerId); }
+      else if (msg.type === 'sync' && host) {
+        if (host.state.phase === 'playing' && msg.ended !== true) {
+          if (peerId === conns[0].peerId) { syncKickedPlaying++; }
+          else if (peerId === conns[1].peerId) {
+            syncOtherPlaying++;
+            for (var ei = 0; ei < msg.events.length; ei++) {
+              var ev = msg.events[ei];
+              if (ev.type === 'kick' && ev.id === 1) { kickEventsToOther++; }
+            }
+          }
+        }
+        if (peerId === conns[1].peerId) {
+          for (var ei = 0; ei < msg.events.length; ei++) {
+            var ev = msg.events[ei];
+            if (ev.type === 'kick' && ev.id === 1) { kickEventsToOther++; }
+          }
+        }
+      }
+      return origSend.call(hub.host, peerId, msg);
+    };
+    host = LTS.host.create({
+      transport: hub.host,
+      settings: settings,
+      peers: peers,
+      syncMode: 'grace',
+      graceCycles: 100,
+      now: function () { return clk.v; },
+      onKick: function (pid, ids) { onKickCalls.push({ peerId: pid, ids: ids.slice() }); }
+    });
+    hub.pump();
+    // ラッパーは観測窓（playing 中の 40 tick）まで維持する
+
+    lCheck(host.stats.kicks === 1, 'L-1 host.stats.kicks===1 (実際=' + host.stats.kicks + ')');
+    lCheck(onKickCalls.length === 1, 'L-1 onKick 1 回 (実際=' + onKickCalls.length + '回)');
+    lCheck(onKickCalls.length === 1 && onKickCalls[0].peerId === conns[0].peerId && JSON.stringify(onKickCalls[0].ids) === JSON.stringify([1]), 'L-1 onKick(peerId, [1]) (実際=' + JSON.stringify(onKickCalls) + ')');
+    lCheck(host.state.players[1].kicked === true, 'L-1 players[1].kicked===true');
+    lCheck(host.state.players[2].kicked !== true, 'L-1 players[2].kicked!==true');
+    lCheck(host.state.ended === false, 'L-1 ended===false (実際=' + host.state.ended + ')');
+
+    // init は両ゲストに届く
+    var initPeerIds = [];
+    for (var k = 0; k < inits.length; k++) { initPeerIds.push(inits[k]); }
+    initPeerIds.sort(function (a, b) { return a - b; });
+    var expectPeerIds = [conns[0].peerId, conns[1].peerId].sort(function (a, b) { return a - b; });
+    lCheck(inits.length === 2, 'L-1 init 2件 (実際=' + inits.length + '件)');
+    lCheck(JSON.stringify(initPeerIds) === JSON.stringify(expectPeerIds), 'L-1 init 送信先=両ゲスト (実際=' + JSON.stringify(initPeerIds) + ')');
+
+    // playing になるまで進める
+    var safety = 0;
+    while (host.state.phase !== 'playing' && safety < 500) { host.tick(); hub.pump(); safety++; }
+    lCheck(host.state.phase === 'playing', 'L-1 phase===playing (実際=' + host.state.phase + ')');
+
+    // さらに 40 tick 進め、playing 中の非終了 sync 配送を観測（KICK_SEC*FPS=60 未満なので通常キックは発生しない）
+    var t = 0;
+    while (t < 40 && !host.state.ended) { host.tick(); hub.pump(); t++; }
+
+    lCheck(syncKickedPlaying === 0, 'L-1 playing 中 kickedAtStart ピアへ sync 届かず (件数=' + syncKickedPlaying + ')');
+    lCheck(syncOtherPlaying > 0, 'L-1 playing 中他ゲストへ sync 届く (件数=' + syncOtherPlaying + ')');
+    lCheck(kickEventsToOther > 0, 'L-1 他ゲスト sync に kick イベント(id:1) (件数=' + kickEventsToOther + ')');
+    lCheck(host.state.frame > 0, 'L-1 試合が進行する (frame=' + host.state.frame + ')');
+  })();
+  // L-2: count=2、ゲスト1人([1]) を kickedAtStart:true → 生存者1人で aborted 終了
+  (function () {
+    LTS.rng.setSource(mulberry32(302));
+    var settings = { count: 2, showPersonality: false, players: [
+      { name: 'CPU-1', colorIdx: 0, control: 'arrows', isHuman: false },
+      { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+    ] };
+    var hub = LTS.transport.createLoopbackHub();
+    var clk = { v: 0 };
+    var conn = hub.connect();
+    var onKickCalls = [];
+    var inits = 0;
+    var origSend = hub.host.send;
+    hub.host.send = function (peerId, msg) {
+      if (msg.type === 'init') inits++;
+      return origSend.call(hub.host, peerId, msg);
+    };
+    var host = LTS.host.create({
+      transport: hub.host,
+      settings: settings,
+      peers: [{ peerId: conn.peerId, yourIds: [1], syncEveryFrame: false, ackRequired: true, remoteControl: false, kickedAtStart: true }],
+      syncMode: 'grace',
+      graceCycles: 100,
+      now: function () { return clk.v; },
+      onKick: function (pid, ids) { onKickCalls.push({ peerId: pid, ids: ids.slice() }); }
+    });
+    hub.pump();
+    hub.host.send = origSend;
+
+    lCheck(host.state.ended === true, 'L-2 ended===true (実際=' + host.state.ended + ')');
+    lCheck(host.state.aborted === true, 'L-2 aborted===true (実際=' + host.state.aborted + ')');
+    lCheck(host.state.winner === null, 'L-2 winner===null');
+    lCheck(host.state.players[1].kicked === true, 'L-2 players[1].kicked===true');
+    lCheck(host.stats.kicks === 1, 'L-2 host.stats.kicks===1 (実際=' + host.stats.kicks + ')');
+    lCheck(onKickCalls.length === 1 && onKickCalls[0].peerId === conn.peerId && JSON.stringify(onKickCalls[0].ids) === JSON.stringify([1]), 'L-2 onKick(peerId, [1]) (実際=' + JSON.stringify(onKickCalls) + ')');
+    lCheck(inits === 1, 'L-2 init がゲストに届く (件数=' + inits + ')');
+  })();
+  // L-3: kickedAtStart 未指定は従来どおり（kickPlayer も onKick も呼ばれない）
+  (function () {
+    LTS.rng.setSource(mulberry32(303));
+    var settings = lMakeSettings();
+    var hub = LTS.transport.createLoopbackHub();
+    var clk = { v: 0 };
+    var conns = [];
+    var peers = [];
+    for (var pi = 0; pi < 2; pi++) {
+      var conn = hub.connect();
+      conns.push(conn);
+      peers.push({ peerId: conn.peerId, yourIds: [pi + 1], syncEveryFrame: false, ackRequired: true, remoteControl: false });
+    }
+    var onKickCalls = [];
+    var host = LTS.host.create({
+      transport: hub.host,
+      settings: settings,
+      peers: peers,
+      syncMode: 'grace',
+      graceCycles: 100,
+      now: function () { return clk.v; },
+      onKick: function (pid, ids) { onKickCalls.push({ peerId: pid, ids: ids.slice() }); }
+    });
+    hub.pump();
+    var t = 0;
+    while (t < 30 && !host.state.ended) { host.tick(); hub.pump(); t++; }
+
+    lCheck(host.stats.kicks === 0, 'L-3 host.stats.kicks===0 (実際=' + host.stats.kicks + ')');
+    lCheck(onKickCalls.length === 0, 'L-3 onKick 未呼出 (実際=' + onKickCalls.length + '回)');
+    lCheck(host.state.players[1].kicked !== true, 'L-3 players[1].kicked!==true');
+    lCheck(host.state.players[2].kicked !== true, 'L-3 players[2].kicked!==true');
+  })();
+
+  lCheck(lChecks > 0, 'L 開始時キック グループ 空振り防止');
+}
+// ============================================================
 // 結果出力（最後の2行）
 // ============================================================
 console.log('検証項目数=' + checks + ' 違反=' + violations);

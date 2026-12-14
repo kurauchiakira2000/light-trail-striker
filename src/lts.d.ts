@@ -588,7 +588,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
   }
 
   // ゲームホスト（通信用）
-  interface HostPeer { peerId: number; yourIds: number[]; syncEveryFrame: boolean; ackRequired?: boolean; remoteControl?: boolean; }  // 既定 true: このピアの ack を待つか / remoteControl: 既定 true。false のピアはネットワーク入力で操作せず、remote.has の対象外になる（ホスト端末自身のクライアント用。人間入力・AI はホスト内の driver が担当する）。
+  interface HostPeer { peerId: number; yourIds: number[]; syncEveryFrame: boolean; ackRequired?: boolean; remoteControl?: boolean; kickedAtStart?: boolean; }  // 既定 true: このピアの ack を待つか / remoteControl: 既定 true。false のピアはネットワーク入力で操作せず、remote.has の対象外になる（ホスト端末自身のクライアント用。人間入力・AI はホスト内の driver が担当する）。kickedAtStart: true なら開始時点でキック済み（準備確認の期限切れなど）。init は送るが sync は送らない
   interface HostOptions {
     transport: HostTransport;
     settings: any;                 // TODO(type): createGame の settings と同じ
@@ -746,7 +746,7 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
 
   // ホスト端末用ネットワークセッション（段階5-8b-1）
   // 段階6-4c: autopilot===true ならネットワーク入力で操作せず、ホストの AI が操作する(remoteControl=false)
-  interface NetGuestSlot { peerId: number; yourIds: number[]; autopilot?: boolean; }
+  interface NetGuestSlot { peerId: number; yourIds: number[]; autopilot?: boolean; kickedAtStart?: boolean; }  // true なら開始時点でキック済み（同上）。init は送るが sync は送らない
   interface NetHostSessionOptions {
     settings: any;                              // session.ts と同じ（count, showPersonality, players）
     peerTransport: PeerHostTransport;           // リモートゲスト用（firstPeerId は 100 以上にすること）

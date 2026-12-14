@@ -1460,6 +1460,120 @@ countGroup('N-10 autopilot ゲスト', function () {
 });
 
 // ============================================================
+// N-11 開始時キック(kickedAtStart)
+// ============================================================
+countGroup('N-11 開始時キック(kickedAtStart)', function () {
+  var before = checked;
+
+  // N-11a guests に kickedAtStart:true を1人含む
+  (function () {
+    LTS.rng.setSource(mulberry32(250000));
+    var clk = { v: 250000 };
+    var ml = createMemLink();
+    var peerT = LTS.peertransport.createHostTransport({ host: ml.host, firstPeerId: 100 });
+    var settings = makeSettings(3);
+    var conns = [];
+    conns.push(ml.connect());
+    conns.push(ml.connect());
+    ml.pump();
+    var peers = peerT.peers();
+    check(peers.length === 2, 'N-11a peers 2件 (実際=' + peers.length + ')');
+
+    var guestClients = [];
+    var g = 0;
+    while (g < peers.length) {
+      var conn = conns[g];
+      var transport = LTS.peertransport.createClientTransport({ conn: conn });
+      var client = LTS.client.create({
+        transport: transport,
+        sendAck: true,
+        extrapolate: false,
+        now: function () { return clk.v; }
+      });
+      guestClients.push({ transport: transport, client: client });
+      g++;
+    }
+    ml.pump();
+
+    var sess = LTS.netsession.createHost({
+      settings: settings,
+      peerTransport: peerT,
+      guests: [
+        { peerId: peers[0], yourIds: [1], kickedAtStart: true },
+        { peerId: peers[1], yourIds: [2] }
+      ],
+      onEvent: function () {},
+      onKick: function () {},
+      syncMode: 'strict',
+      now: function () { return clk.v; }
+    });
+    ml.pump();
+
+    // init は両ゲストに届く（kickedAtStart ゲストにも init は送られる）
+    g = 0;
+    while (g < guestClients.length) {
+      check(guestClients[g].client.inited === true, 'N-11a ゲスト' + g + ' client.inited===true (実際=' + guestClients[g].client.inited + ')');
+      g++;
+    }
+    check(guestClients[0].client.syncApplied === 0, 'N-11a kickedAtStart ゲスト init直後 syncApplied===0 (実際=' + guestClients[0].client.syncApplied + ')');
+
+    check(sess.host.stats.kicks === 1, 'N-11a host.stats.kicks===1 (実際=' + sess.host.stats.kicks + ')');
+    check(sess.state.players[1].kicked === true, 'N-11a state.players[1].kicked===true');
+    check(sess.state.players[2].kicked !== true, 'N-11a state.players[2].kicked!==true');
+    check(sess.state.ended === false, 'N-11a ended===false (実際=' + sess.state.ended + ')');
+
+    // playing になるまで進める
+    var waited = 0;
+    while (sess.state.phase !== 'playing' && waited < 500) {
+      ml.frameTick();
+      ml.pump();
+      sess.tick();
+      clk.v = clk.v + 33;
+      ml.pump();
+      g = 0;
+      while (g < guestClients.length) {
+        guestClients[g].client.tick();
+        ml.pump();
+        g++;
+      }
+      waited++;
+    }
+    check(sess.state.phase === 'playing', 'N-11a phase===playing (実際=' + sess.state.phase + ')');
+
+    var appliedKickedAtPlay = guestClients[0].client.syncApplied;
+    var appliedOtherAtPlay = guestClients[1].client.syncApplied;
+
+    // 数十 tick 進める（playing 中、kickedAtStart ゲストへは sync が届かない）
+    var f = 0;
+    while (f < 60 && !sess.state.ended) {
+      ml.frameTick();
+      ml.pump();
+      sess.tick();
+      clk.v = clk.v + 33;
+      ml.pump();
+      g = 0;
+      while (g < guestClients.length) {
+        guestClients[g].client.tick();
+        ml.pump();
+        g++;
+      }
+      f++;
+    }
+
+    // playing 中、kickedAtStart ゲストへの sync は追加なし（ended の sync だけ届く可能性を許容）
+    var deltaKicked = guestClients[0].client.syncApplied - appliedKickedAtPlay;
+    check(deltaKicked === 0 || (deltaKicked === 1 && guestClients[0].client.view.ended), 'N-11a playing 中 kickedAtStart ゲストへ sync 追加なし (delta=' + deltaKicked + ' ended=' + guestClients[0].client.view.ended + ')');
+    var deltaOther = guestClients[1].client.syncApplied - appliedOtherAtPlay;
+    check(deltaOther > 0, 'N-11a playing 中他ゲストへ sync 追加あり (delta=' + deltaOther + ')');
+    check(deltaKicked === 0 || deltaOther > 0, 'N-11a 空振り防止(syncApplied delta)');
+
+    sess.destroy();
+  })();
+
+  check(checked - before > 0, 'N-11 チェック件数が0ではない');
+});
+
+// ============================================================
 // サマリー
 // ============================================================
 console.log('検証項目数=' + checked + ' 違反=' + violations);

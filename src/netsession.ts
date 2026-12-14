@@ -165,13 +165,18 @@ LTS.netsession = (function () {
     while (g < opts.guests.length) {
       guest = opts.guests[g];
       // 段階6-4c: autopilot===true のゲストは remoteControl:false（ホストの AI が操作する）
-      peers.push({
+      var peer: LTS.HostPeer = {
         peerId: guest.peerId,
         yourIds: guest.yourIds,
         syncEveryFrame: false,
         ackRequired: true,
         remoteControl: guest.autopilot === true ? false : true
-      });
+      };
+      // 開始時キック: guest.kickedAtStart===true のときだけ HostPeer に kickedAtStart:true を渡す（それ以外はキー自体を付けない）
+      if (guest.kickedAtStart === true) {
+        peer.kickedAtStart = true;
+      }
+      peers.push(peer);
       g++;
     }
 
