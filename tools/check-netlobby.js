@@ -9399,6 +9399,330 @@ function welcomePendingCount(results) {
   return n;
 }
 
+// ============================================================
+// LV-1..LV-8 部屋の生存確認(段階6-6：netlobby.ts の checkRoomLiveness)
+// ============================================================
+
+countGroup('LV-1 応答するゲストは heartbeat を長時間続けてもキックされない', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'LV-1 status=open (実際=' + lobby.state().status + ')');
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var steps = waitRoom(lobby, g0, clk, 200);
+  check(g0.conn !== null, 'LV-1 g0 接続完了');
+  check(lobby.state().guests.length === 1, 'LV-1 guests 1件');
+
+  var i = 0;
+  while (i < 60) {
+    clk.v = clk.v + 1000;
+    lobby.heartbeat();
+    pump();
+    var k = findKeepAlive(g0.received, i + 1);
+    check(k !== null, 'LV-1 keepAlive seq=' + (i + 1) + ' 受信 (i=' + i + ')');
+    if (k !== null) {
+      sendAck(g0, k.seq);
+    }
+    lobby.tick();
+    pump();
+    check(lobby.state().guests.length === 1, 'LV-1 g0 キックされず維持 (i=' + i + ')');
+    i = i + 1;
+  }
+  check(lobby.state().guests.length === 1, 'LV-1 60秒後も guests 1件のまま');
+  lobby.destroy(); pump();
+});
+
+countGroup('LV-2b 4999ms 未満ではキックされず、5000ms 経過後の tick で接続が閉じられ guests から消える', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  pump(); pump(); lobby.tick(); pump();
+  check(lobby.state().guests.length === 2, 'LV-2b guests 2件');
+
+  // g0 は応答して roomSeen を更新し続け、g1 は応答しない。keepAlive は両方に送られる（keepAliveSent 対象となる）
+  clk.v = clk.v + 1000;
+  lobby.heartbeat(); pump();
+  var k0 = findKeepAlive(g0.received, 1);
+  if (k0 !== null) { sendAck(g0, k0.seq); }
+
+  // 4999ms 後（clk=254999）：まだキックされない
+  clk.v = clk.v + 3999;
+  lobby.tick(); pump();
+  check(lobby.state().guests.length === 2, 'LV-2b 4999ms では g1 も維持 (実際=' + lobby.state().guests.length + ')');
+
+  // ちょうど 5000ms 後（clk=255000）：g1 がキックされ、g0 は残る
+  clk.v = clk.v + 1;
+  lobby.heartbeat(); pump();
+  k0 = findKeepAlive(g0.received, 2);
+  if (k0 !== null) { sendAck(g0, k0.seq); }
+  lobby.tick(); pump();
+  check(lobby.state().guests.length === 1, 'LV-2b 5000ms 後 guests 1件 (実際=' + lobby.state().guests.length + ')');
+  var names = lobby.state().guests.map(function (g) { return g.name; });
+  check(names.indexOf('g0') >= 0 && names.indexOf('g1') === -1, 'LV-2b g0 残り g1 消滅 (names=' + JSON.stringify(names) + ')');
+  lobby.destroy(); pump();
+});
+
+countGroup('LV-3 確定中(confirmed)でもキックされ、最後の1人なら confirmed が自動で false になる', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  pump(); pump(); lobby.tick(); pump();
+  check(lobby.state().guests.length === 1, 'LV-3 g0 受理済み');
+  check(lobby.confirm() === true, 'LV-3 confirm 成功');
+  check(lobby.roomState().confirmed === true, 'LV-3 confirmed===true');
+
+  // keepAlive を送信して g0 を生存確認対象にする（ack は返さない）
+  lobby.heartbeat(); pump();
+
+  clk.v = clk.v + 5000;
+  lobby.tick(); pump();
+  check(lobby.state().guests.length === 0, 'LV-3 confirmed 中でもキックされ guests 0 (実際=' + lobby.state().guests.length + ')');
+  check(lobby.roomState().confirmed === false, 'LV-3 最後の1人なので confirmed===false');
+  lobby.destroy(); pump();
+});
+
+countGroup('LV-4 starting 中に応答しないゲストは 5 秒でキックされ、残りが ready なら開始できる', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  pump(); pump(); lobby.tick(); pump();
+  check(lobby.state().guests.length === 2, 'LV-4 guests 2件');
+  check(lobby.confirm() === true, 'LV-4 confirm 成功');
+  check(lobby.requestReadyStart(makeSettings(3)) === true, 'LV-4 requestReadyStart 成功');
+  check(lobby.state().status === 'starting', 'LV-4 status=starting');
+
+  var readyMatchId = lobby.readyState().matchId;
+  check(readyMatchId !== null, 'LV-4 readyMatchId 非 null');
+
+  clk.v = clk.v + 1000;
+  lobby.heartbeat(); pump();
+  var k0 = findKeepAlive(g0.received, 1);
+  if (k0 !== null) { sendAck(g0, k0.seq); }
+  g0.transport.send({ type: 'ready', matchId: readyMatchId });
+  pump();
+  lobby.tick(); pump();
+
+  clk.v = clk.v + 4000;
+  lobby.tick(); pump();
+  check(lobby.state().guests.length === 1, 'LV-4 starting 中でも g1 キック (実際=' + lobby.state().guests.length + ')');
+
+  check(lobby.state().status === 'playing', 'LV-4 全員 ready で status=playing (実際=' + lobby.state().status + ')');
+  var sess = lobby.takeSession();
+  check(sess !== null, 'LV-4 takeSession() 非 null');
+  if (sess !== null) { sess.destroy(); }
+  lobby.destroy(); pump();
+});
+
+countGroup('LV-5 pendingMode:true 保留ゲストへの生存確認', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 3,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    pendingMode: true,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'LV-5 status=open');
+
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  pump(); pump(); lobby.tick(); pump();
+  check(lobby.state().guests.length === 1, 'LV-5 g0 受理済み');
+  check(lobby.confirm() === true, 'LV-5 confirm 成功');
+
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  var g2 = rawGuest(lobby.state().roomId, clk, 'g2');
+  pump(); pump(); lobby.tick(); pump();
+  check(lobby.state().guests.length === 1, 'LV-5 g0 のみ guests (g1,g2 は保留)');
+  check(lobby.pendingList().length === 2, 'LV-5 pendingList 2件 (実際=' + lobby.pendingList().length + '件)');
+
+  lobby.heartbeat(); pump();
+  var g1recv = g1.received.filter(function (m) { return m.type === 'keepAlive'; });
+  var g2recv = g2.received.filter(function (m) { return m.type === 'keepAlive'; });
+  check(g1recv.length === 1, 'LV-5 保留 g1 に keepAlive 1通 (実際=' + g1recv.length + '件)');
+  check(g1recv.length > 0 && g1recv[0].rtt === undefined, 'LV-5 保留 keepAlive rtt  undefined');
+  check(g2recv.length === 1, 'LV-5 保留 g2 に keepAlive 1通 (実際=' + g2recv.length + '件)');
+  check(g2recv.length > 0 && g2recv[0].rtt === undefined, 'LV-5 保留 keepAlive g2 rtt  undefined');
+
+  // 4000ms 後：g1・g2 とも保留のまま残る（g0・g2 はここで ack して roomSeen を更新、g1 は ack しない）
+  clk.v = clk.v + 4000;
+  lobby.heartbeat(); pump();
+  var k0b = findKeepAlive(g0.received, 2);
+  var k2 = findKeepAlive(g2.received, 2);
+  if (k0b !== null) { sendAck(g0, k0b.seq); }
+  if (k2 !== null) { sendAck(g2, k2.seq); }
+  lobby.tick(); pump();
+  check(lobby.pendingList().length === 2, 'LV-5 4000ms 後 pendingList 2件 (実際=' + lobby.pendingList().length + '件)');
+
+  // 5000ms 後：g1 はキックされ、g0・g2 は最近 ack 済みなので残る
+  // （join.tick() は checkRoomLiveness より前に回るため、pendingList からの除外は次のティックで反映される）
+  clk.v = clk.v + 1000;
+  lobby.tick(); pump();
+  lobby.tick(); pump();
+  check(lobby.pendingList().length === 1, 'LV-5 g1 キック後 pendingList 1件 (実際=' + lobby.pendingList().length + '件)');
+  var pendAfter = lobby.pendingList().map(function (p) { return p.name; });
+  check(pendAfter.indexOf('g2') >= 0 && pendAfter.indexOf('g1') === -1, 'LV-5 g2 残り g1 消滅 (pending=' + JSON.stringify(pendAfter) + ')');
+  lobby.destroy(); pump();
+});
+
+countGroup('LV-6 playing 中は部屋の判定をしない。returnToRoom 後は猶予が再開', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  pump(); pump(); lobby.tick(); pump();
+  check(lobby.state().guests.length === 2, 'LV-6 guests 2件');
+  check(lobby.confirm() === true, 'LV-6 confirm 成功');
+
+  // heartbeat を1回以上走らせ、両ゲストが ack を返す → keepAliveSent を立てておく
+  clk.v = clk.v + 1000;
+  lobby.heartbeat(); pump();
+  var k0 = findKeepAlive(g0.received, 1);
+  var k1 = findKeepAlive(g1.received, 1);
+  if (k0 !== null) { sendAck(g0, k0.seq); }
+  if (k1 !== null) { sendAck(g1, k1.seq); }
+  lobby.tick(); pump();
+
+  check(lobby.start(makeSettings(4)) !== null, 'LV-6 start 成功');
+  check(lobby.state().status === 'playing', 'LV-6 status=playing');
+
+  // playing 中は応答しない（60秒以上）。lobby.tick だけでキックされないこと（playing 中は部屋の判定をしない）。
+  var s = 0;
+  while (s < 60) {
+    clk.v = clk.v + 1000;
+    lobby.tick(); pump();
+    s = s + 1;
+  }
+  check(lobby.state().status === 'playing', 'LV-6 60秒後も playing');
+  check(lobby.state().guests.length === 2, 'LV-6 playing 中も guests 2件 (実際=' + lobby.state().guests.length + ')');
+
+  check(lobby.returnToRoom() === true, 'LV-6 returnToRoom 成功');
+  check(lobby.state().status === 'open', 'LV-6 returnToRoom 後 status=open');
+
+  // returnToRoom の直後、時計を ROOM_KICK_SEC*1000-1 ms 進めて tick してもキックされない（猶予が再開した証拠）。
+  clk.v = clk.v + (C.ROOM_KICK_SEC * 1000 - 1);
+  lobby.tick(); pump();
+  check(lobby.state().guests.length === 2, 'LV-6 returnToRoom 後ROOM_KICK_SEC-1ms でもキックされない (実際=' + lobby.state().guests.length + ')');
+
+  // g0 は keepAlive に ack し、g1 は応答しない。
+  clk.v = clk.v + 1000;
+  lobby.heartbeat(); pump();
+  var k0b = findKeepAlive(g0.received, 2);
+  if (k0b !== null) { sendAck(g0, k0b.seq); }
+  // g1 は ack しない（roomSeen は returnToRoom 時点でのまま）
+
+  // さらに 1ms 進めて tick すると応答しないゲスト（g1）はキックされる。
+  clk.v = clk.v + 1;
+  lobby.tick(); pump();
+  check(lobby.state().guests.length === 1, 'LV-6 ROOM_KICK_SEC経過後 guests 1件 (実際=' + lobby.state().guests.length + ')');
+  var names = lobby.state().guests.map(function (g) { return g.name; });
+  check(names.indexOf('g0') >= 0 && names.indexOf('g1') === -1, 'LV-6 g0 残り g1 消滅 (names=' + JSON.stringify(names) + ')');
+
+  lobby.destroy(); pump();
+});
+
+countGroup('LV-7 pendingMode:false 受理済みゲストは 5 秒でキックされる', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    pendingMode: false,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+  pump(); pump(); lobby.tick(); pump();
+  check(lobby.state().guests.length === 2, 'LV-7 guests 2件');
+
+  clk.v = clk.v + 1000;
+  lobby.heartbeat(); pump();
+  var k0 = findKeepAlive(g0.received, 1);
+  if (k0 !== null) { sendAck(g0, k0.seq); }
+  // 4000ms 後（clk=254000）：両方維持
+  clk.v = clk.v + 3000;
+  lobby.tick(); pump();
+  check(lobby.state().guests.length === 2, 'LV-7 4000ms では両方維持');
+
+  // 5000ms 後（clk=255000）：g1 のみキック
+  clk.v = clk.v + 1000;
+  lobby.heartbeat(); pump();
+  k0 = findKeepAlive(g0.received, 2);
+  if (k0 !== null) { sendAck(g0, k0.seq); }
+  lobby.tick(); pump();
+  check(lobby.state().guests.length === 1, 'LV-7 5000ms 後 guests 1件 (実際=' + lobby.state().guests.length + ')');
+  var names = lobby.state().guests.map(function (g) { return g.name; });
+  check(names.indexOf('g0') >= 0 && names.indexOf('g1') === -1, 'LV-7 g0 残り g1 消滅');
+  lobby.destroy(); pump();
+});
+
+countGroup('LV-8 kickGuest 済みゲストは二重処理されず、destroy 後も tick で例外なし', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  pump(); pump(); lobby.tick(); pump();
+  check(lobby.state().guests.length === 1, 'LV-8 g0 受理済み');
+
+  var g0peer = lobby.state().guests[0].peerId;
+  check(lobby.kickGuest(g0peer) === true, 'LV-8 kickGuest 成功');
+  lobby.tick(); pump();
+  check(lobby.state().guests.length === 0, 'LV-8 kickGuest 後 guests 0');
+  var threw = false;
+  try { lobby.tick(); pump(); } catch (e) { threw = true; }
+  check(threw === false, 'LV-8 kickGuest 後 tick で例外なし');
+
+  lobby.destroy();
+  threw = false;
+  try { lobby.tick(); pump(); } catch (e) { threw = true; }
+  check(threw === false, 'LV-8 destroy 後 tick で例外なし');
+});
+
 console.log('検証項目数=' + checked + ' 違反=' + violations);
 if (violations === 0) {
   console.log('✔ netlobby OK');

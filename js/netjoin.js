@@ -104,6 +104,17 @@ LTS.netjoin = (function () {
                         return;
                     }
                 }
+                // 段階6-6: 保留中(held)の接続からの keepAliveAck を onHeldKeepAliveAck に渡す（seq が整数のときのみ。未指定・非整数は従来どおり ignored++）
+                if (rec.state === 'held' && typeof opts.onHeldKeepAliveAck === 'function') {
+                    var hseq = m.seq;
+                    if (typeof hseq === 'number' && Number.isInteger(hseq)) {
+                        try {
+                            opts.onHeldKeepAliveAck(peerId, hseq);
+                        }
+                        catch (e) { }
+                        return;
+                    }
+                }
                 stats.ignored++;
                 return;
             }

@@ -61,6 +61,10 @@ LTS.netlobby = (function () {
         var swappedPeers = {}; // 段階6-4b: 次の room 送信で swapped:true を付けるゲスト
         // 段階6-4d-1b: kickGuest したゲストの接続を閉じる時刻(ms)＝now() + JOIN_REJECT_LINGER_MS。tick で猶予時間後に closePeer する。
         var kickClose = {};
+        // 段階6-6: 部屋の生存確認用。各ゲスト/保留ピアの最後の応答(keepAliveAck)または参加・復帰時刻(ms)。未定義＝未記録。
+        var roomSeen = {};
+        // 段階6-6: keepAlive を一度でも送信したゲスト/保留ピア。送信したことのないピアは生存確認の対象外にする（応答を求めていないため）。
+        var keepAliveSent = {};
         var linkHandle = null;
         var peerT = null;
         var join = null;
@@ -179,6 +183,8 @@ LTS.netlobby = (function () {
                     if (!found) {
                         return;
                     }
+                    // 段階6-6: 受理済みゲストの keepAliveAck を生存確認の応答として記録する
+                    roomSeen[peerId] = now();
                     var sendTime = keepAliveSendTimes[seq];
                     if (sendTime === undefined) {
                         return;
@@ -203,6 +209,8 @@ LTS.netlobby = (function () {
                     // ゲストが受理されて状況が変われば古くなるため null に戻す。
                     error = null;
                     guests.push({ peerId: info.peerId, name: info.name });
+                    // 段階6-6: 受理済みゲストの生存確認時刻を記録する（promote 経由でも onAccept から呼ばれるためここで更新される）
+                    roomSeen[info.peerId] = now();
                     // 5-11g-2: 受理した時点で控室にいる扱い（予告中に参加したゲストもこれで控室にいる扱いになる）
                     inRoom[info.peerId] = true;
                     // 段階6-4a: guestSlot の割り当て（control:'arrows'、colorIdx は roomSlots 内の使用済み色を除いた最小の色、ready:false）
@@ -271,9 +279,15 @@ LTS.netlobby = (function () {
                     return LTS.netutil.isRoomFull(guests.length, join.pendingList().length, maxGuests);
                 } : undefined,
                 onPending: pendingMode ? function (info) {
+                    // 段階6-6: 保留中ゲストの生存確認時刻を記録する
+                    roomSeen[info.peerId] = now();
                     sendRooms();
                     refreshState();
                     emitChange();
+                } : undefined,
+                // 段階6-6: pendingMode のときだけ保留中ゲストからの keepAliveAck を生存確認時刻の更新に使う
+                onHeldKeepAliveAck: pendingMode ? function (peerId, seq) {
+                    roomSeen[peerId] = now();
                 } : undefined
             });
             status = 'open';
@@ -421,6 +435,31 @@ LTS.netlobby = (function () {
                 }
             }
             guests = newGuests;
+            // 段階6-6: 生存確認記録から、guests にも保留リストにも属さなくなった peerId を削除する
+            var keep = {};
+            var k = 0;
+            while (k < newGuests.length) {
+                keep[newGuests[k].peerId] = true;
+                k = k + 1;
+            }
+            if (pendingMode && join) {
+                var pends = join.pendingList();
+                var p2 = 0;
+                while (p2 < pends.length) {
+                    keep[pends[p2].peerId] = true;
+                    p2 = p2 + 1;
+                }
+            }
+            for (var pid in roomSeen) {
+                if (keep[pid] !== true) {
+                    delete roomSeen[pid];
+                }
+            }
+            for (var pid in keepAliveSent) {
+                if (keep[pid] !== true) {
+                    delete keepAliveSent[pid];
+                }
+            }
             // 段階6-4a: ゲストが 0 人になり確定中なら確定を解除する（emitChange は changed のまとめて行う）
             if (newGuests.length === 0 && confirmed) {
                 confirmed = false;
@@ -493,6 +532,76 @@ LTS.netlobby = (function () {
                 return true;
             }
             return false;
+        }
+        // 段階6-6: 部屋の生存確認。応答が滞ったゲスト・保留ピアを接続ごと切断する。
+        function checkRoomLiveness() {
+            if (destroyed) {
+                return;
+            }
+            if (status !== 'open' && status !== 'starting') {
+                return;
+            }
+            if (!peerT || !join) {
+                return;
+            }
+            var t = now();
+            var processed = {};
+            // タイマー予告（requestStart）による開始がこのティックで行われる場合、ロビー側でキックせず、
+            // 試合側（host.ts）のキック処理に委ねる（launch と同ティックでの排除を避ける）。
+            var launchTick = (status === 'starting' && pendingSettings !== null && t >= startAt);
+            // 受理済みゲストをチェックする（keepAlive を一度も送っていないピアは応答を求めていないため対象外）
+            var g = 0;
+            while (g < guests.length) {
+                var pid = guests[g].peerId;
+                if (processed[pid] !== true) {
+                    processed[pid] = true;
+                    if (!keepAliveSent[pid]) {
+                        continue;
+                    }
+                    if (launchTick) {
+                        continue;
+                    }
+                    if (roomSeen[pid] === undefined) {
+                        roomSeen[pid] = t;
+                    }
+                    if (t - roomSeen[pid] >= C.ROOM_KICK_SEC * 1000) {
+                        try {
+                            peerT.closePeer(pid);
+                        }
+                        catch (e) { }
+                        delete roomSeen[pid];
+                    }
+                }
+                g = g + 1;
+            }
+            // pendingMode のときだけ保留中ゲストもチェックする（keepAlive を一度も送っていないピアは対象外）
+            if (pendingMode) {
+                var pends = join.pendingList();
+                var p = 0;
+                while (p < pends.length) {
+                    var ppid = pends[p].peerId;
+                    if (processed[ppid] !== true) {
+                        processed[ppid] = true;
+                        if (!keepAliveSent[ppid]) {
+                            continue;
+                        }
+                        if (launchTick) {
+                            continue;
+                        }
+                        if (roomSeen[ppid] === undefined) {
+                            roomSeen[ppid] = t;
+                        }
+                        if (t - roomSeen[ppid] >= C.ROOM_KICK_SEC * 1000) {
+                            try {
+                                peerT.closePeer(ppid);
+                            }
+                            catch (e) { }
+                            delete roomSeen[ppid];
+                        }
+                    }
+                    p = p + 1;
+                }
+            }
         }
         // 段階6-4d-3: 確定解除などで保留ゲストを到着順に自動追加する。
         // pendingMode が false、destroyed、join が null、confirmed、status!=='open' のいずれかなら何もしない。
@@ -1120,6 +1229,8 @@ LTS.netlobby = (function () {
             delete inRoom[peerId];
             delete rttAveragers[peerId];
             delete lastAckAt[peerId];
+            delete roomSeen[peerId];
+            delete keepAliveSent[peerId];
             // ゲストが 0 人になり確定中なら確定を解除する
             var autoUnconfirmed = (guests.length === 0 && confirmed);
             if (guests.length === 0 && confirmed) {
@@ -1431,6 +1542,8 @@ LTS.netlobby = (function () {
                     return;
                 }
                 join.tick();
+                // 段階6-6: 部屋の生存確認（status が open/starting のブロック内）。同 tick の syncGuests で closePeer の結果を guests に反映させるため syncGuests の前に置く。
+                checkRoomLiveness();
                 syncGuests();
                 // 5-11d-2: 変化があれば最新の名簿を全ゲストへ送る（重複送信は sendRosters で抑制）。
                 // 5-11d-3: 予告中も新規参加ゲストへの名簿送付のため送る。
@@ -1602,7 +1715,22 @@ LTS.netlobby = (function () {
                         peerT.send(peerId, msg);
                     }
                     catch (e) { }
+                    keepAliveSent[peerId] = true;
                     g = g + 1;
+                }
+                // 段階6-6: pendingMode のとき、保留中の各ゲストにも keepAlive を送る（rtt は載せない）
+                if (pendingMode && join) {
+                    var pends = join.pendingList();
+                    var p = 0;
+                    while (p < pends.length) {
+                        var ppid = pends[p].peerId;
+                        try {
+                            peerT.send(ppid, { type: 'keepAlive', seq: seq });
+                        }
+                        catch (e) { }
+                        keepAliveSent[ppid] = true;
+                        p = p + 1;
+                    }
                 }
             },
             // TODO(type): settings は game/settings と同じ構造（netlobby では players と count のみ使用）
@@ -1697,6 +1825,21 @@ LTS.netlobby = (function () {
                 status = 'open';
                 error = null;
                 syncGuests(); // 切断したゲストを guests から外す（ゲスト0人なら確定も解除する）
+                // 段階6-6: 復帰時点で生存確認時刻を再初期化し、試合中の長時間滞在をペナルティにしない（保留ゲストも含める）
+                var t = now();
+                var g2 = 0;
+                while (g2 < guests.length) {
+                    roomSeen[guests[g2].peerId] = t;
+                    g2 = g2 + 1;
+                }
+                if (pendingMode && join) {
+                    var pends = join.pendingList();
+                    var p3 = 0;
+                    while (p3 < pends.length) {
+                        roomSeen[pends[p3].peerId] = t;
+                        p3 = p3 + 1;
+                    }
+                }
                 // 段階6-4a: 全ゲストの ready を false に戻す
                 for (var pid in guestSlot) {
                     var gs = guestSlot[pid];
@@ -1838,6 +1981,8 @@ LTS.netlobby = (function () {
                 roomLastKey = {};
                 swappedPeers = {};
                 kickClose = {};
+                roomSeen = {};
+                keepAliveSent = {};
                 // 段階6-5b: 準備確認もリセットする
                 readyMatchId = null;
                 // 段階6-5c: 準備確認つき開始の状態もリセットする

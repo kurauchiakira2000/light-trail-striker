@@ -48,6 +48,7 @@ function newEnv(opts) {
   var guests = [];
   var connectCount = 0;
   var keepAliveAcks = [];
+  var heldAcks = [];
   var roomSetCalls = [];
   // onKeepAliveAck 未指定時は記録用の既定コールバックを設定。noKeepAliveAck===true で未指定（undefined）を再現。
   var onKeepAliveAckCb;
@@ -56,6 +57,7 @@ function newEnv(opts) {
   } else {
     onKeepAliveAckCb = (opts && opts.onKeepAliveAck) || function (peerId, seq) { keepAliveAcks.push({ peerId: peerId, seq: seq }); };
   }
+  var onHeldKeepAliveAckCb = (opts && opts.onHeldKeepAliveAck) || undefined;
   var onRoomSetCb;
   if (opts && opts.noOnRoomSet === true) {
     onRoomSetCb = undefined;
@@ -72,6 +74,7 @@ function newEnv(opts) {
     onLeave: function (info) { leaves.push(info); },
     onInRoom: (opts && opts.onInRoom) || undefined,
     onKeepAliveAck: onKeepAliveAckCb,
+    onHeldKeepAliveAck: onHeldKeepAliveAckCb,
     onRoomSet: onRoomSetCb,
     onReady: (opts && opts.onReady) || undefined,
     usedNames: (opts && opts.usedNames) || undefined,
@@ -82,7 +85,7 @@ function newEnv(opts) {
   return {
     ml: ml, hostT: hostT, clk: clk, kicks: kicks, accepts: accepts,
     leaves: leaves, join: join, guests: guests, connectCount: connectCount,
-    keepAliveAcks: keepAliveAcks, roomSetCalls: roomSetCalls
+    keepAliveAcks: keepAliveAcks, heldAcks: heldAcks, roomSetCalls: roomSetCalls
   };
 }
 
@@ -1807,6 +1810,73 @@ countGroup('R-3 未受理・held・onReady 未指定の ready は呼ばれず ig
     check(threw === false, 'R-3c 例外を出さない');
     check(env.join.stats().ignored === ignoredBefore + 1, 'R-3c onReady 未指定で stats().ignored が 1 増える (実際=' + env.join.stats().ignored + ')');
     check(env.kicks.length === 0, 'R-3c kicks が空であること');
+  })();
+});
+
+// ============================================================
+// SA-1..SA-3 保留中(held)ピアの keepAliveAck（段階6-6：netjoin.ts の onHeldKeepAliveAck）
+// ============================================================
+
+countGroup('SA-1 保留中ピアの keepAliveAck で onHeldKeepAliveAck が呼ばれる', function () {
+  var env = newEnv({
+    holdWhen: function () { return true; },
+    onHeldKeepAliveAck: function (pid, seq) { env.heldAcks.push({ peerId: pid, seq: seq }); },
+    onKeepAliveAck: function (pid, seq) { env.keepAliveAcks.push({ peerId: pid, seq: seq }); }
+  });
+  var g1 = connectGuest(env, '1.0.0', 'held');
+  step(env, 1);
+  check(env.join.accepted().length === 0, 'SA-1 accepted が空であること');
+  check(env.join.pendingList().length === 1, 'SA-1 pendingList 長が 1 であること (実際=' + env.join.pendingList().length + '件)');
+  check(g1.results.length === 1 && g1.results[0].pending === true, 'SA-1 welcome pending=true であること');
+
+  env.ml.hostEnd(g1.index).emitData(JSON.stringify({ type: 'keepAliveAck', seq: 11 }));
+  step(env, 1);
+
+  check(env.heldAcks.length === 1, 'SA-1 onHeldKeepAliveAck が 1 回呼ばれる (実際=' + env.heldAcks.length + '回)');
+  check(env.heldAcks.length > 0 && env.heldAcks[0].peerId === 1 && env.heldAcks[0].seq === 11, 'SA-1 引数 peerId=1,seq=11 (実際=' + JSON.stringify(env.heldAcks[0]) + ')');
+  check(env.keepAliveAcks.length === 0, 'SA-1 onKeepAliveAck は呼ばれない (実際=' + env.keepAliveAcks.length + '回)');
+  check(env.join.stats().ignored === 0, 'SA-1 stats().ignored が増えない (実際=' + env.join.stats().ignored + ')');
+  check(env.kicks.length === 0, 'SA-1 kicks が空であること');
+});
+
+countGroup('SA-2 受理済みピアの keepAliveAck で onKeepAliveAck が呼ばれる', function () {
+  var env = newEnv();
+  var g1 = connectGuest(env, '1.0.0', 'accepted');
+  step(env, 1);
+  check(env.join.accepted().length === 1, 'SA-2 accepted 長が 1 であること');
+
+  env.ml.hostEnd(g1.index).emitData(JSON.stringify({ type: 'keepAliveAck', seq: 22 }));
+  step(env, 1);
+
+  check(env.keepAliveAcks.length === 1, 'SA-2 onKeepAliveAck が 1 回呼ばれる (実際=' + env.keepAliveAcks.length + '回)');
+  check(env.keepAliveAcks.length > 0 && env.keepAliveAcks[0].peerId === 1 && env.keepAliveAcks[0].seq === 22, 'SA-2 引数 peerId=1,seq=22 (実際=' + JSON.stringify(env.keepAliveAcks[0]) + ')');
+  check(env.heldAcks.length === 0, 'SA-2 onHeldKeepAliveAck は呼ばれない (実際=' + env.heldAcks.length + '回)');
+  check(env.join.stats().ignored === 0, 'SA-2 stats().ignored が増えない (実際=' + env.join.stats().ignored + ')');
+  check(env.kicks.length === 0, 'SA-2 kicks が空であること');
+});
+
+countGroup('SA-3 保留中ピアの keepAliveAck で onHeldKeepAliveAck 未指定／非整数 seq は ignored++', function () {
+  (function () {
+    var env = newEnv({ holdWhen: function () { return true; }, noHeldKeepAliveAck: true });
+    var g1 = connectGuest(env, '1.0.0', 'held-nocb');
+    step(env, 1);
+    check(env.join.pendingList().length === 1, 'SA-3a pendingList 長が 1 であること');
+    var ignoredBefore = env.join.stats().ignored;
+    env.ml.hostEnd(g1.index).emitData(JSON.stringify({ type: 'keepAliveAck', seq: 33 }));
+    step(env, 1);
+    check(env.join.stats().ignored === ignoredBefore + 1, 'SA-3a stats().ignored が 1 増える (実際=' + env.join.stats().ignored + ')');
+    check(env.kicks.length === 0, 'SA-3a kicks が空であること');
+  })();
+  (function () {
+    var env = newEnv({ holdWhen: function () { return true; } });
+    var g1 = connectGuest(env, '1.0.0', 'held-badseq');
+    step(env, 1);
+    var ignoredBefore = env.join.stats().ignored;
+    env.ml.hostEnd(g1.index).emitData(JSON.stringify({ type: 'keepAliveAck', seq: 'x' }));
+    step(env, 1);
+    check(env.join.stats().ignored === ignoredBefore + 1, 'SA-3b stats().ignored が 1 増える (実際=' + env.join.stats().ignored + ')');
+    check(env.heldAcks.length === 0, 'SA-3b onHeldKeepAliveAck が呼ばれない (実際=' + env.heldAcks.length + '回)');
+    check(env.kicks.length === 0, 'SA-3b kicks が空であること');
   })();
 });
 
