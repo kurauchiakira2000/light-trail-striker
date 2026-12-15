@@ -827,10 +827,14 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
     // opts.skipWhenAllIn === true のとき、全ゲストが控室にいれば予告なしで即開始し、
     // 予告中に全員が控室へ戻ったら予告を打ち切る（段階5-11g-2）。
     requestStart(settings: any, opts?: { skipWhenAllIn?: boolean }): boolean;
+    // 段階6-5c: 準備確認つきで開始する（確定中のみ）。成功で true。
+    requestReadyStart(settings: any): boolean;
     // 5-11d-3: 予告から launch された session を一度だけ返す（start() で作った session は返さない）。なければ null。
     takeSession(): NetHostSession | null;
     // 5-11d-3: 予告中の残り秒(秒)。予告待ち以外は null。
     startCountdown(): number | null;
+    // 段階6-5c: 準備確認の残り秒(ceil、0未満にならない)。準備確認中以外は null。
+    readyStartRemaining(): number | null;
     // 試合後も部屋を維持して再開する（status==='playing' のときだけ有効。成功したら true）。
     returnToRoom(): boolean;
     // 段階6-4a: 部屋を確定する。open でゲスト 1 人以上のときだけ成功し true を返す。

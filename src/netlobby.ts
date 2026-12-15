@@ -92,6 +92,10 @@ LTS.netlobby = (function () {
     var startAt: number = 0; // 5-11d-3: 開始予定時刻(ms)＝now() + noticeSec*1000
     var notifiedPeers: { [peerId: number]: boolean } = {}; // 5-11d-3: startNotice を送信済みのゲスト peerId
     var heldSession: LTS.NetHostSession | null = null; // 5-11d-3: 予告から launch され、まだ takeSession されていない session
+    // 段階6-5c: 準備確認つき開始で保持した設定（null ＝ 準備確認中でない）
+    var readySettings: any | null = null;
+    // 段階6-5c: 準備確認の期限(ms)
+    var readyDeadline: number = 0;
     var inRoom: { [peerId: number]: boolean } = {}; // 5-11g-2: 各ゲストが控室にいるか
     var skipWhenAllIn: boolean = false; // 5-11g-2: 保持中の予告つき開始が skipWhenAllIn 指定か
     var immediateStart: boolean = false; // 5-11g-2: 保持中の開始が予告なし(即時または打ち切り後)か
@@ -863,6 +867,88 @@ LTS.netlobby = (function () {
       emitChange();
     }
 
+    // 段階6-5c: 準備確認つきで開始する（確定中のみ）。成功で true。
+    // 失敗時は error を設定して refreshState()/emitChange() を行う（startConditionOk の流儀）。
+    function requestReadyStart(settings: any): boolean {
+      if (destroyed) {
+        error = 'closed';
+        refreshState();
+        emitChange();
+        return false;
+      }
+      if (readySettings !== null) {
+        // 準備確認中は二重に開始できない（error は変更しない）
+        refreshState();
+        emitChange();
+        return false;
+      }
+      if (status !== 'open') {
+        error = 'not-open';
+        refreshState();
+        emitChange();
+        return false;
+      }
+      // 開始直前にゲスト一覧を最新化する
+      syncGuests();
+      if (guests.length === 0) {
+        error = 'no-guests';
+        refreshState();
+        emitChange();
+        return false;
+      }
+      if (typeof settings.count !== 'number' || settings.count < guests.length + 1) {
+        error = 'too-many-guests';
+        refreshState();
+        emitChange();
+        return false;
+      }
+      if (confirmed === false) {
+        // 確定中だけ準備確認つき開始を受け付ける（error は変更しない）
+        refreshState();
+        emitChange();
+        return false;
+      }
+      // 準備確認を開始する（失敗すれば null。status は open のまま）
+      if (beginReadyCheck() === null) {
+        return false;
+      }
+      readySettings = JSON.parse(JSON.stringify(settings));
+      readyDeadline = now() + C.ROOM_READY_TIMEOUT_SEC * 1000;
+      error = null;
+      status = 'starting';
+      refreshState();
+      emitChange();
+      return true;
+    }
+
+    // 段階6-5c: 準備確認の残り秒(ceil、0未満にならない)。準備確認中以外は null。
+    function readyStartRemaining(): number | null {
+      if (status === 'starting' && readySettings !== null) {
+        var remaining = Math.ceil((readyDeadline - now()) / 1000);
+        if (remaining < 0) { return 0; }
+        return remaining;
+      }
+      return null;
+    }
+
+    // 段階6-5c: 準備確認から抜けて open に戻す（開始しない）。roomLastKey は変えない。
+    function returnFromReady(err: string): void {
+      readySettings = null;
+      readyMatchId = null;
+      var g = 0;
+      while (g < guests.length) {
+        var pid = guests[g].peerId;
+        var gs = guestSlot[pid];
+        if (gs !== undefined) { gs.ready = false; }
+        g = g + 1;
+      }
+      status = 'open';
+      error = err;
+      sendRooms();
+      refreshState();
+      emitChange();
+    }
+
     // 段階6-5b: 準備状態を返す。ready はゲスト参加順。毎回新しいオブジェクトで、destroyed でも例外なし。
     function readyState(): { matchId: string | null; ready: boolean[]; allReady: boolean } {
       var readyArr: boolean[] = [];
@@ -1033,7 +1119,8 @@ LTS.netlobby = (function () {
 
     // start() の本体（session を作る処理）。start() と requestStart()（予告後の launch）で共有。
     // join.start()、peerT.lock()、settings の整形、netsession.createHost、status='playing'、roundsPlayed+1 を行う。
-    function launch(settings: any): LTS.NetHostSession | null {
+    // 段階6-5c: kickedPeerIds に含まれるゲストは kickedAtStart: true で netsession に渡す
+    function launch(settings: any, kickedPeerIds?: number[]): LTS.NetHostSession | null {
       // 実行開始
       // status==='open' 中の error は直前の start 条件エラーの表示用。
       // 実行に進めば古くなるため null に戻す（status==='failed' の error は消さない）。
@@ -1133,11 +1220,15 @@ LTS.netlobby = (function () {
           q2 = q2 + 1;
         }
       }
-      var sessionGuests: { peerId: number; yourIds: number[]; autopilot?: boolean }[] = [];
+      var sessionGuests: { peerId: number; yourIds: number[]; autopilot?: boolean; kickedAtStart?: boolean }[] = [];
       k = 0;
       while (k < guests.length) {
         var gslot2 = guestSlot[guests[k].peerId];
-        var entry: { peerId: number; yourIds: number[]; autopilot?: boolean } = { peerId: guests[k].peerId, yourIds: [k + 1] };
+        var entry: { peerId: number; yourIds: number[]; autopilot?: boolean; kickedAtStart?: boolean } = { peerId: guests[k].peerId, yourIds: [k + 1] };
+        // 段階6-5c: 準備確認の期限切れ開始でキックされたゲストは kickedAtStart: true（init は送るが sync は送らない）
+        if (kickedPeerIds !== undefined && kickedPeerIds.indexOf(guests[k].peerId) >= 0) {
+          entry.kickedAtStart = true;
+        }
         // 段階6-4c: roomApplied が true かつ control==='cpu' のゲストだけ autopilot:true を付ける
         if (roomApplied === true && gslot2 !== undefined && gslot2.control === 'cpu') {
           entry.autopilot = true;
@@ -1218,6 +1309,47 @@ LTS.netlobby = (function () {
         sendRosters();
         // 段階6-4a: 部屋情報を全ゲストへ送る（重複送信は sendRooms で抑制）。
         sendRooms();
+        // 段階6-5c: 準備確認つき開始（pendingSettings が null のときだけ動く）
+        if (status === 'starting' && pendingSettings === null && readySettings !== null) {
+          syncGuests();
+          if (guests.length === 0) {
+            returnFromReady('no-guests');
+            return;
+          }
+          var rs = readyState();
+          if (rs.allReady) {
+            // 全員 ready：そのまま開始する
+            var s = readySettings;
+            readySettings = null;
+            readyMatchId = null;
+            var sess = launch(s);
+            if (sess !== null) { heldSession = sess; }
+            return;
+          }
+          if (now() >= readyDeadline) {
+            // 期限到達：未 ready のゲストをキックして開始する（全員未 ready なら開始しない）
+            var kickedIds: number[] = [];
+            var g = 0;
+            while (g < guests.length) {
+              var pid = guests[g].peerId;
+              var gslot = guestSlot[pid];
+              if (gslot === undefined || gslot.ready !== true) {
+                kickedIds.push(pid);
+              }
+              g = g + 1;
+            }
+            if (kickedIds.length === guests.length) {
+              returnFromReady('ready-timeout');
+              return;
+            }
+            var s2 = readySettings;
+            readySettings = null;
+            readyMatchId = null;
+            var sess2 = launch(s2, kickedIds);
+            if (sess2 !== null) { heldSession = sess2; }
+            return;
+          }
+        }
         if (status === 'starting' && pendingSettings !== null) {
           // 5-11g-2: 離脱で全員が控室になった場合の予告打ち切り
           maybeCutNotice();
@@ -1461,6 +1593,8 @@ LTS.netlobby = (function () {
       // 段階6-4a: 部屋の確定を解除する。確定中のときだけ有効。
       // confirm と同じ順序（refreshState → emitChange → sendRooms）に揃える。
       unconfirm: function (): void {
+        // 段階6-5c: 準備確認中は確定を解除しない
+        if (readySettings !== null) { return; }
         if (confirmed) {
           confirmed = false;
           // 段階6-5b: 準備確認も取り消す
@@ -1498,6 +1632,14 @@ LTS.netlobby = (function () {
       cancelReadyCheck: function (): void {
         cancelReadyCheck();
       },
+      // 段階6-5c: 準備確認つきで開始する（確定中のみ）。成功で true。
+      requestReadyStart: function (settings: any): boolean {
+        return requestReadyStart(settings);
+      },
+      // 段階6-5c: 準備確認の残り秒(ceil、0未満にならない)。準備確認中以外は null。
+      readyStartRemaining: function (): number | null {
+        return readyStartRemaining();
+      },
       // 段階6-5b: 準備状態を返す。ready はゲスト参加順。
       readyState: function (): { matchId: string | null; ready: boolean[]; allReady: boolean } {
         return readyState();
@@ -1530,6 +1672,9 @@ LTS.netlobby = (function () {
         kickClose = {};
         // 段階6-5b: 準備確認もリセットする
         readyMatchId = null;
+        // 段階6-5c: 準備確認つき開始の状態もリセットする
+        readySettings = null;
+        readyDeadline = 0;
         // 5-12d-2: シグナリング再接続状態をすべて停止する（destroy 後は reconnect を呼ばない）
         sigLost = false;
         sigAttempts = 0;

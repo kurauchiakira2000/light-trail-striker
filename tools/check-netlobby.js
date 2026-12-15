@@ -8913,6 +8913,482 @@ countGroup('RD-8 readyState は毎回新しいオブジェクト / destroy 後�
   pump();
 });
 
+countGroup('RS2-1 全員 ready で準備確認つき開始', function () {
+  LTS.rng.setSource(mulberry32(1));
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 3,
+    now: function () { return clk.v; },
+    random: lobbyRandom,
+    Peer: FakePeer,
+    pendingMode: true,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var gs = setupTwoGuestsConfirmed(clk, lobby);
+
+  var ok = lobby.requestReadyStart(makeSettings(4));
+  check(ok === true, 'RS2-1 requestReadyStart 成功 (実際=' + ok + ')');
+  check(lobby.state().status === 'starting', 'RS2-1 status=starting (実際=' + lobby.state().status + ')');
+  check(lobby.readyStartRemaining() === 30, 'RS2-1 開始直後 残り秒=30 (実際=' + lobby.readyStartRemaining() + ')');
+
+  pump();
+  check(readyCheckCountOf(gs.g0) === 1, 'RS2-1 g0 readyCheck 1通 (実際=' + readyCheckCountOf(gs.g0) + ')');
+  check(readyCheckCountOf(gs.g1) === 1, 'RS2-1 g1 readyCheck 1通 (実際=' + readyCheckCountOf(gs.g1) + ')');
+  var matchId = lobby.readyState().matchId;
+  check(typeof matchId === 'string' && matchId.length === 16, 'RS2-1 readyState().matchId 16文字 (実際=' + String(matchId) + ')');
+  var rc0 = lastReadyCheckOf(gs.g0);
+  check(rc0 !== null && rc0.type === 'readyCheck' && rc0.matchId === matchId, 'RS2-1 g0 readyCheck.matchId 一致 (実際=' + JSON.stringify(rc0) + ')');
+
+  gs.g0.transport.send({ type: 'ready', matchId: matchId });
+  gs.g1.transport.send({ type: 'ready', matchId: matchId });
+  pump();
+
+  lobby.tick();
+  check(lobby.state().status === 'playing', 'RS2-1 tick 後 status=playing (実際=' + lobby.state().status + ')');
+  var sess = lobby.takeSession();
+  check(sess !== null, 'RS2-1 takeSession() 非 null');
+  if (sess !== null) {
+    check(sess.state.players[1].kicked !== true, 'RS2-1 g0(players[1]) kicked!==true');
+    check(sess.state.players[2].kicked !== true, 'RS2-1 g1(players[2]) kicked!==true');
+  }
+  check(lobby.readyStartRemaining() === null, 'RS2-1 開始後 readyStartRemaining()===null (実際=' + lobby.readyStartRemaining() + ')');
+
+  try { gs.g0.conn.close(); } catch (e) {}
+  try { gs.g1.conn.close(); } catch (e) {}
+  pump(); lobby.tick(); pump();
+  if (sess !== null) { sess.destroy(); }
+  lobby.destroy(); pump();
+});
+
+countGroup('RS2-2 タイムアウトで一部キック', function () {
+  LTS.rng.setSource(mulberry32(2));
+  var clk = { v: 250000 };
+  var onKickCalls = [];
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 3,
+    now: function () { return clk.v; },
+    random: lobbyRandom,
+    Peer: FakePeer,
+    pendingMode: true,
+    onKick: function (peerId, ids) { onKickCalls.push({ peerId: peerId, ids: ids.slice() }); },
+    onChange: function () {}
+  });
+  pump(); pump();
+  var gs = setupTwoGuestsConfirmed(clk, lobby);
+  var g1pid = lobby.state().guests[1].peerId;
+
+  check(lobby.requestReadyStart(makeSettings(4)) === true, 'RS2-2 requestReadyStart 成功');
+  check(lobby.state().status === 'starting', 'RS2-2 status=starting');
+
+  gs.g0.transport.send({ type: 'ready', matchId: lobby.readyState().matchId });
+  pump();
+
+  clk.v = clk.v + 30000;
+  lobby.tick();
+
+  check(lobby.state().status === 'playing', 'RS2-2 期限到達後 status=playing (実際=' + lobby.state().status + ')');
+  var sess = lobby.takeSession();
+  check(sess !== null, 'RS2-2 takeSession() 非 null');
+  if (sess !== null) {
+    check(sess.state.players[2].kicked === true, 'RS2-2 g1(players[2]) kicked===true');
+    check(sess.state.players[1].kicked !== true, 'RS2-2 g0(players[1]) kicked!==true');
+  }
+  check(lobby.state().guests.length === 2, 'RS2-2 試合後も guests 2件 (実際=' + lobby.state().guests.length + ')');
+  check(onKickCalls.length === 1, 'RS2-2 onKick 1回 (実際=' + onKickCalls.length + ')');
+  check(onKickCalls.length === 1 && onKickCalls[0].peerId === g1pid && JSON.stringify(onKickCalls[0].ids) === JSON.stringify([2]),
+    'RS2-2 onKick(peerId=' + g1pid + ', ids=[2]) (実際=' + JSON.stringify(onKickCalls.length > 0 ? onKickCalls[0] : null) + ')');
+
+  check(lobby.returnToRoom() === true, 'RS2-2 returnToRoom 成功');
+  check(lobby.state().status === 'open', 'RS2-2 returnToRoom 後 status=open');
+  check(lobby.state().guests.length === 2, 'RS2-2 returnToRoom 後も guests 2件');
+
+  try { gs.g0.conn.close(); } catch (e) {}
+  try { gs.g1.conn.close(); } catch (e) {}
+  pump(); lobby.tick(); pump();
+  if (sess !== null) { sess.destroy(); }
+  lobby.destroy(); pump();
+});
+
+countGroup('RS2-3 全員タイムアウト', function () {
+  LTS.rng.setSource(mulberry32(3));
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 3,
+    now: function () { return clk.v; },
+    random: lobbyRandom,
+    Peer: FakePeer,
+    pendingMode: true,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var gs = setupTwoGuestsConfirmed(clk, lobby);
+
+  check(lobby.requestReadyStart(makeSettings(4)) === true, 'RS2-3 requestReadyStart 成功');
+  clk.v = clk.v + 30000;
+  lobby.tick();
+
+  check(lobby.state().status === 'open', 'RS2-3 全員未 ready タイムアウト後 status=open (実際=' + lobby.state().status + ')');
+  check(lobby.roomState().confirmed === true, 'RS2-3 confirmed 維持');
+  check(lobby.state().error === 'ready-timeout', 'RS2-3 error=ready-timeout (実際=' + String(lobby.state().error) + ')');
+  var rs = lobby.readyState();
+  check(rs.matchId === null, 'RS2-3 readyState().matchId===null');
+  check(JSON.stringify(rs.ready) === JSON.stringify([false, false]), 'RS2-3 readyState().ready=[false,false] (実際=' + JSON.stringify(rs.ready) + ')');
+  check(rs.allReady === false, 'RS2-3 allReady===false');
+  check(lobby.takeSession() === null, 'RS2-3 takeSession()===null');
+
+  check(lobby.requestReadyStart(makeSettings(4)) === true, 'RS2-3 再度 requestReadyStart 成功');
+  check(lobby.state().status === 'starting', 'RS2-3 再度後 status=starting');
+  check(lobby.readyStartRemaining() === 30, 'RS2-3 再度後 残り秒=30 (実際=' + lobby.readyStartRemaining() + ')');
+
+  try { gs.g0.conn.close(); } catch (e) {}
+  try { gs.g1.conn.close(); } catch (e) {}
+  pump(); lobby.tick(); pump();
+  lobby.destroy(); pump();
+});
+
+countGroup('RS2-4 期限直前', function () {
+  LTS.rng.setSource(mulberry32(4));
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 3,
+    now: function () { return clk.v; },
+    random: lobbyRandom,
+    Peer: FakePeer,
+    pendingMode: true,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var gs = setupTwoGuestsConfirmed(clk, lobby);
+
+  check(lobby.requestReadyStart(makeSettings(4)) === true, 'RS2-4 requestReadyStart 成功');
+  check(lobby.readyStartRemaining() === 30, 'RS2-4 開始直後 残り秒=30 (実際=' + lobby.readyStartRemaining() + ')');
+
+  gs.g0.transport.send({ type: 'ready', matchId: lobby.readyState().matchId });
+  pump();
+
+  clk.v = clk.v + 10000;
+  lobby.tick();
+  check(lobby.readyStartRemaining() === 20, 'RS2-4 10秒後 残り秒=20 (実際=' + lobby.readyStartRemaining() + ')');
+  check(lobby.state().status === 'starting', 'RS2-4 10秒後 status=starting (実際=' + lobby.state().status + ')');
+
+  clk.v = clk.v + 19999;
+  lobby.tick();
+  check(lobby.readyStartRemaining() === 1, 'RS2-4 期限1ms前 残り秒=1 (実際=' + lobby.readyStartRemaining() + ')');
+  check(lobby.state().status === 'starting', 'RS2-4 期限1ms前 status=starting (実際=' + lobby.state().status + ')');
+
+  clk.v = clk.v + 1;
+  lobby.tick();
+  check(lobby.state().status === 'playing', 'RS2-4 期限到達後 status=playing (g1 キック開始) (実際=' + lobby.state().status + ')');
+  var sess = lobby.takeSession();
+  check(sess !== null, 'RS2-4 takeSession() 非 null');
+  if (sess !== null) {
+    check(sess.state.players[2].kicked === true, 'RS2-4 g1(players[2]) kicked===true');
+  }
+
+  try { gs.g0.conn.close(); } catch (e) {}
+  try { gs.g1.conn.close(); } catch (e) {}
+  pump(); lobby.tick(); pump();
+  if (sess !== null) { sess.destroy(); }
+  lobby.destroy(); pump();
+});
+
+countGroup('RS2-5 準備中にゲストが全員切断', function () {
+  LTS.rng.setSource(mulberry32(5));
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 3,
+    now: function () { return clk.v; },
+    random: lobbyRandom,
+    Peer: FakePeer,
+    pendingMode: true,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var gs = setupTwoGuestsConfirmed(clk, lobby);
+
+  check(lobby.requestReadyStart(makeSettings(4)) === true, 'RS2-5 requestReadyStart 成功');
+  check(lobby.state().status === 'starting', 'RS2-5 status=starting');
+
+  gs.g0.conn.close();
+  gs.g1.conn.close();
+  pump();
+  lobby.tick();
+  pump();
+
+  check(lobby.state().status === 'open', 'RS2-5 両切断後 tick status=open (実際=' + lobby.state().status + ')');
+  check(lobby.state().error === 'no-guests', 'RS2-5 error=no-guests (実際=' + String(lobby.state().error) + ')');
+  check(lobby.roomState().confirmed === false, 'RS2-5 confirmed 自動解除');
+
+  pump(); lobby.tick(); pump();
+  lobby.destroy(); pump();
+});
+
+countGroup('RS2-6 失敗条件', function () {
+  (function () {
+    LTS.rng.setSource(mulberry32(6));
+    var clk = { v: 250000 };
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 3,
+      now: function () { return clk.v; },
+      random: lobbyRandom,
+      Peer: FakePeer,
+      pendingMode: true,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+    waitRoom(lobby, g0, clk, 200);
+    check(lobby.state().guests.length === 1, 'RS2-6a guests 1件');
+
+    var ok = lobby.requestReadyStart(makeSettings(4));
+    check(ok === false, 'RS2-6a 未確定 false');
+    check(lobby.state().error === null, 'RS2-6a 未確定 error 変更なし (実際=' + String(lobby.state().error) + ')');
+    check(readyCheckCountOf(g0) === 0, 'RS2-6a readyCheck 未送信');
+
+    try { g0.conn.close(); } catch (e) {}
+    pump(); lobby.tick(); pump();
+    lobby.destroy(); pump();
+  })();
+
+  (function () {
+    LTS.rng.setSource(mulberry32(7));
+    var clk = { v: 250000 };
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 3,
+      now: function () { return clk.v; },
+      random: lobbyRandom,
+      Peer: FakePeer,
+      pendingMode: true,
+      onChange: function () {}
+    });
+    pump(); pump();
+
+    var ok = lobby.requestReadyStart(makeSettings(4));
+    check(ok === false, 'RS2-6b ゲスト0人 false');
+    check(lobby.state().error === 'no-guests', 'RS2-6b error=no-guests (実際=' + String(lobby.state().error) + ')');
+
+    lobby.destroy(); pump();
+  })();
+
+  (function () {
+    LTS.rng.setSource(mulberry32(8));
+    var clk = { v: 250000 };
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 3,
+      now: function () { return clk.v; },
+      random: lobbyRandom,
+      Peer: FakePeer,
+      pendingMode: true,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var gs = setupTwoGuestsConfirmed(clk, lobby);
+
+    var ok = lobby.requestReadyStart(makeSettings(2));
+    check(ok === false, 'RS2-6c count不足 false');
+    check(lobby.state().error === 'too-many-guests', 'RS2-6c error=too-many-guests (実際=' + String(lobby.state().error) + ')');
+    check(readyCheckCountOf(gs.g0) === 0, 'RS2-6c readyCheck 未送信');
+
+    try { gs.g0.conn.close(); } catch (e) {}
+    try { gs.g1.conn.close(); } catch (e) {}
+    pump(); lobby.tick(); pump();
+    lobby.destroy(); pump();
+  })();
+
+  (function () {
+    LTS.rng.setSource(mulberry32(9));
+    var clk = { v: 250000 };
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      pendingMode: true,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+    waitRoom(lobby, g0, clk, 200);
+    check(lobby.confirm() === true, 'RS2-6d confirm 成功');
+
+    LTS.rng.setSource(mulberry32(10));
+    var startSess = lobby.start(makeSettings(3));
+    check(startSess !== null, 'RS2-6d start 成功');
+    check(lobby.state().status === 'playing', 'RS2-6d status=playing');
+
+    var ok = lobby.requestReadyStart(makeSettings(4));
+    check(ok === false, 'RS2-6d playing中 false');
+    check(lobby.state().error === 'not-open', 'RS2-6d error=not-open (実際=' + String(lobby.state().error) + ')');
+
+    try { g0.conn.close(); } catch (e) {}
+    pump(); lobby.tick(); pump();
+    startSess.destroy();
+    lobby.destroy(); pump();
+  })();
+
+  (function () {
+    LTS.rng.setSource(mulberry32(11));
+    var clk = { v: 250000 };
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 3,
+      now: function () { return clk.v; },
+      random: lobbyRandom,
+      Peer: FakePeer,
+      pendingMode: true,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var gs = setupTwoGuestsConfirmed(clk, lobby);
+
+    check(lobby.requestReadyStart(makeSettings(4)) === true, 'RS2-6e 1回目 成功');
+    check(lobby.state().status === 'starting', 'RS2-6e status=starting');
+
+    var ok2 = lobby.requestReadyStart(makeSettings(4));
+    check(ok2 === false, 'RS2-6e 二重呼び出し false');
+    check(lobby.state().error === null, 'RS2-6e 二重呼び出し error 変更なし (実際=' + String(lobby.state().error) + ')');
+    check(lobby.state().status === 'starting', 'RS2-6e status は starting のまま');
+    check(lobby.readyStartRemaining() === 30, 'RS2-6e 準備確認が続く (残り秒=' + lobby.readyStartRemaining() + ')');
+
+    try { gs.g0.conn.close(); } catch (e) {}
+    try { gs.g1.conn.close(); } catch (e) {}
+    pump(); lobby.tick(); pump();
+    lobby.destroy(); pump();
+  })();
+
+  (function () {
+    LTS.rng.setSource(mulberry32(12));
+    var clk = { v: 250000 };
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 3,
+      now: function () { return clk.v; },
+      random: lobbyRandom,
+      Peer: FakePeer,
+      pendingMode: true,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+    waitRoom(lobby, g0, clk, 200);
+    lobby.destroy();
+
+    var ok = lobby.requestReadyStart(makeSettings(4));
+    check(ok === false, 'RS2-6f destroy後 false');
+    check(lobby.state().error === 'closed', 'RS2-6f error=closed (実際=' + String(lobby.state().error) + ')');
+
+    try { g0.conn.close(); } catch (e) {}
+    pump();
+  })();
+});
+
+countGroup('RS2-7 starting 中の unconfirm は何もしない', function () {
+  LTS.rng.setSource(mulberry32(13));
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 3,
+    now: function () { return clk.v; },
+    random: lobbyRandom,
+    Peer: FakePeer,
+    pendingMode: true,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var gs = setupTwoGuestsConfirmed(clk, lobby);
+
+  check(lobby.requestReadyStart(makeSettings(4)) === true, 'RS2-7 requestReadyStart 成功');
+  check(lobby.state().status === 'starting', 'RS2-7 status=starting');
+
+  lobby.unconfirm();
+  check(lobby.roomState().confirmed === true, 'RS2-7 confirmed は true のまま');
+  check(lobby.state().status === 'starting', 'RS2-7 status は starting のまま');
+  check(lobby.readyStartRemaining() === 30, 'RS2-7 準備確認が続く (残り秒=' + lobby.readyStartRemaining() + ')');
+
+  try { gs.g0.conn.close(); } catch (e) {}
+  try { gs.g1.conn.close(); } catch (e) {}
+  pump(); lobby.tick(); pump();
+  lobby.destroy(); pump();
+});
+
+countGroup('RS2-8 starting 中の新規接続は保留される', function () {
+  LTS.rng.setSource(mulberry32(14));
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 3,
+    now: function () { return clk.v; },
+    random: lobbyRandom,
+    Peer: FakePeer,
+    pendingMode: true,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var gs = setupTwoGuestsConfirmed(clk, lobby);
+
+  check(lobby.requestReadyStart(makeSettings(4)) === true, 'RS2-8 requestReadyStart 成功');
+  check(lobby.state().status === 'starting', 'RS2-8 status=starting');
+
+  var g2 = rawGuest(lobby.state().roomId, clk, 'g2');
+  var waited = 0;
+  while (waited < 200 && lobby.pendingList().length === 0) {
+    pump(); lobby.tick(); pump(); clk.v = clk.v + 33; waited = waited + 1;
+  }
+  check(lobby.pendingList().length === 1, 'RS2-8 g2 保留 (pendingList=' + lobby.pendingList().length + ')');
+  check(lobby.state().guests.length === 2, 'RS2-8 guests は 2 件のまま (実際=' + lobby.state().guests.length + ')');
+
+  gs.g0.transport.send({ type: 'ready', matchId: lobby.readyState().matchId });
+  pump();
+  clk.v = clk.v + 30000;
+  lobby.tick();
+
+  check(lobby.state().status === 'playing', 'RS2-8 期限到達後 status=playing (実際=' + lobby.state().status + ')');
+  check(lobby.state().guests.length === 2, 'RS2-8 試合後も guests 数不変 (実際=' + lobby.state().guests.length + ')');
+  check(lobby.pendingList().length === 1, 'RS2-8 保留ゲストが pendingList に残る (実際=' + lobby.pendingList().length + ')');
+
+  var sess = lobby.takeSession();
+  check(sess !== null, 'RS2-8 takeSession() 非 null');
+  if (sess !== null) {
+    check(sess.state.players[2].kicked === true, 'RS2-8 g1(players[2]) kicked===true');
+  }
+
+  try { gs.g0.conn.close(); } catch (e) {}
+  try { gs.g1.conn.close(); } catch (e) {}
+  try { g2.conn.close(); } catch (e) {}
+  pump(); lobby.tick(); pump();
+  if (sess !== null) { sess.destroy(); }
+  lobby.destroy(); pump();
+});
+
+countGroup('RS2-9 既存の requestStart は従来どおり', function () {
+  LTS.rng.setSource(mulberry32(15));
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 3,
+    now: function () { return clk.v; },
+    random: lobbyRandom,
+    Peer: FakePeer,
+    pendingMode: true,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var gs = setupTwoGuestsConfirmed(clk, lobby);
+
+  check(lobby.requestStart(makeSettings(4)) === true, 'RS2-9 requestStart 成功');
+  check(lobby.state().status === 'starting', 'RS2-9 status=starting (実際=' + lobby.state().status + ')');
+  check(lobby.startCountdown() === 5, 'RS2-9 startCountdown()===5 (実際=' + lobby.startCountdown() + ')');
+  check(lobby.readyStartRemaining() === null, 'RS2-9 readyStartRemaining()===null (実際=' + lobby.readyStartRemaining() + ')');
+
+  clk.v = clk.v + 5000;
+  lobby.tick();
+  check(lobby.state().status === 'playing', 'RS2-9 予告後 status=playing (実際=' + lobby.state().status + ')');
+  var sess = lobby.takeSession();
+  check(sess !== null, 'RS2-9 takeSession() 非 null');
+
+  try { gs.g0.conn.close(); } catch (e) {}
+  try { gs.g1.conn.close(); } catch (e) {}
+  pump(); lobby.tick(); pump();
+  if (sess !== null) { sess.destroy(); }
+  lobby.destroy(); pump();
+});
+
 function welcomePendingCount(results) {
   var n = 0;
   var r = 0;
