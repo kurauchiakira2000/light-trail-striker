@@ -365,6 +365,56 @@ LTS.netsession = (function () {
                     return false;
                 }
                 return true;
+            },
+            // ホストへ ready を送る。送れたら true（destroyed/failed/welcome 前/hostDead/不正な matchId では false）
+            notifyReady: function (matchId) {
+                if (destroyed || failed || client === null)
+                    return false;
+                if (client.linkState === 'hostDead')
+                    return false;
+                if (typeof matchId !== 'string')
+                    return false;
+                if (matchId.length < 1 || matchId.length > 64)
+                    return false;
+                try {
+                    opts.transport.send({ type: 'ready', matchId: matchId });
+                }
+                catch (e) {
+                    return false;
+                }
+                return true;
+            },
+            // ホストへ roomSet を送る。送れたら true（destroyed/failed/welcome 前/hostDead/不正な msg では false）
+            // msg にあるキー(control、colorIdx)だけを持つ {type:'roomSet', ...} を送る
+            sendRoomSet: function (msg) {
+                if (destroyed || failed || client === null)
+                    return false;
+                if (client.linkState === 'hostDead')
+                    return false;
+                if (msg === null || typeof msg !== 'object' || Array.isArray(msg))
+                    return false;
+                if (msg.control === undefined && msg.colorIdx === undefined)
+                    return false;
+                if (msg.control !== undefined) {
+                    if (typeof msg.control !== 'string' || msg.control.length < 1 || msg.control.length > 16 || !/^[A-Za-z0-9_-]+$/.test(msg.control))
+                        return false;
+                }
+                if (msg.colorIdx !== undefined) {
+                    if (typeof msg.colorIdx !== 'number' || !Number.isInteger(msg.colorIdx) || msg.colorIdx < 0 || msg.colorIdx >= C.ROOM_COLOR_COUNT)
+                        return false;
+                }
+                var out = { type: 'roomSet' };
+                if (msg.control !== undefined)
+                    out.control = msg.control;
+                if (msg.colorIdx !== undefined)
+                    out.colorIdx = msg.colorIdx;
+                try {
+                    opts.transport.send(out);
+                }
+                catch (e) {
+                    return false;
+                }
+                return true;
             }
         };
     }

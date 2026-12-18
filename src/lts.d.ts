@@ -787,6 +787,10 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
     destroy(): void;
     // 控室に戻ったことをホストへ知らせる。送ったら true（welcome 前・destroyed・failed・hostDead では false）
     notifyInRoom(): boolean;
+    // ホストへ ready を送る。送れたら true（destroyed/failed/welcome 前/hostDead/不正な matchId では false）
+    notifyReady(matchId: string): boolean;
+    // ホストへ roomSet を送る。送れたら true（destroyed/failed/welcome 前/hostDead/不正な msg では false）
+    sendRoomSet(msg: { control?: string; colorIdx?: number }): boolean;
   }
   interface NetsessionModule { createHost(opts: NetHostSessionOptions): NetHostSession; createGuest(opts: NetGuestSessionOptions): NetGuestSession; }
 

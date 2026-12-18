@@ -1574,6 +1574,347 @@ countGroup('N-11 開始時キック(kickedAtStart)', function () {
 });
 
 // ============================================================
+// N-12 ゲスト notifyReady / sendRoomSet（段階6-7a）
+// ============================================================
+countGroup('N-12 ゲスト notifyReady / sendRoomSet（段階6-7a）', function () {
+  var before = checked;
+
+  function readyCount(tr) {
+    var n = 0; var k = 0;
+    while (k < tr.sent.length) { if (tr.sent[k].type === 'ready') n++; k++; }
+    return n;
+  }
+  function roomSetCount(tr) {
+    var n = 0; var k = 0;
+    while (k < tr.sent.length) { if (tr.sent[k].type === 'roomSet') n++; k++; }
+    return n;
+  }
+
+  function newGuest() {
+    var tr = makeRecordTransport();
+    var guest = LTS.netsession.createGuest({
+      transport: tr,
+      name: 'ゲストN12',
+      version: '0.0.0',
+      now: function () { return 0; },
+      onJoinResult: function () {}
+    });
+    return { tr: tr, guest: guest };
+  }
+
+  // ---- notifyReady ----
+
+  // N-12a joining（welcome 前）：false、ready は送られない
+  (function () {
+    var t = newGuest();
+    check(t.guest.status() === 'joining', 'N-12a status===joining');
+    var r = t.guest.notifyReady('match-abc');
+    check(r === false, 'N-12a joining notifyReady===false');
+    check(readyCount(t.tr) === 0, 'N-12a joining ready が 0 通 (実際=' + readyCount(t.tr) + '通)');
+  })();
+
+  // N-12b welcome 後（waiting）：true、{type:'ready', matchId} が 1 通
+  (function () {
+    var t = newGuest();
+    t.tr.deliverLatest({ type: 'welcome' });
+    check(t.guest.status() === 'waiting', 'N-12b status===waiting');
+    var before = t.tr.sent.length;
+    var r = t.guest.notifyReady('match-abc');
+    check(r === true, 'N-12b waiting notifyReady===true');
+    check(t.tr.sent.length === before + 1, 'N-12b send が 1 通増える (before=' + before + ' after=' + t.tr.sent.length + ')');
+    check(JSON.stringify(t.tr.sent[t.tr.sent.length - 1]) === JSON.stringify({ type: 'ready', matchId: 'match-abc' }), 'N-12b 最後の送信が {type:ready,matchId}');
+    check(readyCount(t.tr) === 1, 'N-12b ready が 1 通 (実際=' + readyCount(t.tr) + '通)');
+  })();
+
+  // N-12c init 後（playing）：true
+  (function () {
+    var t = newGuest();
+    t.tr.deliverLatest({ type: 'welcome' });
+    t.tr.deliverLatest(initMsg());
+    check(t.guest.status() === 'playing', 'N-12c status===playing');
+    var before = t.tr.sent.length;
+    var r = t.guest.notifyReady('match-xyz');
+    check(r === true, 'N-12c playing notifyReady===true');
+    check(t.tr.sent.length === before + 1, 'N-12c send が 1 通増える (before=' + before + ' after=' + t.tr.sent.length + ')');
+    check(JSON.stringify(t.tr.sent[t.tr.sent.length - 1]) === JSON.stringify({ type: 'ready', matchId: 'match-xyz' }), 'N-12c 最後の送信が {type:ready,matchId}');
+  })();
+
+  // N-12d 2 回呼ぶと 2 通送られる
+  (function () {
+    var t = newGuest();
+    t.tr.deliverLatest({ type: 'welcome' });
+    t.tr.deliverLatest(initMsg());
+    t.guest.notifyReady('match-a');
+    t.guest.notifyReady('match-b');
+    check(readyCount(t.tr) === 2, 'N-12d 2 回呼びで ready が 2 通 (実際=' + readyCount(t.tr) + '通)');
+    check(JSON.stringify(t.tr.sent[t.tr.sent.length - 1]) === JSON.stringify({ type: 'ready', matchId: 'match-b' }), 'N-12d 2 通目 matchId=match-b');
+  })();
+
+  // N-12e destroy 後：false で送られない
+  (function () {
+    var t = newGuest();
+    t.tr.deliverLatest({ type: 'welcome' });
+    t.tr.deliverLatest(initMsg());
+    t.guest.destroy();
+    check(t.guest.status() === 'destroyed', 'N-12e status===destroyed');
+    var before = t.tr.sent.length;
+    var r = t.guest.notifyReady('match-abc');
+    check(r === false, 'N-12e destroyed notifyReady===false');
+    check(t.tr.sent.length === before, 'N-12e destroy 後 send しない (before=' + before + ' after=' + t.tr.sent.length + ')');
+  })();
+
+  // N-12f failed（reject 後）：false で送られない
+  (function () {
+    var t = newGuest();
+    t.tr.deliverLatest({ type: 'reject', reason: 'version' });
+    check(t.guest.status() === 'failed', 'N-12f status===failed');
+    var before = t.tr.sent.length;
+    var r = t.guest.notifyReady('match-abc');
+    check(r === false, 'N-12f failed notifyReady===false');
+    check(t.tr.sent.length === before, 'N-12f failed 後 send しない (before=' + before + ' after=' + t.tr.sent.length + ')');
+  })();
+
+  // N-12g ホスト死亡（client.linkState='hostDead'）：false で送られない
+  (function () {
+    var t = newGuest();
+    t.tr.deliverLatest({ type: 'welcome' });
+    check(t.guest.status() === 'waiting', 'N-12g status===waiting');
+    var client = t.guest.client();
+    client.linkState = 'hostDead';
+    var before = t.tr.sent.length;
+    var r = t.guest.notifyReady('match-abc');
+    check(r === false, 'N-12g hostDead notifyReady===false');
+    check(t.tr.sent.length === before, 'N-12g hostDead 後 send しない (before=' + before + ' after=' + t.tr.sent.length + ')');
+  })();
+
+  // N-12h transport.send が例外を投げる：false を返し、例外を外へ出さない
+  (function () {
+    var t = newGuest();
+    t.tr.deliverLatest({ type: 'welcome' });
+    t.tr.deliverLatest(initMsg());
+    t.tr.setThrow(true);
+    var before = t.tr.sent.length;
+    var threw = false;
+    var r = false;
+    try { r = t.guest.notifyReady('match-abc'); } catch (e) { threw = true; }
+    check(threw === false, 'N-12h 例外を外に出さない');
+    check(r === false, 'N-12h send 例外時 notifyReady===false');
+    check(t.tr.sent.length === before, 'N-12h 例外時 send しない (before=' + before + ' after=' + t.tr.sent.length + ')');
+  })();
+
+  // N-12i matchId が空・65文字・数値は false で送られない
+  (function () {
+    var t = newGuest();
+    t.tr.deliverLatest({ type: 'welcome' });
+    t.tr.deliverLatest(initMsg());
+    var before = t.tr.sent.length;
+    var longId = '';
+    var k = 0;
+    while (k < 65) { longId = longId + 'a'; k++; }
+    check(longId.length === 65, 'N-12i 65文字 matchId を生成 (length=' + longId.length + ')');
+    check(t.guest.notifyReady('') === false, 'N-12i 空 matchId false');
+    check(t.guest.notifyReady(longId) === false, 'N-12i 65文字 matchId false');
+    check(t.guest.notifyReady(12345) === false, 'N-12i 数値 matchId false');
+    check(t.tr.sent.length === before, 'N-12i 不正 matchId で send しない (before=' + before + ' after=' + t.tr.sent.length + ')');
+  })();
+
+  // N-12j 送った {type:'ready', matchId} を LTS.validate.checkUp に通すと ok:true
+  (function () {
+    var t = newGuest();
+    t.tr.deliverLatest({ type: 'welcome' });
+    t.tr.deliverLatest(initMsg());
+    t.guest.notifyReady('match-abc');
+    var msg = t.tr.sent[t.tr.sent.length - 1];
+    var bytes = JSON.stringify(msg).length;
+    var vr = LTS.validate.checkUp(msg, bytes);
+    check(vr.ok === true, 'N-12j checkUp({type:ready}) ok===true (reason=' + vr.reason + ')');
+    check(msg.type === 'ready', 'N-12j 送信メッセージ type===ready');
+    check(msg.matchId === 'match-abc', 'N-12j 送信メッセージ matchId===match-abc');
+  })();
+
+  // ---- sendRoomSet ----
+
+  // N-12k {control:'wasd'} で true
+  (function () {
+    var t = newGuest();
+    t.tr.deliverLatest({ type: 'welcome' });
+    t.tr.deliverLatest(initMsg());
+    var before = t.tr.sent.length;
+    var r = t.guest.sendRoomSet({ control: 'wasd' });
+    check(r === true, 'N-12k sendRoomSet({control:wasd})===true');
+    check(t.tr.sent.length === before + 1, 'N-12k send が 1 通増える (before=' + before + ' after=' + t.tr.sent.length + ')');
+    check(JSON.stringify(t.tr.sent[t.tr.sent.length - 1]) === JSON.stringify({ type: 'roomSet', control: 'wasd' }), 'N-12k 最後の送信が {type:roomSet,control:wasd}');
+    check(Object.keys(t.tr.sent[t.tr.sent.length - 1]).length === 2, 'N-12k 送信キーは type/control のみ (keys=' + JSON.stringify(Object.keys(t.tr.sent[t.tr.sent.length - 1])) + ')');
+  })();
+
+  // N-12l {colorIdx:3} で true
+  (function () {
+    var t = newGuest();
+    t.tr.deliverLatest({ type: 'welcome' });
+    t.tr.deliverLatest(initMsg());
+    var before = t.tr.sent.length;
+    var r = t.guest.sendRoomSet({ colorIdx: 3 });
+    check(r === true, 'N-12l sendRoomSet({colorIdx:3})===true');
+    check(JSON.stringify(t.tr.sent[t.tr.sent.length - 1]) === JSON.stringify({ type: 'roomSet', colorIdx: 3 }), 'N-12l 最後の送信が {type:roomSet,colorIdx:3}');
+    check(Object.keys(t.tr.sent[t.tr.sent.length - 1]).length === 2, 'N-12l 送信キーは type/colorIdx のみ (keys=' + JSON.stringify(Object.keys(t.tr.sent[t.tr.sent.length - 1])) + ')');
+  })();
+
+  // N-12m 両方で true、送信内容が msg のキーだけ（余計なキー無し）
+  (function () {
+    var t = newGuest();
+    t.tr.deliverLatest({ type: 'welcome' });
+    t.tr.deliverLatest(initMsg());
+    var before = t.tr.sent.length;
+    var r = t.guest.sendRoomSet({ control: 'arrows', colorIdx: 1 });
+    check(r === true, 'N-12m sendRoomSet({control,colorIdx})===true');
+    check(JSON.stringify(t.tr.sent[t.tr.sent.length - 1]) === JSON.stringify({ type: 'roomSet', control: 'arrows', colorIdx: 1 }), 'N-12m 最後の送信が {type:roomSet,control:arrows,colorIdx:1}');
+    var keys = Object.keys(t.tr.sent[t.tr.sent.length - 1]);
+    check(keys.length === 3, 'N-12m 送信キーは type/control/colorIdx のみ (keys=' + JSON.stringify(keys) + ')');
+  })();
+
+  // N-12n 空 {} は false で送られない
+  (function () {
+    var t = newGuest();
+    t.tr.deliverLatest({ type: 'welcome' });
+    t.tr.deliverLatest(initMsg());
+    var before = t.tr.sent.length;
+    var r = t.guest.sendRoomSet({});
+    check(r === false, 'N-12n sendRoomSet({})===false');
+    check(t.tr.sent.length === before, 'N-12n 空 {} で send しない (before=' + before + ' after=' + t.tr.sent.length + ')');
+  })();
+
+  // N-12o control:'a b'（空白含む）→ false
+  (function () {
+    var t = newGuest();
+    t.tr.deliverLatest({ type: 'welcome' });
+    t.tr.deliverLatest(initMsg());
+    var before = t.tr.sent.length;
+    var r = t.guest.sendRoomSet({ control: 'a b' });
+    check(r === false, 'N-12o control:a b false');
+    check(t.tr.sent.length === before, 'N-12o 不正 control で send しない (before=' + before + ' after=' + t.tr.sent.length + ')');
+  })();
+
+  // N-12p control:17文字 → false
+  (function () {
+    var t = newGuest();
+    t.tr.deliverLatest({ type: 'welcome' });
+    t.tr.deliverLatest(initMsg());
+    var before = t.tr.sent.length;
+    var longCtrl = '';
+    var k = 0;
+    while (k < 17) { longCtrl = longCtrl + 'a'; k++; }
+    check(longCtrl.length === 17, 'N-12p 17文字 control を生成 (length=' + longCtrl.length + ')');
+    var r = t.guest.sendRoomSet({ control: longCtrl });
+    check(r === false, 'N-12p control:17文字 false');
+    check(t.tr.sent.length === before, 'N-12p 17文字 control で send しない (before=' + before + ' after=' + t.tr.sent.length + ')');
+  })();
+
+  // N-12q colorIdx:6（>= ROOM_COLOR_COUNT=6）→ false
+  (function () {
+    var t = newGuest();
+    t.tr.deliverLatest({ type: 'welcome' });
+    t.tr.deliverLatest(initMsg());
+    var before = t.tr.sent.length;
+    var r = t.guest.sendRoomSet({ colorIdx: 6 });
+    check(r === false, 'N-12q colorIdx:6 false');
+    check(t.tr.sent.length === before, 'N-12q colorIdx:6 で send しない (before=' + before + ' after=' + t.tr.sent.length + ')');
+  })();
+
+  // N-12r colorIdx:1.5（小数）→ false
+  (function () {
+    var t = newGuest();
+    t.tr.deliverLatest({ type: 'welcome' });
+    t.tr.deliverLatest(initMsg());
+    var before = t.tr.sent.length;
+    var r = t.guest.sendRoomSet({ colorIdx: 1.5 });
+    check(r === false, 'N-12r colorIdx:1.5 false');
+    check(t.tr.sent.length === before, 'N-12r colorIdx:1.5 で send しない (before=' + before + ' after=' + t.tr.sent.length + ')');
+  })();
+
+  // N-12s colorIdx:'1'（文字列）→ false
+  (function () {
+    var t = newGuest();
+    t.tr.deliverLatest({ type: 'welcome' });
+    t.tr.deliverLatest(initMsg());
+    var before = t.tr.sent.length;
+    var r = t.guest.sendRoomSet({ colorIdx: '1' });
+    check(r === false, 'N-12s colorIdx:"1" false');
+    check(t.tr.sent.length === before, 'N-12s 文字列 colorIdx で send しない (before=' + before + ' after=' + t.tr.sent.length + ')');
+  })();
+
+  // N-12t null → false
+  (function () {
+    var t = newGuest();
+    t.tr.deliverLatest({ type: 'welcome' });
+    t.tr.deliverLatest(initMsg());
+    var before = t.tr.sent.length;
+    var r = t.guest.sendRoomSet(null);
+    check(r === false, 'N-12t null false');
+    check(t.tr.sent.length === before, 'N-12t null で send しない (before=' + before + ' after=' + t.tr.sent.length + ')');
+  })();
+
+  // N-12u joining/destroy/failed/hostDead/send例外 は false
+  (function () {
+    // joining
+    var t1 = newGuest();
+    check(t1.guest.sendRoomSet({ control: 'wasd' }) === false, 'N-12u joining sendRoomSet===false');
+    check(roomSetCount(t1.tr) === 0, 'N-12u joining roomSet が 0 通 (実際=' + roomSetCount(t1.tr) + '通)');
+    // destroy
+    var t2 = newGuest();
+    t2.tr.deliverLatest({ type: 'welcome' });
+    t2.tr.deliverLatest(initMsg());
+    t2.guest.destroy();
+    check(t2.guest.sendRoomSet({ control: 'wasd' }) === false, 'N-12u destroyed sendRoomSet===false');
+    check(roomSetCount(t2.tr) === 0, 'N-12u destroyed roomSet が 0 通 (実際=' + roomSetCount(t2.tr) + '通)');
+    // failed
+    var t3 = newGuest();
+    t3.tr.deliverLatest({ type: 'reject', reason: 'version' });
+    check(t3.guest.sendRoomSet({ control: 'wasd' }) === false, 'N-12u failed sendRoomSet===false');
+    check(roomSetCount(t3.tr) === 0, 'N-12u failed roomSet が 0 通 (実際=' + roomSetCount(t3.tr) + '通)');
+    // hostDead
+    var t4 = newGuest();
+    t4.tr.deliverLatest({ type: 'welcome' });
+    t4.guest.client().linkState = 'hostDead';
+    check(t4.guest.sendRoomSet({ control: 'wasd' }) === false, 'N-12u hostDead sendRoomSet===false');
+    check(roomSetCount(t4.tr) === 0, 'N-12u hostDead roomSet が 0 通 (実際=' + roomSetCount(t4.tr) + '通)');
+    // send 例外
+    var t5 = newGuest();
+    t5.tr.deliverLatest({ type: 'welcome' });
+    t5.tr.deliverLatest(initMsg());
+    t5.tr.setThrow(true);
+    var threw = false;
+    try { t5.guest.sendRoomSet({ control: 'wasd' }); } catch (e) { threw = true; }
+    check(threw === false, 'N-12u 例外を外に出さない');
+    check(roomSetCount(t5.tr) === 0, 'N-12u 例外時 roomSet が 0 通 (実際=' + roomSetCount(t5.tr) + '通)');
+  })();
+
+  // N-12v 送った roomSet を LTS.validate.checkUp に通すと ok:true（control のみ / colorIdx のみ / 両方）
+  (function () {
+    var t = newGuest();
+    t.tr.deliverLatest({ type: 'welcome' });
+    t.tr.deliverLatest(initMsg());
+    t.guest.sendRoomSet({ control: 'wasd' });
+    t.guest.sendRoomSet({ colorIdx: 3 });
+    t.guest.sendRoomSet({ control: 'arrows', colorIdx: 0 });
+    var n = 0;
+    var k = 0;
+    while (k < t.tr.sent.length) {
+      var msg = t.tr.sent[k];
+      if (msg.type === 'roomSet') {
+        var bytes = JSON.stringify(msg).length;
+        var vr = LTS.validate.checkUp(msg, bytes);
+        check(vr.ok === true, 'N-12v checkUp({type:roomSet}) ok===true (reason=' + vr.reason + ')');
+        n++;
+      }
+      k++;
+    }
+    check(n === 3, 'N-12v roomSet が 3 通 (実際=' + n + '通)');
+  })();
+
+  check(checked - before > 0, 'N-12 チェック件数が0ではない');
+});
+
+// ============================================================
 // サマリー
 // ============================================================
 console.log('検証項目数=' + checked + ' 違反=' + violations);
