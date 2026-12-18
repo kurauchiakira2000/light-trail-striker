@@ -219,6 +219,8 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
 
   // 部屋の状態（段階6-4a）。confirmed は確定フラグ、slots はホスト行＋ゲスト行のコピー。
   interface RoomState { confirmed: boolean; slots: RoomSlot[]; }
+  // ゲスト側が最後に受信した room の内容（段階6-7b）。host からの room メッセージをコピーして保持する。
+  interface NetGuestRoom { confirmed: boolean; you: number; slots: RoomSlot[]; pending: RoomPending[]; swapped?: boolean }
 
   // メッセージ(判別共用体)
   type Msg =
@@ -884,6 +886,17 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
     startNoticeSec: number | null;
     // 段階5-12e-1b: ホストから受信した keepAlive の rtt(ms)。waiting のときだけ出力、それ以外は null
     pingMs: number | null;
+    // 段階6-7b: ゲスト側の部屋・準備確認・キック状態
+    // 最後に受信した room(未受信は null)。slots / pending はコピー（外部書き換えに影響されない）。
+    room?: NetGuestRoom | null;
+    // 最後に受信した readyCheck の matchId。returnToRoom 等で null に戻る。
+    readyCheckId?: string | null;
+    // roomKick を受信したら true（接続は閉じない。ホストが後続で閉じる）。
+    kicked?: boolean;
+    // welcome.pending で入り、まだ部屋に追加されていない間 true。you >= 0 の room で false に戻る。
+    pendingJoin?: boolean;
+    // welcome の name(無ければ opts.name)。welcome 前は null。
+    ownName?: string | null;
   }
   interface NetGuestLobby {
     state(): NetGuestLobbyState;
@@ -908,6 +921,14 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
     // control をそのまま LTS.input.sample に渡して相対入力を作る関数を返す。
     // ゲストは 1 人 1 プレイヤー（netlobby.start が yourIds=[k+1] 固定）のため yourIds[0] のみ扱う。
     makeReadInput(control: string): () => LTS.RelInput;
+    // 段階6-7b: ホストへ roomSet を送る。以下なら何も送らず false を返す：
+    // destroyed / guest===null / status!=='waiting' / pendingJoin / kicked / taken。
+    // 形式検査: msg が object で control / colorIdx の少なくとも一方がある。
+    //   control があるなら LTS.netutil.isValidControl(control, CONTROLS の id 一覧) が真、
+    //   colorIdx があるなら 0 以上 ROOM_COLOR_COUNT 未満の整数(Number.isInteger)。
+    //   未知のキーは送らない（control / colorIdx のみ取り出して guest.sendRoomSet に渡す）。
+    // 戻り値は guest.sendRoomSet の結果。ローカルの room は書き換えない（ホストからの room を待つ）。
+    setOwn(msg: { control?: string; colorIdx?: number }): boolean;
     destroy(): void;
   }
   interface NetLobbyModule {

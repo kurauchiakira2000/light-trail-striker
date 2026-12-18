@@ -1849,6 +1849,14 @@ LTS.netlobby = (function () {
     var consumedInit: number = 0;
     // 段階5-12e-1b: ホストから最後に受信した keepAlive の rtt(ms)。waiting のときだけ出力。
     var pingMs: number | null = null;
+    // 段階6-7b: ゲスト側の部屋・準備確認・キック状態
+    var room: LTS.NetGuestRoom | null = null;          // 最後に受信した room（slots / pending はコピー済み）
+    var lastRoomJson: string | null = null;            // room の重複抑止用キー（swapped:true のときは毎回受信）
+    var readyCheckId: string | null = null;            // 最後に受信した readyCheck の matchId
+    var lastReadyReplied: string | null = null;        // 最後に guest.notifyReady を送った matchId
+    var kicked: boolean = false;                        // roomKick を受信したら true（接続はここで閉じない）
+    var pendingJoin: boolean = false;                   // welcome.pending で参加保留中。you >= 0 の room で false に戻る
+    var ownName: string | null = null;                  // welcome の name（無ければ opts.name）
 
     var currentState: LTS.NetGuestLobbyState = {
       status: status,
@@ -1856,7 +1864,12 @@ LTS.netlobby = (function () {
       error: error,
       roster: roster,
       startNoticeSec: startNoticeSec,
-      pingMs: pingMs
+      pingMs: pingMs,
+      room: room,
+      readyCheckId: readyCheckId,
+      kicked: kicked,
+      pendingJoin: pendingJoin,
+      ownName: ownName
     };
 
     function emitChange(): void {
@@ -1873,7 +1886,12 @@ LTS.netlobby = (function () {
         error: error,
         roster: roster.slice(),
         startNoticeSec: startNoticeSec,
-        pingMs: pingMs
+        pingMs: pingMs,
+        room: room,
+        readyCheckId: readyCheckId,
+        kicked: kicked,
+        pendingJoin: pendingJoin,
+        ownName: ownName
       };
     }
 
@@ -1905,6 +1923,9 @@ LTS.netlobby = (function () {
       error = err;
       // 段階5-12e-1b: 失敗時は控室の pingMs もクリアする（host-lost 後などに古い RTT を出さない）
       pingMs = null;
+      // 段階6-7b: 保留中の参加・未返信の readyCheck はリセットする（room / kicked / ownName は残す）
+      pendingJoin = false;
+      readyCheckId = null;
       refreshState();
       releaseResources();
       emitChange();
@@ -1928,13 +1949,15 @@ LTS.netlobby = (function () {
           // ok: true → guest.status() に合わせる（通常 'waiting'）。
           // guest は onLinkOpen で代入済み。onJoinResult は netsession 側で joinReported により1回だけ呼ばれるため、
           // この時点で guest は非 null（releaseResources は setFailed 経由でしか呼ばれず、ok:true の時点では未呼出し）
+          pendingJoin = (r.pending === true);
+          ownName = (typeof r.name === 'string') ? r.name : name;
           status = (guest !== null) ? (guest.status() as LTS.NetGuestLobbyState['status']) : 'waiting';
           refreshState();
           emitChange();
         },
         onEvent: onEvent,
-        // 5-11e-1: ロビーメッセージ（roster / startNotice）の受信
-        onLobbyMessage: function (msg: { type: 'startNotice'; sec: number } | { type: 'roster'; names: string[] }): void {
+        // 5-11e-1 / 段階6-7b: ロビーメッセージ（roster / startNotice / room / readyCheck / roomKick）の受信
+        onLobbyMessage: function (msg: LTS.LobbyMessage): void {
           if (destroyed) { return; }
           if (msg.type === 'roster') {
             var json = JSON.stringify(msg.names);
@@ -1945,6 +1968,45 @@ LTS.netlobby = (function () {
             emitChange();
           } else if (msg.type === 'startNotice') {
             startNoticeSec = msg.sec;
+            refreshState();
+            emitChange();
+          } else if (msg.type === 'room') {
+            // swapped:true は色交換などで毎回反映する。それ以外は同一内容なら重複送信として無視する。
+            if (msg.swapped !== true && JSON.stringify(msg) === lastRoomJson) { return; }
+            lastRoomJson = JSON.stringify(msg);
+            // slots / pending を要素ごとにコピー（内部の書き換えを防ぐ）
+            var slotsCopy: LTS.RoomSlot[] = [];
+            var si = 0;
+            while (si < msg.slots.length) {
+              var s = msg.slots[si];
+              slotsCopy.push({ name: s.name, kind: s.kind, control: s.control, colorIdx: s.colorIdx, ready: s.ready });
+              si = si + 1;
+            }
+            var pendingCopy: LTS.RoomPending[] = [];
+            var pi = 0;
+            while (pi < msg.pending.length) {
+              var pend = msg.pending[pi];
+              pendingCopy.push({ name: pend.name });
+              pi = pi + 1;
+            }
+            room = { confirmed: msg.confirmed, you: msg.you, slots: slotsCopy, pending: pendingCopy, swapped: msg.swapped };
+            // 保留中の参加がこの room で成立した（you >= 0）
+            if (pendingJoin === true && msg.you >= 0) { pendingJoin = false; }
+            refreshState();
+            emitChange();
+          } else if (msg.type === 'readyCheck') {
+            readyCheckId = msg.matchId;
+            // 保留中・試合中（taken）でなければ即座に ready を返す。taken のときは returnToRoom で返信する。
+            if (pendingJoin !== true && taken === false && guest !== null) {
+              if (guest.notifyReady(msg.matchId)) {
+                lastReadyReplied = msg.matchId;
+              }
+            }
+            refreshState();
+            emitChange();
+          } else if (msg.type === 'roomKick') {
+            kicked = true;
+            // 接続は閉じない（ホストが約1秒後に閉じる）。error は上書きしない。
             refreshState();
             emitChange();
           }
@@ -2106,6 +2168,9 @@ LTS.netlobby = (function () {
         if (status === 'failed' || status === 'closed') { return false; }
         var cl = guest.client();
         if (cl !== null && cl.linkState === 'hostDead') { return false; }
+        // 段階6-7b: 試合中に届いた readyCheck の未返信 matchId を先に保存し、null に戻す（emit 時点で state に反映済みにする）
+        var rid = readyCheckId;
+        readyCheckId = null;
         taken = false;
         status = hasNewMatch() ? 'playing' : 'waiting';
         // startNoticeSec は変更しない
@@ -2113,6 +2178,12 @@ LTS.netlobby = (function () {
         emitChange();
         // 5-11g-3: 控室(waiting)に戻ったときだけホストへ知らせる。新しい試合がすでに届いている('playing')ときは送らない。
         if (status === 'waiting' && guest !== null) { guest.notifyInRoom(); }
+        // 段階6-7b: 保留中の readyCheck があればここで返信する。notifyReady の戻り値が true のときだけ lastReadyReplied を更新する。
+        if (status === 'waiting' && rid !== null && rid !== lastReadyReplied && pendingJoin !== true && guest !== null) {
+          if (guest.notifyReady(rid)) {
+            lastReadyReplied = rid;
+          }
+        }
         return true;
       },
       // 自分の担当プレイヤーIDのコピーを返す。
@@ -2150,6 +2221,46 @@ LTS.netlobby = (function () {
           var cmd = LTS.input.sample(id, control);
           return LTS.netutil.toRelInput(cmd, p.dir);
         };
+      },
+      // 段階6-7b: ホストへ roomSet を送る。
+      // 何も送らず false を返す条件: destroyed / guest===null / status!=='waiting' / pendingJoin / kicked / taken。
+      // 形式検査: msg が object で control / colorIdx の少なくとも一方がある。
+      //   control があるなら LTS.netutil.isValidControl(control, CONTROLS の id 一覧) が真、
+      //   colorIdx があるなら 0 以上 ROOM_COLOR_COUNT 未満の整数(Number.isInteger)。
+      //   未知のキーは送らない（control / colorIdx のみ取り出して guest.sendRoomSet に渡す）。
+      // 戻り値は guest.sendRoomSet の結果。ローカルの room は書き換えない（ホストからの room を待つ）。
+      setOwn: function (msg: { control?: string; colorIdx?: number }): boolean {
+        if (destroyed === true) { return false; }
+        if (guest === null) { return false; }
+        if (status !== 'waiting') { return false; }
+        if (pendingJoin === true) { return false; }
+        if (kicked === true) { return false; }
+        if (taken === true) { return false; }
+        if (msg === null || typeof msg !== 'object') { return false; }
+        var hasControl: boolean = typeof msg.control === 'string';
+        var hasColorIdx: boolean = typeof msg.colorIdx === 'number';
+        if (hasControl === false && hasColorIdx === false) { return false; }
+        if (hasControl === true) {
+          var allowedIds: string[] = [];
+          var c = 0;
+          var controls = C.CONTROLS;
+          while (c < controls.length) { allowedIds.push(controls[c].id); c = c + 1; }
+          if (typeof LTS.netutil !== 'object' || LTS.netutil === null || typeof LTS.netutil.isValidControl !== 'function') {
+            return false;
+          }
+          if (LTS.netutil.isValidControl(msg.control, allowedIds) === false) { return false; }
+        }
+        var colorIdxValue: number | undefined = undefined;
+        if (hasColorIdx === true) {
+          var rawCi = msg.colorIdx;
+          if (typeof rawCi !== 'number' || Number.isInteger(rawCi) === false || rawCi < 0 || rawCi >= C.ROOM_COLOR_COUNT) { return false; }
+          colorIdxValue = rawCi;
+        }
+        // 未知のキーは送らない（control / colorIdx のみ取り出して渡す）
+        var sendMsg: { control?: string; colorIdx?: number } = {};
+        if (hasControl === true) { sendMsg.control = msg.control; }
+        if (hasColorIdx === true) { sendMsg.colorIdx = colorIdxValue; }
+        return guest.sendRoomSet(sendMsg);
       },
       destroy: function (): void {
         if (destroyed) { return; }
