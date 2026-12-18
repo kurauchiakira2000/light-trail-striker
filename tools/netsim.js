@@ -10,7 +10,9 @@ function loadLTS() {
   loaded = true;
   globalThis.window = globalThis;
   globalThis.LTS = {};
-  const FILES = ['config.js', 'rules.js', 'rng.js', 'ai.js', 'game.js', 'driver.js', 'protocol.js', 'snapshot.js', 'transport.js', 'extrapolate.js', 'netutil.js', 'validate.js', 'client.js', 'host.js'];
+  // roomui.js は ui/netutil に依存する純部品。node 環境で LTS.roomui を参照する check-roomui.js から読めるよう、
+  // 固定の読込リストに roomui.js を追加する（js/ に出力された後、index.html の script 順とは別管理）。
+  const FILES = ['config.js', 'rules.js', 'rng.js', 'ai.js', 'game.js', 'driver.js', 'protocol.js', 'snapshot.js', 'transport.js', 'extrapolate.js', 'netutil.js', 'validate.js', 'client.js', 'host.js', 'roomui.js'];
   for (const f of FILES) require(path.join(OUT_DIR, f));
 }
 

@@ -315,3 +315,195 @@ select:focus, input[type="text"]:focus { border-color: var(--neon-cyan); box-sha
   /* ゲスト控室パネル：はみ出し防止 */
   .guest-panel { padding: 14px 12px 12px; margin-top: 16px; }
 }
+
+/* ---------------- 部屋画面（段階6-9a：未使用・挙動不変） ---------------- */
+.room-code {
+  margin: 16px 0 8px;
+  font-size: 15px;
+  color: #9fd0f5;
+  letter-spacing: 0.1em;
+}
+.room-code-value {
+  font-family: 'Courier New', Courier, monospace;
+  font-size: 18px;
+  letter-spacing: 0.25em;
+  color: #ffffff;
+  margin-left: 8px;
+}
+.room-notice {
+  margin: 6px 0 12px;
+  padding: 8px 12px;
+  border-radius: 4px;
+  font-size: 14px;
+  color: #ffe0e0;
+  background: rgba(255, 0, 85, 0.15);
+  border: 1px solid rgba(255, 0, 85, 0.35);
+}
+.room-notice.hidden { display: none !important; }
+.room-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.room-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px 12px;
+}
+.room-row .room-color-band {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  flex-shrink: 0;
+}
+.room-row .room-label {
+  width: 70px;
+  font-size: 13px;
+  color: #9fd0f5;
+  font-weight: bold;
+  flex-shrink: 0;
+}
+.room-row .room-name {
+  min-width: 110px;
+  font-size: 14px;
+  color: var(--text);
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.room-row .room-ready {
+  font-size: 12px;
+  color: #4CAF50;
+  flex-shrink: 0;
+}
+.room-ping {
+  display: inline-flex;
+  gap: 2px;
+  align-items: flex-end;
+  flex-shrink: 0;
+}
+.room-ping-bar {
+  width: 6px;
+  background-color: var(--line);
+  border-radius: 2px 2px 0 0;
+}
+.room-ping-text {
+  margin-left: 6px;
+  font-size: 12px;
+  color: #8fa8c0;
+  flex-shrink: 0;
+}
+.room-kick {
+  font-size: 12px;
+  padding: 4px 10px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.room-pending {
+  margin-bottom: 16px;
+  font-size: 13px;
+  color: #ffe0e0;
+}
+.room-pending-item {
+  padding: 6px 8px;
+  border: 1px dashed rgba(255, 255, 255, 0.25);
+  border-radius: 4px;
+  margin-bottom: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.room-pending.hidden { display: none !important; }
+.room-own {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0;
+  font-size: 13px;
+  color: #9fd0f5;
+}
+.room-own.hidden { display: none !important; }
+.room-own select {
+  min-width: 150px;
+}
+.room-own select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.room-buttons {
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+  flex-wrap: wrap;
+  margin-top: 16px;
+}
+.room-btn {
+  padding: 8px 20px;
+  font-size: 14px;
+  width: auto;
+  margin: 0;
+}
+.room-btn.hidden { display: none !important; }
+
+/* スマホ幅：部屋画面のはみ出し防止 */
+@media (max-width: 720px) {
+  .room-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 10px 12px;
+  }
+  .room-row .room-label { width: auto; }
+  .room-row .room-kick { margin-left: 0; align-self: flex-end; margin-top: 6px; }
+  .room-own { flex-direction: column; align-items: stretch; gap: 8px; }
+  .room-own select { width: 100%; min-width: 0; }
+  .room-buttons .room-btn { width: 100%; }
+}
+
+/* ---------------- ダイアログ（段階6-9a：未使用・挙動不変） ---------------- */
+.dialog-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+  z-index: 55;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.dialog-overlay.hidden { display: none !important; }
+.dialog-panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 24px 32px;
+  max-width: 90%;
+  width: 420px;
+  text-align: center;
+  box-shadow: 0 0 24px rgba(0, 0, 0, 0.8);
+}
+.dialog-message {
+  margin: 0 0 18px;
+  font-size: 16px;
+  color: var(--text);
+  word-break: break-all;
+}
+.dialog-buttons {
+  display: flex;
+  gap: 12px;
+  justify-content: center;
+}
+.dialog-buttons .neon-btn {
+  display: inline-block;
+  margin: 0;
+  padding: 10px 26px;
+  font-size: 15px;
+  width: auto;
+  min-width: 110px;
+}

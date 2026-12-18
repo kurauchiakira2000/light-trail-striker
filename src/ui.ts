@@ -66,6 +66,8 @@ LTS.ui = (function () {
   var heldHostCountdown: number | null = null;    // setHostCountdown の直前値（重複更新防止）
   var linkState: 'lost' | 'kicked' | 'hostDead' | null = null;  // 現在表示中のリンク状態
   var styleInserted = false;                      // <style id="ltsNoticeStyle"> 挿入済みフラグ
+  /* ダイアログ（段階6-9a。遅延生成の全画面オーバーレイ＋パネル） */
+  var dialogEl: HTMLElement | null = null;        // #ltsDialogOverlay（開いている間は null ではない）
   /* ゲスト控室パネル：自分の ping 表示（段階5-12e-2。最初の1回だけ要素を作り、以降は使い回し） */
   var guestPingBox: HTMLElement | null = null;    // ping 表示コンテナ（#guestPanel の末尾に追加）
   var guestPingBars: HTMLSpanElement[] = [];      // バー用 span 4本（高さを段階的に変え、下揃え）
@@ -848,6 +850,84 @@ LTS.ui = (function () {
     /* ゲスト控室パネル（段階5-10b-3-4b） */
     showGuestPanel: showGuestPanel,
     hideGuestPanel: hideGuestPanel,
-    updateGuestPanel: updateGuestPanel
+    updateGuestPanel: updateGuestPanel,
+    /* ダイアログ（段階6-9a） */
+    showDialog: showDialog,
+    closeDialog: closeDialog
   };
+
+  /* ---------------- ダイアログ（段階6-9a：遅延DOM生成）--------------- */
+  // ダイアログ DOM を1つだけ遅延生成する。すでに生成済みなら何もしない。
+  function ensureDialogDom(): void {
+    if (dialogEl) return;
+    var overlay = document.createElement('div');
+    overlay.id = 'ltsDialogOverlay';
+    overlay.className = 'dialog-overlay hidden';
+    var panel = document.createElement('div');
+    panel.className = 'dialog-panel';
+    var msg = document.createElement('div');
+    msg.id = 'ltsDialogMessage';
+    msg.className = 'dialog-message';
+    var btns = document.createElement('div');
+    btns.id = 'ltsDialogButtons';
+    btns.className = 'dialog-buttons';
+    panel.appendChild(msg);
+    panel.appendChild(btns);
+    overlay.appendChild(panel);
+    document.body.appendChild(overlay);
+    dialogEl = overlay;
+  }
+
+  // message は textContent で設定。buttons は opts.buttons の順に作成し、
+  // primary は neon-btn、それ以外は neon-btn secondary とする。
+  // すでにダイアログが開いていれば、古い方は onChoose を呼ばずに閉じて置き換える。
+  // buttons が空なら何もしない（例外なし）。
+  function showDialog(opts: { message: string; buttons: { label: string; primary?: boolean }[]; onChoose: (index: number) => void }): void {
+    if (!opts.buttons || opts.buttons.length === 0) return;
+
+    // 置き換え：古いダイアログは onChoose を呼ばずに閉じる
+    closeDialog();
+
+    ensureDialogDom();
+    if (!dialogEl) return;
+    dialogEl.classList.remove('hidden');
+
+    var msgEl: HTMLElement | null = document.getElementById('ltsDialogMessage');
+    var btnContainer: HTMLElement | null = document.getElementById('ltsDialogButtons');
+    // ensureDialogDom で生成済みのため null はありえない
+    if (!msgEl || !btnContainer) return;
+    msgEl.textContent = opts.message;
+    btnContainer.innerHTML = '';
+
+    var b = 0;
+    while (b < opts.buttons.length) {
+      var spec = opts.buttons[b];
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = spec.label;
+      if (spec.primary === true) {
+        btn.className = 'neon-btn';
+      } else {
+        btn.className = 'neon-btn secondary';
+      }
+      (function (index: number) {
+        btn.addEventListener('click', function () {
+          closeDialog();
+          if (opts.onChoose) opts.onChoose(index);
+        });
+      })(b);
+      btnContainer.appendChild(btn);
+      b++;
+    }
+  }
+
+  // 開いていなければ何もしない。冪等。
+  function closeDialog(): void {
+    if (!dialogEl) return;
+    dialogEl.classList.add('hidden');
+    var msgEl: HTMLElement | null = document.getElementById('ltsDialogMessage');
+    if (msgEl) msgEl.textContent = '';
+    var btnContainer: HTMLElement | null = document.getElementById('ltsDialogButtons');
+    if (btnContainer) btnContainer.innerHTML = '';
+  }
 })();

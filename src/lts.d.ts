@@ -21,6 +21,7 @@ interface Window {
     session?: SessionModule;
     extrapolate?: Extrapolate;
     roomlink?: RoomLinkModule;
+    roomui?: RoomUiModule;
     validate?: ValidateModule;
     netutil?: Netutil;
     peertransport?: PeerTransportModule;
@@ -222,6 +223,44 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
   // ゲスト側が最後に受信した room の内容（段階6-7b）。host からの room メッセージをコピーして保持する。
   interface NetGuestRoom { confirmed: boolean; you: number; slots: RoomSlot[]; pending: RoomPending[]; swapped?: boolean }
 
+  // 部屋画面の表示内容（段階6-9a。roomui.ts の buildView が返す純粋な表示モデル。DOM・時計・乱数に依存しない）
+  interface RoomViewInput {
+    role: 'host' | 'guest';
+    roomCode: string | null;
+    confirmed: boolean;
+    slots: RoomSlot[];                    // ホスト行が先頭、ゲストは参加順
+    you: number;                          // 自分のスロット添字(ホストは 0)。不明・保留中は -1
+    pending: RoomPending[];               // 参加要求中のゲスト(ホストにのみ表示)
+    pingMs: (number | null)[];            // slots と同じ並び。ホスト行・不明は null
+    pendingJoin: boolean;                 // 自分が参加要求中(ゲスト)
+    kicked: boolean;                      // roomKick を受けた(ゲスト)
+    swapped: boolean;                     // 色を強制変更された(ゲスト)
+    busy: boolean;                        // 準備確認中・試合中(操作を止める)
+    readyRemainingSec: number | null;     // 準備確認の残り秒(なければ null)
+  }
+  interface RoomViewRow {
+    slotIndex: number; label: string; name: string; colorHex: string;
+    control: string; ready: boolean; isSelf: boolean;
+    pingBars: 0 | 1 | 2 | 3 | 4 | null;   // null = 「—」表示(ホスト行)
+    pingText: string;                     // 例 '—' または describePing の label
+    showKick: boolean;
+  }
+  interface RoomView {
+    rows: RoomViewRow[];
+    pendingTexts: string[];               // 「{名前}が、ルーム参加を希望しています。」(ホストのみ)
+    notice: string | null;                // pendingJoin→「ルームへの参加を要求しています...」、kicked→「ホストにより退出させられました」、swapped→「あなたのカラーが変更されました」(優先順は kicked > pendingJoin > swapped)
+    buttons: { confirm: boolean; unconfirm: boolean; start: boolean; leave: boolean; cancelRequest: boolean;
+               startEnabled: boolean; confirmEnabled: boolean; controlEnabled: boolean };
+  }
+  interface RoomUiOptions {
+    onConfirm: () => void; onUnconfirm: () => void; onStart: () => void;
+    onKick: (slotIndex: number) => void; onLeave: () => void;
+    onSetOwn: (msg: { control?: string; colorIdx?: number }) => void;
+    onCancelRequest: () => void;
+  }
+  interface RoomUi { show(): void; hide(): void; render(input: RoomViewInput): void; destroy(): void; }
+  interface RoomUiModule { buildView(input: RoomViewInput): RoomView; create(opts: RoomUiOptions): RoomUi; }
+
   // メッセージ(判別共用体)
   type Msg =
     | { type: 'hello'; version: string; name: string }
@@ -334,6 +373,9 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     showGuestPanel(): void;
     hideGuestPanel(): void;
     updateGuestPanel(state: LTS.NetGuestLobbyState): void;
+    // ダイアログ（段階6-9a。汎用のモーダルダイアログ。ロジックは持たない）
+    showDialog(opts: { message: string; buttons: { label: string; primary?: boolean }[]; onChoose: (index: number) => void }): void;
+    closeDialog(): void;
   }
 
   // main.js: 起動 / ゲームループ / 画面遷移
@@ -1044,6 +1086,7 @@ declare var LTS: {
   session?: SessionModule;
   extrapolate?: Extrapolate;
   roomlink?: RoomLinkModule;
+  roomui?: RoomUiModule;
   validate?: ValidateModule;
   netutil?: Netutil;
   peertransport?: PeerTransportModule;

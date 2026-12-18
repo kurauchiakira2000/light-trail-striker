@@ -1,0 +1,404 @@
+// tools/check-roomui.js — roomui（src/roomui.ts）の契約テスト（段階6-9a）
+// 使い方: node tools/check-roomui.js
+// src/* / js/* / index.html / 他の tools は変更しない。tools/check-roomui.js のみ新規作成。
+'use strict';
+
+const path = require('path');
+const netsim = require('./netsim');
+netsim.loadLTS();  // js/ 以下を読込。roomui.js は netsim 内の固定リストに追加済み
+
+var C = LTS.config;
+
+var violations = 0;
+var checked = 0;
+
+function check(cond, msg) {
+  checked++;
+  if (!cond) {
+    violations++;
+    if (violations <= 20) {
+      console.log('✘ ' + msg);
+    }
+  }
+}
+
+function countGroup(desc, fn) {
+  var before = checked;
+  fn();
+  var n = checked - before;
+  if (n === 0) {
+    console.log('✘ [ガード] ' + desc + ': 件数が0です');
+    violations++;
+  }
+  console.log(desc + ' 件数=' + n);
+  return n;
+}
+
+function deepFreeze(o) {
+  if (o === null || typeof o !== 'object') return o;
+  Object.freeze(o);
+  var keys = Object.keys(o);
+  var k = 0;
+  while (k < keys.length) {
+    deepFreeze(o[keys[k]]);
+    k++;
+  }
+  return o;
+}
+
+function baseSlots() {
+  return [
+    { name: 'ホスト', kind: 'host', control: 'arrows', colorIdx: 0, ready: true },
+    { name: 'ゲストA', kind: 'guest', control: 'cpu', colorIdx: 1, ready: false },
+    { name: 'ゲストB', kind: 'guest', control: 'arrows', colorIdx: 2, ready: true },
+    { name: 'CPU-1', kind: 'cpu', control: 'cpu', colorIdx: 3, ready: false }
+  ];
+}
+
+function baseInput(overrides) {
+  var input = {
+    role: 'host',
+    roomCode: 'LTS-ABCD',
+    confirmed: false,
+    slots: baseSlots(),
+    you: 0,
+    pending: [],
+    pingMs: [null, null, null, null],
+    pendingJoin: false,
+    kicked: false,
+    swapped: false,
+    busy: false,
+    readyRemainingSec: null
+  };
+  if (overrides) {
+    var k;
+    for (k in overrides) {
+      if (Object.prototype.hasOwnProperty.call(overrides, k)) input[k] = overrides[k];
+    }
+  }
+  return input;
+}
+
+// ============================================================
+// RU-1 行: 並び・label・name・colorHex
+// ============================================================
+countGroup('RU-1 行: 並び・label・name・colorHex', function () {
+  var input = baseInput();
+  var view = LTS.roomui.buildView(input);
+  check(view.rows.length === 4, 'RU-1 行数=4（実際=' + view.rows.length + '）');
+  var i = 0;
+  while (i < 4) {
+    check(view.rows[i].slotIndex === i, 'RU-1 slotIndex 行' + i + '（実際=' + view.rows[i].slotIndex + '）');
+    check(view.rows[i].label === 'プレイヤー' + (i + 1), 'RU-1 label 行' + i + '（実際=' + view.rows[i].label + '）');
+    i++;
+  }
+  check(view.rows[0].name === 'ホスト', 'RU-1 host 名');
+  check(view.rows[1].name === 'ゲストA(CPU)', 'RU-1 guest control=cpu に (CPU) 付加');
+  check(view.rows[2].name === 'ゲストB', 'RU-1 guest 通常コントロール名');
+  check(view.rows[3].name === 'CPU-1', 'RU-1 kind=cpu 名に二重付加なし');
+
+  var neon = C.NEON;
+  // 4行の色は各スロットの colorIdx 対応
+  i = 0;
+  while (i < 4) {
+    check(view.rows[i].colorHex === neon[input.slots[i].colorIdx], 'RU-1 行' + i + ' colorHex=' + neon[input.slots[i].colorIdx] + '（実際=' + view.rows[i].colorHex + '）');
+    i++;
+  }
+  // NEON の全6色を別スロットで網羅
+  var all = [];
+  var t = 0;
+  while (t < neon.length) {
+    all.push({ name: 'c' + t, kind: 'guest', control: 'arrows', colorIdx: t, ready: false });
+    t++;
+  }
+  var v2 = LTS.roomui.buildView(baseInput({ slots: all, you: -1 }));
+  t = 0;
+  while (t < neon.length) {
+    check(v2.rows[t].colorHex === neon[t], 'RU-1 NEON 全色 colorIdx=' + t + ' → ' + neon[t] + '（実際=' + v2.rows[t].colorHex + '）');
+    t++;
+  }
+
+  var bad = [
+    { colorIdx: -1 },
+    { colorIdx: 6 },
+    { colorIdx: 1.5 },
+    { colorIdx: '1' }
+  ];
+  var j = 0;
+  while (j < bad.length) {
+    var v = LTS.roomui.buildView(baseInput({
+      slots: [{ name: 'x', kind: 'guest', control: 'arrows', colorIdx: bad[j].colorIdx, ready: false }]
+    }));
+    check(v.rows[0].colorHex === '#888888', 'RU-1 colorIdx 異常(' + JSON.stringify(bad[j].colorIdx) + ') → #888888（実際=' + v.rows[0].colorHex + '）');
+    j++;
+  }
+});
+
+// ============================================================
+// RU-2 (CPU) 付加
+// ============================================================
+countGroup('RU-2 (CPU) 付加', function () {
+  var v = LTS.roomui.buildView(baseInput({ slots: [{ name: 'A', kind: 'guest', control: 'cpu', colorIdx: 0, ready: false }], you: 0 }));
+  check(v.rows[0].name === 'A(CPU)', 'RU-2a control=cpu & kind=guest → (CPU) 付加（実際=' + v.rows[0].name + '）');
+
+  v = LTS.roomui.buildView(baseInput({ slots: [{ name: 'CPU-1', kind: 'cpu', control: 'cpu', colorIdx: 3, ready: false }], you: 0 }));
+  check(v.rows[0].name === 'CPU-1', 'RU-2b kind=cpu → （CPU）不付加（実際=' + v.rows[0].name + '）');
+
+  v = LTS.roomui.buildView(baseInput({ slots: [{ name: 'B', kind: 'guest', control: 'arrows', colorIdx: 1, ready: false }], you: 0 }));
+  check(v.rows[0].name === 'B', 'RU-2c control=arrows → （CPU）不付加（実際=' + v.rows[0].name + '）');
+
+  v = LTS.roomui.buildView(baseInput({ slots: [{ name: 'ホスト', kind: 'host', control: 'cpu', colorIdx: 0, ready: true }], you: 0 }));
+  check(v.rows[0].name === 'ホスト(CPU)', 'RU-2d host 行 control=cpu → (CPU) 付加（実際=' + v.rows[0].name + '）');
+});
+
+// ============================================================
+// RU-3 isSelf: you に一致する行のみ。you=-1 は全行 false。
+// ============================================================
+countGroup('RU-3 isSelf', function () {
+  var input = baseInput({ you: 2 });
+  var view = LTS.roomui.buildView(input);
+  var i = 0;
+  while (i < 4) {
+    check(view.rows[i].isSelf === (i === 2), 'RU-3 you=2 行' + i + ' isSelf=' + view.rows[i].isSelf);
+    i++;
+  }
+
+  input = baseInput({ you: -1 });
+  view = LTS.roomui.buildView(input);
+  i = 0;
+  while (i < 4) {
+    check(view.rows[i].isSelf === false, 'RU-3 you=-1 行' + i + ' isSelf=false');
+    i++;
+  }
+
+  input = baseInput({ you: 0, role: 'guest' });
+  view = LTS.roomui.buildView(input);
+  check(view.rows[0].isSelf === true, 'RU-3 ゲスト画面 you=0 自身は isSelf=true');
+});
+
+// ============================================================
+// RU-4 ready: slot.ready の反映
+// ============================================================
+countGroup('RU-4 ready', function () {
+  var input = baseInput();
+  var view = LTS.roomui.buildView(input);
+  check(view.rows[0].ready === true, 'RU-4 ready=true 行');
+  check(view.rows[1].ready === false, 'RU-4 ready=false 行');
+  check(view.rows[2].ready === true, 'RU-4 ready=true 行2');
+
+  var v = LTS.roomui.buildView(baseInput({ slots: [{ name: 'x', kind: 'guest', control: 'arrows', colorIdx: 0, ready: true }] }));
+  check(v.rows[0].ready === true, 'RU-4 slot.ready=true → ready=true');
+  v = LTS.roomui.buildView(baseInput({ slots: [{ name: 'x', kind: 'guest', control: 'arrows', colorIdx: 0, ready: false }] }));
+  check(v.rows[0].ready === false, 'RU-4 slot.ready=false → ready=false');
+});
+
+// ============================================================
+// RU-5 ping: host 行は null / '—'。guest 行は describePing と一致。pingMs 短くても例外なし。
+// ============================================================
+countGroup('RU-5 ping', function () {
+  var input = baseInput({ role: 'host', pingMs: [null, 30, 80, 150] });
+  var view = LTS.roomui.buildView(input);
+  check(view.rows[0].pingBars === null, 'RU-5a host 行 pingBars=null');
+  check(view.rows[0].pingText === '—', 'RU-5a host 行 pingText=—');
+
+  // ゲストのみのスロット 5 行（slots[0] は host 種別のため別途構築）
+  var guestSlots = [];
+  var g = 0;
+  while (g < 5) {
+    guestSlots.push({ name: 'G' + g, kind: 'guest', control: 'arrows', colorIdx: g, ready: false });
+    g++;
+  }
+  input = baseInput({ role: 'guest', slots: guestSlots, pingMs: [null, 30, 80, 150, 300] });
+  view = LTS.roomui.buildView(input);
+  var desc;
+  desc = LTS.netutil.describePing(null);
+  check(view.rows[0].pingBars === desc.bars && view.rows[0].pingText === desc.label, 'RU-5b ping=null describePing 一致（bars=' + desc.bars + ' label=' + desc.label + '）');
+  desc = LTS.netutil.describePing(30);
+  check(view.rows[1].pingBars === desc.bars && view.rows[1].pingText === desc.label, 'RU-5b ping=30 describePing 一致');
+  desc = LTS.netutil.describePing(80);
+  check(view.rows[2].pingBars === desc.bars && view.rows[2].pingText === desc.label, 'RU-5b ping=80 describePing 一致');
+  desc = LTS.netutil.describePing(150);
+  check(view.rows[3].pingBars === desc.bars && view.rows[3].pingText === desc.label, 'RU-5b ping=150 describePing 一致');
+  desc = LTS.netutil.describePing(300);
+  check(view.rows[4].pingBars === desc.bars && view.rows[4].pingText === desc.label, 'RU-5b ping=300 describePing 一致');
+
+  var ex = null;
+  try {
+    LTS.roomui.buildView(baseInput({ role: 'guest', slots: guestSlots, pingMs: [null] }));
+  } catch (e) { ex = e; }
+  check(ex === null, 'RU-5c pingMs 短い配列でも例外なし（実際=' + (ex ? String(ex) : 'なし') + '）');
+  view = LTS.roomui.buildView(baseInput({ role: 'guest', slots: guestSlots, pingMs: [null] }));
+  check(view.rows[1].pingBars === 0, 'RU-5c pingMs 不足行 pingBars=0（実際=' + view.rows[1].pingBars + '）');
+});
+
+// ============================================================
+// RU-6 キックボタン: ホスト画面でゲスト行のみ true
+// ============================================================
+countGroup('RU-6 キックボタン', function () {
+  var input = baseInput({ role: 'host', busy: false });
+  var view = LTS.roomui.buildView(input);
+  check(view.rows[0].showKick === false, 'RU-6a ホスト行 showKick=false');
+  check(view.rows[1].showKick === true, 'RU-6a ゲスト行 showKick=true');
+  check(view.rows[2].showKick === true, 'RU-6a ゲスト行2 showKick=true');
+  check(view.rows[3].showKick === false, 'RU-6a cpu 行 showKick=false');
+
+  input = baseInput({ role: 'host', busy: true });
+  view = LTS.roomui.buildView(input);
+  var i = 0;
+  while (i < 4) {
+    check(view.rows[i].showKick === false, 'RU-6b busy=true 行' + i + ' showKick=false');
+    i++;
+  }
+
+  input = baseInput({ role: 'guest', busy: false });
+  view = LTS.roomui.buildView(input);
+  i = 0;
+  while (i < 4) {
+    check(view.rows[i].showKick === false, 'RU-6c ゲスト画面 行' + i + ' showKick=false');
+    i++;
+  }
+});
+
+// ============================================================
+// RU-7 pendingTexts: ホストのみ。順序保持。
+// ============================================================
+countGroup('RU-7 pendingTexts', function () {
+  var input = baseInput({ role: 'host', pending: [{ name: 'アリス' }, { name: 'ボブ' }] });
+  var view = LTS.roomui.buildView(input);
+  check(view.pendingTexts.length === 2, 'RU-7a ホスト pendingTexts 長さ=2');
+  check(view.pendingTexts[0] === 'アリスが、ルーム参加を希望しています。', 'RU-7a 1 件目');
+  check(view.pendingTexts[1] === 'ボブが、ルーム参加を希望しています。', 'RU-7a 2 件目 順序保持');
+
+  input = baseInput({ role: 'guest', pending: [{ name: 'アリス' }] });
+  view = LTS.roomui.buildView(input);
+  check(Array.isArray(view.pendingTexts) && view.pendingTexts.length === 0, 'RU-7b ゲスト pendingTexts=[]');
+});
+
+// ============================================================
+// RU-8 notice: 各単独、優先順 kicked > pendingJoin > swapped、なしは null
+// ============================================================
+countGroup('RU-8 notice', function () {
+  var v = LTS.roomui.buildView(baseInput({ kicked: true }));
+  check(v.notice === 'ホストにより退出させられました', 'RU-8a kicked');
+  v = LTS.roomui.buildView(baseInput({ pendingJoin: true }));
+  check(v.notice === 'ルームへの参加を要求しています...', 'RU-8b pendingJoin');
+  v = LTS.roomui.buildView(baseInput({ swapped: true }));
+  check(v.notice === 'あなたのカラーが変更されました', 'RU-8c swapped');
+
+  v = LTS.roomui.buildView(baseInput({ kicked: true, pendingJoin: true, swapped: true }));
+  check(v.notice === 'ホストにより退出させられました', 'RU-8d 全フラグ時 kicked 優先');
+  v = LTS.roomui.buildView(baseInput({ pendingJoin: true, swapped: true }));
+  check(v.notice === 'ルームへの参加を要求しています...', 'RU-8e pendingJoin > swapped');
+
+  v = LTS.roomui.buildView(baseInput());
+  check(v.notice === null, 'RU-8f なし notice=null');
+});
+
+// ============================================================
+// RU-9 buttons ホスト: 未確定/確定中、ゲスト0人、busy の組み合わせ
+// ============================================================
+countGroup('RU-9 buttons ホスト', function () {
+  var v = LTS.roomui.buildView(baseInput({ role: 'host', confirmed: false, busy: false }));
+  check(v.buttons.confirm === true && v.buttons.unconfirm === false && v.buttons.start === false && v.buttons.leave === true && v.buttons.cancelRequest === false, 'RU-9a 未確定 表示フラグ');
+  check(v.buttons.confirmEnabled === true && v.buttons.startEnabled === false && v.buttons.controlEnabled === false, 'RU-9a 未確定 enabled フラグ');
+
+  v = LTS.roomui.buildView(baseInput({ role: 'host', confirmed: true, busy: false }));
+  check(v.buttons.confirm === false && v.buttons.unconfirm === true && v.buttons.start === true && v.buttons.leave === true && v.buttons.cancelRequest === false, 'RU-9b 確定中 表示フラグ');
+  check(v.buttons.confirmEnabled === true && v.buttons.startEnabled === true && v.buttons.controlEnabled === false, 'RU-9b 確定中 enabled フラグ');
+
+  v = LTS.roomui.buildView(baseInput({ role: 'host', confirmed: true, busy: true }));
+  check(v.buttons.startEnabled === false && v.buttons.confirmEnabled === false, 'RU-9c busy=true enabled=false');
+
+  v = LTS.roomui.buildView(baseInput({ role: 'host', confirmed: false, slots: [{ name: 'ホスト', kind: 'host', control: 'arrows', colorIdx: 0, ready: true }] }));
+  check(v.buttons.confirmEnabled === false, 'RU-9d ゲスト0人 未確定 confirmEnabled=false');
+  v = LTS.roomui.buildView(baseInput({ role: 'host', confirmed: true, slots: [{ name: 'ホスト', kind: 'host', control: 'arrows', colorIdx: 0, ready: true }] }));
+  check(v.buttons.confirmEnabled === false && v.buttons.startEnabled === true, 'RU-9d ゲスト0人 確定中 confirmEnabled=false startEnabled=true');
+});
+
+// ============================================================
+// RU-10 buttons ゲスト: 通常、pendingJoin、kicked、busy
+// ============================================================
+countGroup('RU-10 buttons ゲスト', function () {
+  var v = LTS.roomui.buildView(baseInput({ role: 'guest', pendingJoin: false, kicked: false, busy: false }));
+  check(v.buttons.confirm === false && v.buttons.unconfirm === false && v.buttons.start === false, 'RU-10a ゲスト 表示フラグ（confirm/unconfirm/start=false）');
+  check(v.buttons.leave === true && v.buttons.cancelRequest === false, 'RU-10a 通常 leave=true cancelRequest=false');
+  check(v.buttons.controlEnabled === true && v.buttons.confirmEnabled === false && v.buttons.startEnabled === false, 'RU-10a 通常 enabled フラグ');
+
+  v = LTS.roomui.buildView(baseInput({ role: 'guest', pendingJoin: true, kicked: false, busy: false }));
+  check(v.buttons.leave === false && v.buttons.cancelRequest === true, 'RU-10b pendingJoin leave=false cancelRequest=true');
+  check(v.buttons.controlEnabled === false, 'RU-10b pendingJoin controlEnabled=false');
+
+  v = LTS.roomui.buildView(baseInput({ role: 'guest', pendingJoin: false, kicked: true, busy: false }));
+  check(v.buttons.leave === true && v.buttons.cancelRequest === false, 'RU-10c kicked leave=true cancelRequest=false');
+  check(v.buttons.controlEnabled === false, 'RU-10c kicked controlEnabled=false');
+
+  v = LTS.roomui.buildView(baseInput({ role: 'guest', pendingJoin: false, kicked: false, busy: true }));
+  check(v.buttons.controlEnabled === false, 'RU-10d busy controlEnabled=false');
+  check(v.buttons.leave === true, 'RU-10d busy leave=true（不変）');
+});
+
+// ============================================================
+// RU-11 非破壊: 入力 deep freeze でも例外なし。結果書き換えでも入力不変。
+// ============================================================
+countGroup('RU-11 非破壊', function () {
+  var input = baseInput();
+  deepFreeze(input);
+  var ex = null;
+  var view = null;
+  try { view = LTS.roomui.buildView(input); } catch (e) { ex = e; }
+  check(ex === null, 'RU-11a deep freeze 入力でも例外なし（実際=' + (ex ? String(ex) : 'なし') + '）');
+
+  var before = JSON.stringify(input);
+  view.rows[0].name = '改ざん';
+  view.pendingTexts.push('改ざん');
+  view.notice = '改ざん';
+  view.buttons.confirm = false;
+  var after = JSON.stringify(input);
+  check(before === after, 'RU-11b 結果書き換え後も入力不変');
+  check(input.slots[0].name === 'ホスト', 'RU-11b slots 名不変');
+});
+
+// ============================================================
+// RU-12 異常入力: slots 空、pending 空、you 範囲外でも例外なし
+// ============================================================
+countGroup('RU-12 異常入力', function () {
+  var ex = null;
+  var view = null;
+  try {
+    view = LTS.roomui.buildView(baseInput({ slots: [], pending: [], you: 999, pingMs: [] }));
+  } catch (e) { ex = e; }
+  check(ex === null, 'RU-12a 異常入力 例外なし（実際=' + (ex ? String(ex) : 'なし') + '）');
+  check(view.rows.length === 0, 'RU-12a slots 空 rows=[]');
+  check(view.pendingTexts.length === 0, 'RU-12a pending 空 pendingTexts=[]');
+  var i = 0;
+  while (i < view.rows.length) {
+    check(view.rows[i].isSelf === false, 'RU-12a you=999 isSelf=false');
+    i++;
+  }
+});
+
+// ============================================================
+// RU-13 モジュール読込: document 未定義の node でも LTS.roomui が読み込まれ、create が関数（呼ばない）
+// ============================================================
+countGroup('RU-13 モジュール読込', function () {
+  check(typeof LTS.roomui === 'object' && LTS.roomui !== null, 'RU-13 LTS.roomui オブジェクト');
+  check(typeof LTS.roomui.buildView === 'function', 'RU-13 buildView 関数');
+  check(typeof LTS.roomui.create === 'function', 'RU-13 create 関数');
+  var ex = null;
+  try {
+    LTS.roomui.buildView(baseInput({ role: 'host', slots: [{ name: 'x', kind: 'host', control: 'arrows', colorIdx: 0, ready: true }], you: 0 }));
+  } catch (e) { ex = e; }
+  check(ex === null, 'RU-13b node で buildView 例外なし（実際=' + (ex ? String(ex) : 'なし') + '）');
+});
+
+// ============================================================
+// サマリー
+// ============================================================
+console.log('検証項目数=' + checked + ' 違反=' + violations);
+if (violations === 0) {
+  console.log('✔ roomui OK');
+} else {
+  console.log('✘ 違反あり');
+  process.exit(1);
+}
+

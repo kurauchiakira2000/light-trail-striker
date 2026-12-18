@@ -87,10 +87,14 @@
   - check-peerlink-reconnect.js: peerlink.createHost の reconnect() 契約テスト（偽 PeerJS ネットワーク上）
   - check-peertransport.js: MemLink と peertransport の契約テスト
 
-### 実行ルール
-- 自動チェック（21 本）: faults, host-net, input, kick, match, netguest, netguestlobby, netjoin, netlobby, netmux, netsession, netutil, peerlink, peerlink-reconnect, peertransport, roomlink, snapshot, transport, turn-invariants, validate, client-net。変更に関係するものは、Cline が `node tools\check-xxx.js` で実行してよい。
+## 段階6で追加された check と実行ルール
+
+  - check-roomui.js: src/roomui.ts buildView の契約テスト(純関数のみ。create は呼ばない)
+
+## 実行ルール(全段階共通)
+- 自動チェック（22 本）: faults, host-net, input, kick, match, netguest, netguestlobby, netjoin, netlobby, netmux, netsession, netutil, peerlink, peerlink-reconnect, peertransport, roomlink, snapshot, transport, turn-invariants, validate, client-net, roomui。変更に関係するものは、Cline が `node tools\check-xxx.js` で実行してよい。
 - 人間専用（3 本）: check-client.js, check-host-equiv.js, check-session.js。時間がかかるため、Cline は実行しない。client・host・session・netsession・validate・snapshot などに影響する変更をした場合は、報告に「人間専用チェックの実行が必要」と書く。
-- `tools\run-checks.ps1` は、人が使う一括実行ツール。`.\tools\run-checks.ps1` で自動チェック 21 本を並列実行し、全件成功なら最後に `DONE (N sec) checks=21 NG=0` と出る。`-Human` で人間専用 3 本、`-Only 名前,名前` で一部、`-Serial` で 1 本ずつ、`-Detail` で全件の件数も表示する。人の依頼なしに、このファイルを編集しない。
+- `tools\run-checks.ps1` は、人が使う一括実行ツール。`.\tools\run-checks.ps1` で自動チェック 22 本を並列実行し、全件成功なら最後に `DONE (N sec) checks=22 NG=0` と出る。`-Human` で人間専用 3 本、`-Only 名前,名前` で一部、`-Serial` で 1 本ずつ、`-Detail` で全件の件数も表示する。人の依頼なしに、このファイルを編集しない。
 
 ## 段階5の作業ルール
 - Git: Cline は git add / commit / tag / stash / checkout / restore をしない（コミットは人が行う）。読み取りは `git --no-pager` を使う。
