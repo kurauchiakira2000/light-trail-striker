@@ -135,7 +135,15 @@ LTS.main = (function () {
             return; // 試合中は開設しない
         var lobby = LTS.netlobby.createHostLobby({
             maxGuests: 5,
+            // ホスト1人分のスロット（name / control / colorIdx）。getSettings().players[0] は PlayerRowData で
+            // name: string / control: string / colorIdx: number なので、型変換は不要。
+            getHostSlots: function () {
+                var p = LTS.ui.getSettings().players[0];
+                return [{ name: p.name, control: p.control, colorIdx: p.colorIdx }];
+            },
             getHostName: function () { return LTS.ui.getSettings().players[0].name; },
+            // 確定中・試合中の新規ゲストは保留にする。保留の表示は 6-10b で配線する。
+            pendingMode: true,
             onChange: function (s) { LTS.ui.updateHostPanel(s); },
             onEvent: onGameEvent // (ev, frame) は onGameEvent と同シグネチャ
         });
