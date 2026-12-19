@@ -300,17 +300,18 @@ countGroup('RU-8 notice', function () {
 countGroup('RU-9 buttons ホスト', function () {
   var v = LTS.roomui.buildView(baseInput({ role: 'host', confirmed: false, busy: false }));
   check(v.buttons.confirm === true && v.buttons.unconfirm === false && v.buttons.start === false && v.buttons.leave === true && v.buttons.cancelRequest === false, 'RU-9a 未確定 表示フラグ');
-  check(v.buttons.confirmEnabled === true && v.buttons.startEnabled === false && v.buttons.controlEnabled === false, 'RU-9a 未確定 enabled フラグ');
+  check(v.buttons.confirmEnabled === true && v.buttons.startEnabled === false && v.buttons.controlEnabled === true, 'RU-9a 未確定 enabled フラグ');
 
   v = LTS.roomui.buildView(baseInput({ role: 'host', confirmed: true, busy: false }));
   check(v.buttons.confirm === false && v.buttons.unconfirm === true && v.buttons.start === true && v.buttons.leave === true && v.buttons.cancelRequest === false, 'RU-9b 確定中 表示フラグ');
-  check(v.buttons.confirmEnabled === true && v.buttons.startEnabled === true && v.buttons.controlEnabled === false, 'RU-9b 確定中 enabled フラグ');
+  check(v.buttons.confirmEnabled === true && v.buttons.startEnabled === true && v.buttons.controlEnabled === true, 'RU-9b 確定中 enabled フラグ');
 
   v = LTS.roomui.buildView(baseInput({ role: 'host', confirmed: true, busy: true }));
-  check(v.buttons.startEnabled === false && v.buttons.confirmEnabled === false, 'RU-9c busy=true enabled=false');
+  check(v.buttons.startEnabled === false && v.buttons.confirmEnabled === false && v.buttons.controlEnabled === false, 'RU-9c busy=true enabled=false');
 
   v = LTS.roomui.buildView(baseInput({ role: 'host', confirmed: false, slots: [{ name: 'ホスト', kind: 'host', control: 'arrows', colorIdx: 0, ready: true }] }));
   check(v.buttons.confirmEnabled === false, 'RU-9d ゲスト0人 未確定 confirmEnabled=false');
+  check(v.buttons.controlEnabled === true, 'RU-9d ゲスト0人 未確定 busy=false なので controlEnabled=true');
   v = LTS.roomui.buildView(baseInput({ role: 'host', confirmed: true, slots: [{ name: 'ホスト', kind: 'host', control: 'arrows', colorIdx: 0, ready: true }] }));
   check(v.buttons.confirmEnabled === false && v.buttons.startEnabled === true, 'RU-9d ゲスト0人 確定中 confirmEnabled=false startEnabled=true');
 });

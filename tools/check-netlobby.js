@@ -9934,6 +9934,295 @@ countGroup('PG-7 keepAlive の rtt: msg.rtt が pings() と一致', function () 
   lobby.destroy();
 });
 
+// ============================================================
+// HO-1〜HO-8: ホスト自身の control/colorIdx 変更（setHostOwn、段階6-10d-2）
+// ============================================================
+
+countGroup('HO-1 control 変更: setHostOwn({control:\'wasd\'}) は true で roomState とゲストの room に反映', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'HO-1 status=open (実際=' + lobby.state().status + ')');
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  var steps = stepJoinPhase(lobby, [g0], clk, 200);
+  check(g0.results.length === 1 && g0.results[0].ok === true, 'HO-1 join 成功 (steps=' + steps + ')');
+  check(lobby.state().guests.length === 1, 'HO-1 guests 1件');
+
+  var received = [];
+  g0.transport.onMessage(function (msg) { received.push(msg); });
+  received.length = 0;
+
+  var ok = lobby.setHostOwn({ control: 'wasd' });
+  check(ok === true, 'HO-1 setHostOwn control=true (実際=' + ok + ')');
+  check(lobby.roomState().slots[0].control === 'wasd', 'HO-1 roomState slots[0].control=wasd (実際=' + lobby.roomState().slots[0].control + ')');
+  pump();
+  var rooms = received.filter(function (m) { return m !== null && typeof m === 'object' && m.type === 'room'; });
+  check(rooms.length >= 1, 'HO-1 ゲストに room が送られた (実際=' + rooms.length + ')');
+  var last = rooms[rooms.length - 1];
+  check(last.slots[0].control === 'wasd', 'HO-1 ゲストの room slots[0].control=wasd (実際=' + JSON.stringify(last.slots[0]) + ')');
+  g0.session.destroy();
+  lobby.destroy();
+});
+
+countGroup('HO-2 \'cpu\' / 不正値は拒否: false で何も変わらない', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var before = JSON.stringify(lobby.roomState().slots);
+  var cases = [
+    { msg: { control: 'cpu' }, label: 'control=cpu' },
+    { msg: { control: 'xxx' }, label: 'control=xxx(不正)' },
+    { msg: { colorIdx: -1 }, label: 'colorIdx=-1' },
+    { msg: { colorIdx: C.ROOM_COLOR_COUNT }, label: 'colorIdx=ROOM_COLOR_COUNT' },
+    { msg: { colorIdx: 1.5 }, label: 'colorIdx=1.5' },
+    { msg: { colorIdx: '1' }, label: 'colorIdx="1"' },
+    { msg: { control: 'wasd', colorIdx: -1 }, label: 'colorIdx 不正でも全体拒否' }
+  ];
+  var i = 0;
+  while (i < cases.length) {
+    check(lobby.setHostOwn(cases[i].msg) === false, 'HO-2a ' + cases[i].label + ' → false');
+    i++;
+  }
+  check(JSON.stringify(lobby.roomState().slots) === before, 'HO-2b 不正後も slots 不変');
+  check(lobby.roomState().slots[0].control === 'arrows', 'HO-2b control 不変');
+  check(lobby.roomState().slots[0].colorIdx === 0, 'HO-2b colorIdx 不変');
+  lobby.destroy();
+});
+
+countGroup('HO-3 色の交換: ゲストが使っている色を指定すると入れ替わり、ゲストの次の room に swapped:true', function () {
+  var clk = { v: 250000 };
+  // ホスト色を 0 以外（2）に固定し、ゲスト色が「最小の空き色」と一致しない状況を作る
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    getHostSlots: function () { return [{ name: 'ホスト', control: 'arrows', colorIdx: 2 }]; },
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  var steps = stepJoinPhase(lobby, [g0], clk, 200);
+  check(lobby.state().guests.length === 1, 'HO-3 guests 1件');
+
+  // 初期: ホスト=2、ゲスト加入後は最小空きの 0。
+  // ゲストが roomSet で colorIdx=1 に変更し、ゲスト色(1)が最小空き色(0)と不一致の状態にする。
+  check(g0.session.sendRoomSet({ colorIdx: 1 }) === true, 'HO-3 ゲスト roomSet colorIdx=1 → true');
+  pump(); lobby.tick(); pump(); clk.v = clk.v + 33;
+
+  var slots0 = lobby.roomState().slots;
+  var h0 = slots0[0].colorIdx;  // setHostOwn 前のホスト色
+  var g0color = slots0[1].colorIdx;  // setHostOwn 前のゲスト色
+  check(h0 === 2, 'HO-3 記録ホスト色 h0=2 (実際=' + h0 + ')');
+  check(g0color === 1, 'HO-3 記録ゲスト色 g0=1 (実際=' + g0color + ')');
+  check(g0color !== 0, 'HO-3 ゲスト色が最小空き色(0)と不一致 (実際=' + g0color + ')');
+
+  var received = [];
+  g0.transport.onMessage(function (msg) { received.push(msg); });
+  received.length = 0;
+
+  var ok = lobby.setHostOwn({ colorIdx: g0color });
+  check(ok === true, 'HO-3 setHostOwn colorIdx=g0 → true (g0=' + g0color + ')');
+  check(lobby.roomState().slots[0].colorIdx === g0color, 'HO-3 roomState ホスト色===g0 (実際=' + lobby.roomState().slots[0].colorIdx + ')');
+  check(lobby.roomState().slots[1].colorIdx === h0, 'HO-3 roomState ゲスト色===h0 (実際=' + lobby.roomState().slots[1].colorIdx + ')');
+  pump();
+  var rooms = received.filter(function (m) { return m !== null && typeof m === 'object' && m.type === 'room'; });
+  check(rooms.length >= 1, 'HO-3 ゲストに room が送られた (実際=' + rooms.length + ')');
+  var last = rooms[rooms.length - 1];
+  check(last.swapped === true, 'HO-3 ゲストの room swapped=true (実際=' + JSON.stringify(last.swapped) + ')');
+  check(last.slots[0].kind === 'host' && last.slots[0].colorIdx === g0color, 'HO-3 ゲストroom ホスト色===g0 (実際=' + JSON.stringify(last.slots[0]) + ')');
+  check(last.slots[1].kind === 'guest' && last.slots[1].colorIdx === h0, 'HO-3 ゲストroom ゲスト色===h0 (実際=' + JSON.stringify(last.slots[1]) + ')');
+  g0.session.destroy();
+  lobby.destroy();
+});
+
+countGroup('HO-4 未使用色: 交換なしでホスト色だけ変わり、swapped は付かない', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  var steps = stepJoinPhase(lobby, [g0], clk, 200);
+  check(lobby.state().guests.length === 1, 'HO-4 guests 1件');
+
+  var received = [];
+  g0.transport.onMessage(function (msg) { received.push(msg); });
+  received.length = 0;
+
+  var ok = lobby.setHostOwn({ colorIdx: 2 });
+  check(ok === true, 'HO-4 setHostOwn colorIdx=2 → true');
+  check(lobby.roomState().slots[0].colorIdx === 2, 'HO-4 ホスト色=2 に変更 (実際=' + lobby.roomState().slots[0].colorIdx + ')');
+  pump();
+  var rooms = received.filter(function (m) { return m !== null && typeof m === 'object' && m.type === 'room'; });
+  check(rooms.length >= 1, 'HO-4 ゲストに room が送られた (実際=' + rooms.length + ')');
+  var last = rooms[rooms.length - 1];
+  check(last.swapped !== true, 'HO-4 swapped は付かない (実際=' + JSON.stringify(last.swapped) + ')');
+  var guestRow = last.slots[1];
+  check(guestRow.kind === 'guest' && guestRow.colorIdx === 1, 'HO-4 ゲスト色は変更なし (実際=' + JSON.stringify(guestRow) + ')');
+  g0.session.destroy();
+  lobby.destroy();
+});
+
+countGroup('HO-5 status!==\'open\' / 準備確認中 / destroy 後は false', function () {
+  // 準備確認中：confirm → requestReadyStart → status='starting'
+  {
+    var clk = { v: 250000 };
+    var lobby = LTS.netlobby.createHostLobby({
+      maxGuests: 1,
+      now: function () { return clk.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+    var steps = stepJoinPhase(lobby, [g0], clk, 200);
+    check(lobby.state().guests.length === 1, 'HO-5a guests 1件');
+    check(lobby.confirm() === true, 'HO-5a confirm → true');
+    var settingsReady = { count: 2, showPersonality: false, players: [
+      { name: 'ホスト', colorIdx: 0, control: 'arrows', isHuman: false },
+      { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+    ] };
+    check(lobby.requestReadyStart(settingsReady) === true, 'HO-5a requestReadyStart → true');
+    check(lobby.state().status === 'starting', 'HO-5a status=starting (実際=' + lobby.state().status + ')');
+    check(lobby.setHostOwn({ control: 'wasd' }) === false, 'HO-5a 準備確認中 setHostOwn → false');
+    check(lobby.setHostOwn({ colorIdx: 3 }) === false, 'HO-5a 準備確認中 colorIdx → false');
+    check(lobby.roomState().slots[0].control === 'arrows', 'HO-5a 準備確認中も slots 不変');
+    lobby.destroy();
+    check(lobby.setHostOwn({ control: 'wasd' }) === false, 'HO-5a destroy 後 setHostOwn → false');
+  }
+  // status!=='open'：requestStart 後は status='starting'（readySettings は null）
+  {
+    var clk2 = { v: 250000 };
+    var lobby2 = LTS.netlobby.createHostLobby({
+      maxGuests: 1,
+      now: function () { return clk2.v; },
+      random: function () { return 0; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var g1 = connectGuest(lobby2.state().roomId, clk2, 'g1');
+    var steps2 = stepJoinPhase(lobby2, [g1], clk2, 200);
+    check(lobby2.state().guests.length === 1, 'HO-5b guests 1件');
+    var settings2 = { count: 2, showPersonality: false, players: [
+      { name: 'ホスト', colorIdx: 0, control: 'arrows', isHuman: false },
+      { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+    ] };
+    check(lobby2.requestStart(settings2) === true, 'HO-5b requestStart → true');
+    check(lobby2.state().status === 'starting', 'HO-5b status=starting (実際=' + lobby2.state().status + ')');
+    check(lobby2.setHostOwn({ control: 'wasd' }) === false, 'HO-5b starting 中 setHostOwn → false');
+    check(lobby2.roomState().slots[0].control === 'arrows', 'HO-5b starting 中も slots 不変');
+    lobby2.destroy();
+    check(lobby2.setHostOwn({ control: 'wasd' }) === false, 'HO-5b destroy 後 setHostOwn → false');
+  }
+});
+
+countGroup('HO-6 launch への反映: confirm 後に開始し players[0].colorIdx / control が setHostOwn の値になる', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  var steps = stepJoinPhase(lobby, [g0], clk, 200);
+  check(lobby.state().guests.length === 1, 'HO-6 guests 1件');
+
+  var ok = lobby.setHostOwn({ control: 'wasd', colorIdx: 4 });
+  check(ok === true, 'HO-6 setHostOwn → true');
+  check(lobby.confirm() === true, 'HO-6 confirm → true');
+
+  var settings = { count: 2, showPersonality: false, players: [
+    { name: 'ホスト', colorIdx: 0, control: 'arrows', isHuman: false },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ] };
+  var sess = lobby.start(settings);
+  check(sess !== null, 'HO-6 start → session 非 null');
+  if (sess !== null) {
+    check(sess.state.players[0].colorIdx === 4, 'HO-6 players[0].colorIdx=4 (実際=' + sess.state.players[0].colorIdx + ')');
+    check(sess.state.players[0].control === 'wasd', 'HO-6 players[0].control=wasd (実際=' + sess.state.players[0].control + ')');
+    check(sess.state.players[0].isHuman === false, 'HO-6 isHuman は CPU 化しない (実際=' + sess.state.players[0].isHuman + ')');
+    sess.destroy();
+  }
+  lobby.destroy();
+});
+
+countGroup('HO-7 returnToRoom 後も hostOwn が維持される', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  var steps = stepJoinPhase(lobby, [g0], clk, 200);
+  check(lobby.state().guests.length === 1, 'HO-7 guests 1件');
+
+  check(lobby.setHostOwn({ control: 'wasd', colorIdx: 3 }) === true, 'HO-7 setHostOwn → true');
+  check(lobby.confirm() === true, 'HO-7 confirm → true');
+  var settings = { count: 2, showPersonality: false, players: [
+    { name: 'ホスト', colorIdx: 0, control: 'arrows', isHuman: false },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ] };
+  var sess = lobby.start(settings);
+  check(sess !== null, 'HO-7 start → session 非 null');
+  if (sess !== null) { sess.destroy(); }
+  check(lobby.returnToRoom() === true, 'HO-7 returnToRoom → true');
+  check(lobby.state().status === 'open', 'HO-7 status=open (実際=' + lobby.state().status + ')');
+  check(lobby.roomState().slots[0].control === 'wasd', 'HO-7 returnToRoom 後も control=wasd (実際=' + lobby.roomState().slots[0].control + ')');
+  check(lobby.roomState().slots[0].colorIdx === 3, 'HO-7 returnToRoom 後も colorIdx=3 (実際=' + lobby.roomState().slots[0].colorIdx + ')');
+  check(lobby.setHostOwn({ control: 'arrows' }) === true, 'HO-7 returnToRoom 後も変更可能');
+  check(lobby.roomState().slots[0].control === 'arrows', 'HO-7 control=arrows に変更済み');
+  lobby.destroy();
+});
+
+countGroup('HO-8 非変化: 同じ値の再設定は true だが room 再送なし(onChange 回数 +0)', function () {
+  var clk = { v: 250000 };
+  var changeCount = 0;
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () { changeCount = changeCount + 1; }
+  });
+  pump(); pump();
+  var n0 = changeCount;
+  check(lobby.setHostOwn({ control: 'wasd', colorIdx: 3 }) === true, 'HO-8 初回 setHostOwn → true');
+  var n1 = changeCount;
+  check(n1 === n0 + 1, 'HO-8 変更ありで onChange 発火 (前=' + n0 + ' 後=' + n1 + ')');
+  check(lobby.setHostOwn({ control: 'wasd', colorIdx: 3 }) === true, 'HO-8 同値再設定 → true');
+  var n2 = changeCount;
+  check(n2 === n1, 'HO-8 同値再設定で onChange 未発火 (' + n1 + '→' + n2 + ')');
+  check(lobby.setHostOwn({ control: 'wasd' }) === true, 'HO-8 colorIdx 未指定で変更なし → true');
+  var n3 = changeCount;
+  check(n3 === n2, 'HO-8 colorIdx 未指定でも onChange 未発火 (' + n2 + '→' + n3 + ')');
+  lobby.destroy();
+});
 console.log('検証項目数=' + checked + ' 違反=' + violations);
 if (violations === 0) {
   console.log('✔ netlobby OK');

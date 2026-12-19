@@ -120,7 +120,7 @@ LTS.roomui = (function () {
                 cancelRequest: false,
                 startEnabled: input.confirmed === true && input.busy === false,
                 confirmEnabled: input.busy === false && guestCount >= 1,
-                controlEnabled: false
+                controlEnabled: input.busy !== true // ホストは準備確認中・試合中以外は操作タイプ/色を変更可能
             };
         }
         else {
@@ -152,6 +152,7 @@ LTS.roomui = (function () {
     var ownEl = null; // 自分の設定コンテナ（ゲストのみ）
     var controlSelect = null; // 操作タイプ select
     var colorSelect = null; // 色 select
+    var controlSelectRole = null; // 最後に option を構築した role（役割変更時だけ再構築）
     var btnConfirm = null;
     var btnUnconfirm = null;
     var btnStart = null;
@@ -358,9 +359,9 @@ LTS.roomui = (function () {
                 }
                 pendingEl.classList.toggle('hidden', view.pendingTexts.length === 0);
             }
-            // 自分の設定（ゲストのみ）
+            // 自分の設定（ホストでも you が範囲内なら slots[you] を自分のスロットとする）
             var selfSlot = null;
-            if (input.role === 'guest' && typeof input.you === 'number' && input.you >= 0 && input.you < input.slots.length) {
+            if (typeof input.you === 'number' && input.you >= 0 && input.you < input.slots.length) {
                 selfSlot = input.slots[input.you];
             }
             if (ownEl) {
@@ -368,6 +369,25 @@ LTS.roomui = (function () {
             }
             var disabledOwn = (selfSlot === null) || input.busy === true || input.pendingJoin === true || input.kicked === true;
             if (controlSelect) {
+                // 操作タイプの option は role に応じて作り直す（host は 'cpu' を含めない）。
+                // render 時に role が変わったときだけ再構築する。
+                if (controlSelectRole !== input.role) {
+                    controlSelect.options.length = 0;
+                    var c = 0;
+                    while (c < C.CONTROLS.length) {
+                        var ci = C.CONTROLS[c];
+                        if (input.role === 'host' && ci.id === 'cpu') {
+                            c = c + 1;
+                            continue;
+                        }
+                        var opt = document.createElement('option');
+                        opt.value = ci.id;
+                        opt.textContent = ci.label;
+                        controlSelect.add(opt);
+                        c = c + 1;
+                    }
+                    controlSelectRole = input.role;
+                }
                 if (controlSelect !== focused && selfSlot)
                     controlSelect.value = selfSlot.control;
                 controlSelect.disabled = disabledOwn;

@@ -354,7 +354,15 @@ LTS.main = (function () {
         });
       },
       onSetOwn: function (msg: { control?: string; colorIdx?: number }): void {
-        // 6-10d で配線。ホスト名は変更不可＝ログイン名固定。
+        // 6-10d-2: ホスト自身の操作タイプ/色を変更する。ホスト名は変更不可＝ログイン名固定。
+        var ok: boolean = hostLobby !== null && hostLobby.setHostOwn(msg);
+        // 結果にかかわらず部屋画面を再描画する
+        if (hostLobby !== null && roomUi !== null) {
+          roomUi.render(buildHostRoomInput(hostLobby));
+        }
+        if (!ok) {
+          LTS.ui.showMessage('設定を変更できませんでした');
+        }
       },
       onCancelRequest: function (): void {
         // 6-11 で配線。ホストでは使わない。
