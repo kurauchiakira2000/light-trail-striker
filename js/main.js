@@ -24,6 +24,7 @@ LTS.main = (function () {
     var guestAutoCloseAt = null; // ゲスト結果画面の自動閉じ予定時刻(ms)。null ならタイマー未設定
     var guestAutoCloseShown = null; // ゲスト結果画面に最後に表示した残り秒(秒)。重複表示防止用
     var guestReadyIdAtTake = null; // ゲストの試合開始時点の readyCheckId。新しい readyCheck の検出に使う。
+    var guestInitialControlSent = false; // 参加成立後に guestLobby.setOwn({control: guestControl}) を1回送ったか
     // ゲスト結果画面の自動閉じタイマーを解除する。冪等（複数回呼んでも安全）。
     // カウントダウン表示を出していたとき(guestAutoCloseShown !== null)だけ ui.hideMessage() を呼ぶ。
     function clearGuestAutoClose() {
@@ -238,6 +239,47 @@ LTS.main = (function () {
             swapped: false,
             busy: busy,
             readyRemainingSec: lobby.readyStartRemaining()
+        };
+    }
+    // 6-11b-1: ゲストの部屋画面用 RoomViewInput を組み立てる。state = lobby.state()。
+    // room が null/undefined のときは confirmed:false / slots:[] / you:-1 / pending:[]。
+    // あるときは room からコピー（配列はコピー）。pingMs は slots と同長の null 配列（you が範囲内なら state.pingMs）。
+    function buildGuestRoomInput(lobby) {
+        var state = lobby.state();
+        var room = state.room;
+        var confirmed = false;
+        var slots = [];
+        var you = -1;
+        var pending = [];
+        if (room !== null && room !== undefined) {
+            confirmed = room.confirmed === true;
+            slots = room.slots.slice();
+            you = typeof room.you === 'number' ? room.you : -1;
+            pending = room.pending.slice();
+        }
+        var pingMs = [];
+        var i = 0;
+        while (i < slots.length) {
+            pingMs.push(null);
+            i = i + 1;
+        }
+        if (you >= 0 && you < slots.length) {
+            var pm = state.pingMs;
+            pingMs[you] = (pm !== undefined && pm !== null) ? pm : null;
+        }
+        return {
+            role: 'guest',
+            roomCode: state.roomId !== null ? state.roomId : null,
+            confirmed: confirmed,
+            slots: slots,
+            you: you,
+            pending: pending,
+            pingMs: pingMs,
+            pendingJoin: state.pendingJoin === true,
+            kicked: state.kicked === true,
+            swapped: false, // TODO(6-11b-2): ホストからの room.swapped を反映する
+            busy: false,
+            readyRemainingSec: null
         };
     }
     /* ---------------- ホスト（部屋を開く） ---------------- */
@@ -541,15 +583,79 @@ LTS.main = (function () {
         }
         guestControl = control;
         guestTaken = false;
+        guestInitialControlSent = false; // 参加成立後に guestLobby.setOwn({control: guestControl}) を1回送るフラグ
         var created = LTS.netlobby.createGuestLobby({
             roomCode: roomCode,
             name: name,
-            onChange: function (s) { LTS.ui.updateGuestPanel(s); },
+            onChange: function (s) {
+                LTS.ui.updateGuestPanel(s);
+                onGuestStateChanged(s);
+            },
             onEvent: onGameEvent
         });
         guestLobby = created;
         // invalid-room / invalid-name は作成時に失敗し onChange が呼ばれないため、必ず state() を通知する
         LTS.ui.updateGuestPanel(guestLobby.state());
+        onGuestStateChanged(guestLobby.state());
+    }
+    // ゲストの参加状態変化に応じて画面を切り替え、部屋画面を描画する。
+    // 参加成立前は従来どおり旧 guestPanel が表示されたまま。参加成立で #lobby ごと隠れ #room が出る。
+    function onGuestStateChanged(s) {
+        if (guestLobby === null)
+            return; // ガード（未参加時は何もしない）
+        if (s.status === 'waiting' || s.status === 'playing') {
+            if (s.ownName !== null) {
+                // 参加成立：部屋画面コンポーネントを作成（1回だけ）し、試合中でなければ画面を切り替えて初回描画する
+                if (roomUi === null) {
+                    roomUi = LTS.roomui.create({
+                        onSetOwn: function (msg) {
+                            var ok = guestLobby !== null && guestLobby.setOwn(msg);
+                            // 結果にかかわらず部屋画面を再描画する
+                            if (roomUi !== null && guestLobby !== null) {
+                                roomUi.render(buildGuestRoomInput(guestLobby));
+                            }
+                            if (!ok) {
+                                LTS.ui.showMessage('設定を変更できませんでした');
+                            }
+                        },
+                        onLeave: function () { closeGuest(); },
+                        onCancelRequest: function () {
+                            // ゲストでは使わない（6-11b-2 で配線）
+                        },
+                        onConfirm: function () {
+                            // ゲストでは使わない（6-11b-2 で配線）
+                        },
+                        onUnconfirm: function () {
+                            // ゲストでは使わない（6-11b-2 で配線）
+                        },
+                        onStart: function () {
+                            // ゲストでは使わない（6-11b-2 で配線）
+                        },
+                        onKick: function (slotIndex) {
+                            // ゲストでは使わない（6-11b-2 で配線）
+                        }
+                    });
+                }
+                if (match === null && roomUi !== null) {
+                    showRoomScreen();
+                    roomUi.render(buildGuestRoomInput(guestLobby));
+                }
+                // 参加直後の初期操作タイプ：pendingJoin 中は送らない。setOwn が true を返したときだけフラグを立てる。
+                if (!guestInitialControlSent && s.pendingJoin !== true) {
+                    if (guestLobby !== null && guestLobby.setOwn({ control: guestControl })) {
+                        guestInitialControlSent = true;
+                    }
+                }
+            }
+        }
+        else if (s.status === 'failed' || s.status === 'closed') {
+            if (roomUi !== null) {
+                roomUi.destroy();
+                roomUi = null;
+            }
+            hideRoomScreen();
+        }
+        // 'connecting' / 'joining' は何もしない（旧 guestPanel が表示されたまま）
     }
     // ゲストの試合を開始する。guestLobby が playing で未取得・未試合のときだけ進める。
     // loop の毎フレーム呼ばれるため、条件を満たさない間は何もしない。
@@ -590,6 +696,8 @@ LTS.main = (function () {
         d.humanControls[ids[0]] = guestControl;
         // showPersonality は、ホストの設定をゲストに送る仕組みがまだ無いため true 固定とする。
         try {
+            // ゲストのときも #room を隠して試合画面へ移行する（#lobby が再表示されない）
+            hideRoomOnly();
             startMatch(handle, d);
         }
         catch (e) {
@@ -633,7 +741,14 @@ LTS.main = (function () {
             guestLobby = null;
         }
         guestTaken = false;
+        guestInitialControlSent = false; // 参加直後の初期操作タイプ送信フラグを戻す
         guestReadyIdAtTake = null; // ゲストロビー破棄時に試合開始時点の readyCheckId もリセット（6-11a-fix）
+        // roomUi はホストと共有。ホスト側ロビーがない（ホストの部屋画面を開いていない）ときだけ破棄する。
+        if (hostLobby === null && roomUi !== null) {
+            roomUi.destroy();
+            roomUi = null;
+            hideRoomScreen();
+        }
         if (guestPanelOpen) {
             guestPanelOpen = false;
             LTS.ui.hideGuestPanel();
@@ -903,7 +1018,10 @@ LTS.main = (function () {
                 LTS.ui.showMessage('ホストとの接続が切れたため、参加を終了しました');
             }
             if (kept) {
-                LTS.ui.updateGuestPanel(gl.state());
+                // ホストと同じ：showLobby の後に #room を表示して再描画する（ui.updateGuestPanel は呼ばない）
+                showRoomScreen();
+                if (roomUi !== null)
+                    roomUi.render(buildGuestRoomInput(gl));
             }
         }
         else {
