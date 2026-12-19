@@ -150,9 +150,8 @@ LTS.roomui = (function () {
     var rowsEl = null; // 行一覧コンテナ
     var pendingEl = null; // 参加要求一覧コンテナ
     var ownEl = null; // 自分の設定コンテナ（ゲストのみ）
-    var controlSelect = null; // 操作タイプ select
+    var controlSelect = null; // 操作タイプ select（option は create 内で 1 回だけ構築）
     var colorSelect = null; // 色 select
-    var controlSelectRole = null; // 最後に option を構築した role（役割変更時だけ再構築）
     var btnConfirm = null;
     var btnUnconfirm = null;
     var btnStart = null;
@@ -212,6 +211,11 @@ LTS.roomui = (function () {
             csel.appendChild(opt);
             c++;
         }
+        // 'cpu' は C.CONTROLS に含まれないため、最後に option として追加する（host / guest 共通）
+        var optCpu = document.createElement('option');
+        optCpu.value = 'cpu';
+        optCpu.textContent = '自動操縦(CPU)';
+        csel.appendChild(optCpu);
         csel.addEventListener('change', function () {
             if (opts.onSetOwn)
                 opts.onSetOwn({ control: csel.value });
@@ -369,25 +373,7 @@ LTS.roomui = (function () {
             }
             var disabledOwn = (selfSlot === null) || input.busy === true || input.pendingJoin === true || input.kicked === true;
             if (controlSelect) {
-                // 操作タイプの option は role に応じて作り直す（host は 'cpu' を含めない）。
-                // render 時に role が変わったときだけ再構築する。
-                if (controlSelectRole !== input.role) {
-                    controlSelect.options.length = 0;
-                    var c = 0;
-                    while (c < C.CONTROLS.length) {
-                        var ci = C.CONTROLS[c];
-                        if (input.role === 'host' && ci.id === 'cpu') {
-                            c = c + 1;
-                            continue;
-                        }
-                        var opt = document.createElement('option');
-                        opt.value = ci.id;
-                        opt.textContent = ci.label;
-                        controlSelect.add(opt);
-                        c = c + 1;
-                    }
-                    controlSelectRole = input.role;
-                }
+                // option は create 内で 1 回だけ構築済み（'cpu' も含む）。render では値の反映と有効/無効だけ行う。
                 if (controlSelect !== focused && selfSlot)
                     controlSelect.value = selfSlot.control;
                 controlSelect.disabled = disabledOwn;

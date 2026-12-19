@@ -905,7 +905,7 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
     pings(): (number | null)[];
     // 段階6-10d-2: ホスト自身の操作タイプ/colorIdx を部屋画面から変更する。
     // 変更があれば roomApplied = true としてゲストへ room を再送し true を返す。変更がなくても入力が妥当なら true（何も送らない）。
-    // destroyed / status!=='open' / 準備確認中 / 不正な値（'cpu' や範囲外 colorIdx 等）は false で何も変えない。
+    // destroyed / status!=='open' / 準備確認中 / 不正な値（範囲外 colorIdx 等）は false で何も変えない（'cpu' は操作タイプとして有効）。
     setHostOwn(msg: { control?: string; colorIdx?: number }): boolean;
     pendingList(): { name: string }[];  // 保留中の名前(到着順)
     // 開始した試合の数（start() が成功して 'playing' に入るたびに +1）。

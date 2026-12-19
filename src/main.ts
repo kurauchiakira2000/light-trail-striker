@@ -275,9 +275,13 @@ LTS.main = (function () {
         var settings: { count: number; showPersonality: boolean; players: LTS.PlayerRowData[] } = LTS.ui.getSettings();
         var settingsCopy: { count: number; showPersonality: boolean; players: LTS.PlayerRowData[] } = JSON.parse(JSON.stringify(settings));
         settingsCopy.players[0].isHuman = true;
+        // ホストを CPU にしているときは player 0 に入力を貼らず観戦表示にする（playerIds:[0] は残す。
+        // launch 側で players[0].isHuman=false に上書きされ、host の AI が操作する）。
+        var humanControls: { [playerId: number]: string } =
+          hostLobby !== null && hostLobby.roomState().slots[0].control === 'cpu' ? {} : { 0: settingsCopy.players[0].control };
         var d: MatchDisplay = {
           playerIds: [0],
-          humanControls: { 0: settingsCopy.players[0].control },
+          humanControls: humanControls,
           showPersonality: settingsCopy.showPersonality
         };
         if (!hostLobby.requestReadyStart(settingsCopy)) {

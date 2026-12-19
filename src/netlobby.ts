@@ -889,7 +889,7 @@ LTS.netlobby = (function () {
     // 段階6-10d: ホスト自身の control/colorIdx を部屋画面から変更する。
     // 以下のいずれかに該当すると何も変えずに false を返す：
     //  destroyed / status!=='open' / 準備確認中(readySettings!==null) / msg が object でない / control・colorIdx とも無い。
-    // control は isValidControl が真かつ 'cpu' でないときだけ採用。colorIdx は 0 以上 ROOM_COLOR_COUNT 未満の整数のみ採用。
+    // control は isValidControl が真のとき採用（'cpu' も含む）。colorIdx は 0 以上 ROOM_COLOR_COUNT 未満の整数のみ採用。
     // colorIdx 採用時は roomSlots() の現在の色配列に swapColor(colors, 0, wanted) を適用し、変化があれば guestSlot の色を書き戻し、
     // 交換相手がゲストなら swappedPeers に入れる。ホスト自身の色は hostOwn.colorIdx に保存する。
     // 何か変わったときだけ roomApplied = true として sendRooms()/refreshState()/emitChange() し、変わらなければ true を返して何もしない。
@@ -909,7 +909,6 @@ LTS.netlobby = (function () {
           return false;
         }
         if (LTS.netutil.isValidControl(msg.control, allowedIds) === false) { return false; }
-        if (msg.control === 'cpu') { return false; }  // ホストを CPU 化はしない
       }
       if (typeof msg.colorIdx !== 'undefined') {
         if (Number.isInteger(msg.colorIdx) === false || msg.colorIdx < 0 || msg.colorIdx >= C.ROOM_COLOR_COUNT) { return false; }
@@ -1331,12 +1330,19 @@ LTS.netlobby = (function () {
       }
       // 段階6-4c: roomApplied が true のときだけ、部屋設定（色・control・CPU化）を players に反映する
       if (roomApplied === true && players) {
-        // a. hostRows()[0] の colorIdx/control を players[0] に設定（'cpu' にはしない。CONTROLS の id のときのみ control を上書き）
+        // a. hostRows()[0] の colorIdx/control を players[0] に設定
+        //    control === 'cpu' のときは players[0] を CPU 化し（isHuman=false、name の末尾に '(CPU)'）、
+        //    control は元の値を残す（CONTROLS に 'cpu' は無いため上書きしない）。colorIdx は従来どおり反映。
+        //    それ以外は従来どおり（CONTROLS の id のときのみ control を上書き、isHuman は変更しない）。
         var rows = hostRows();
         if (rows.length > 0 && players[0]) {
           players[0].colorIdx = rows[0].colorIdx;
           var rc = rows[0].control;
-          if (typeof rc === 'string') {
+          if (rc === 'cpu') {
+            players[0].isHuman = false;
+            players[0].name = players[0].name + '(CPU)';
+            // players[0].control は変更しない（元の値を残す）
+          } else if (typeof rc === 'string') {
             var c2 = 0;
             var rcOk = false;
             var ctrlList = C.CONTROLS;
