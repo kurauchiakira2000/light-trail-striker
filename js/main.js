@@ -306,7 +306,63 @@ LTS.main = (function () {
             },
             onLeave: function () { closeHost(); },
             onKick: function (slotIndex) {
-                // 6-10c で配線（現状は何もしない）
+                // 6-10c: ホストの部屋画面からゲストをキックする（確認ダイアログつき）
+                // 部屋が開いていなければ何もしない
+                if (hostLobby === null)
+                    return;
+                // スロット行を取得し、slotIndex の行が guest でなければ何もしない
+                var input = buildHostRoomInput(hostLobby);
+                var slots = input.slots;
+                if (slotIndex < 0 || slotIndex >= slots.length)
+                    return;
+                if (slots[slotIndex].kind !== 'guest')
+                    return;
+                // slots[0..slotIndex] の guest 行の個数 n を数え、guests[n-1] が参加順での対象ゲスト
+                var n = 0;
+                var i = 0;
+                while (i <= slotIndex) {
+                    if (slots[i].kind === 'guest')
+                        n = n + 1;
+                    i = i + 1;
+                }
+                var guests = hostLobby.state().guests;
+                if (n <= 0 || n > guests.length)
+                    return; // guests[n-1] が無ければ何もしない
+                var target = guests[n - 1];
+                var peerId = target.peerId;
+                var name = target.name;
+                // 確認ダイアログを表示。はい(0) でキック、いいえ(1) で何もしない。
+                // name は showDialog 側で textContent に設定されるためそのまま渡す。
+                LTS.ui.showDialog({
+                    message: name + 'を退出させますか？',
+                    buttons: [{ label: 'はい', primary: true }, { label: 'いいえ' }],
+                    onChoose: function (idx) {
+                        if (idx !== 0)
+                            return; // いいえは何もしない
+                        // 再度 hostLobby の有効性と、同一 peerId/name のゲストがまだ在籍中かを確認
+                        if (hostLobby === null)
+                            return;
+                        var curGuests = hostLobby.state().guests;
+                        var stillJoined = false;
+                        var g = 0;
+                        while (g < curGuests.length) {
+                            if (curGuests[g].peerId === peerId && curGuests[g].name === name) {
+                                stillJoined = true;
+                                break;
+                            }
+                            g = g + 1;
+                        }
+                        if (!stillJoined)
+                            return; // いなければ何もしない
+                        var ok = hostLobby.kickGuest(peerId);
+                        if (!ok) {
+                            LTS.ui.showMessage('退出させられませんでした');
+                        }
+                        // いずれの場合も最後に部屋画面を再描画する
+                        if (roomUi !== null)
+                            roomUi.render(buildHostRoomInput(hostLobby));
+                    }
+                });
             },
             onSetOwn: function (msg) {
                 // 6-10d で配線。ホスト名は変更不可＝ログイン名固定。
