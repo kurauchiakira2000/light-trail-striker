@@ -909,6 +909,8 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
     // 変更があれば roomApplied = true としてゲストへ room を再送し true を返す。変更がなくても入力が妥当なら true（何も送らない）。
     // destroyed / status!=='open' / 準備確認中 / 不正な値（範囲外 colorIdx 等）は false で何も変えない（'cpu' は操作タイプとして有効）。
     setHostOwn(msg: { control?: string; colorIdx?: number }): boolean;
+    // 段階6-11b-2a: ゲストの色要求でホスト色が強制交換されたかを1回だけ返す。読み出した後は false に戻す（destroyed でも例外なし）。
+    takeSwapped(): boolean;
     pendingList(): { name: string }[];  // 保留中の名前(到着順)
     // 開始した試合の数（start() が成功して 'playing' に入るたびに +1）。
     roundsPlayed(): number;

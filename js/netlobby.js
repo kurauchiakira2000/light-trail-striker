@@ -61,6 +61,8 @@ LTS.netlobby = (function () {
         // 段階6-5b: 準備確認中の matchId（null のときは受け付けない）
         var readyMatchId = null;
         var swappedPeers = {}; // 段階6-4b: 次の room 送信で swapped:true を付けるゲスト
+        // 段階6-11b-2a: ゲストの色要求でホスト色が強制交換されたか（次の room 送信で1回だけ有効。destroy で false に戻す。returnToRoom では戻さない）。
+        var hostSwapped = false;
         // 段階6-4d-1b: kickGuest したゲストの接続を閉じる時刻(ms)＝now() + JOIN_REJECT_LINGER_MS。tick で猶予時間後に closePeer する。
         var kickClose = {};
         // 段階6-6: 部屋の生存確認用。各ゲスト/保留ピアの最後の応答(keepAliveAck)または参加・復帰時刻(ms)。未定義＝未記録。
@@ -943,36 +945,42 @@ LTS.netlobby = (function () {
                         i = i + 1;
                     }
                     var wanted = msg.colorIdx;
-                    // 要求された色がホスト行のいずれかの色なら無視する
-                    var hostUsesWanted = false;
-                    var h = 0;
-                    while (h < hostCount) {
-                        if (slots[h].colorIdx === wanted) {
-                            hostUsesWanted = true;
-                            break;
-                        }
-                        h = h + 1;
-                    }
-                    if (!hostUsesWanted) {
-                        var result = LTS.netutil.swapColor(colors, myIdx, wanted);
-                        if (result.ok && result.changed) {
-                            // 結果の colors をホスト行以降の各ゲストの guestSlot.colorIdx に書き戻す
-                            var gg = 0;
-                            while (gg < guests.length) {
-                                var gpid = guests[gg].peerId;
-                                var gslot2 = guestSlot[gpid];
-                                if (gslot2 !== undefined) {
-                                    gslot2.colorIdx = result.colors[hostCount + gg];
-                                }
-                                gg = gg + 1;
+                    var result = LTS.netutil.swapColor(colors, myIdx, wanted);
+                    if (result.ok && result.changed) {
+                        // 結果の colors をホスト行以降の各ゲストの guestSlot.colorIdx に書き戻す
+                        var gg = 0;
+                        while (gg < guests.length) {
+                            var gpid = guests[gg].peerId;
+                            var gslot2 = guestSlot[gpid];
+                            if (gslot2 !== undefined) {
+                                gslot2.colorIdx = result.colors[hostCount + gg];
                             }
-                            changed = true;
-                            // swappedSlot が 0 以上かつゲスト行(添字がホスト行数以上)なら、そのゲストの peerId を swappedPeers に入れる
-                            if (typeof result.swappedSlot === 'number' && result.swappedSlot >= hostCount) {
-                                var sIdx = result.swappedSlot - hostCount;
-                                if (sIdx >= 0 && sIdx < guests.length) {
-                                    swappedPeers[guests[sIdx].peerId] = true;
-                                }
+                            gg = gg + 1;
+                        }
+                        changed = true;
+                        // ホスト行が1行(hostCount===1)のとき、ホスト色 result.colors[0] を hostOwn.colorIdx に保存する。
+                        // hostOwn が null なら { colorIdx: result.colors[0] } を作る（既存の control は壊さない）。
+                        // hostCount が2以上のときは hostOwn を更新しない（// TODO: 複数ホスト行は段階7以降）。
+                        if (hostCount === 1) {
+                            if (hostOwn === null) {
+                                hostOwn = { colorIdx: result.colors[0] };
+                            }
+                            else {
+                                hostOwn.colorIdx = result.colors[0];
+                            }
+                        }
+                        else {
+                            // TODO: 複数ホスト行は段階7以降（hostOwn はここでは更新しない）
+                        }
+                        // result.swappedSlot が 0 以上 hostCount 未満(交換相手がホスト行)なら hostSwapped = true。
+                        // hostCount 以上(ゲスト行)なら従来どおり swappedPeers。-1 なら通知なし。
+                        if (typeof result.swappedSlot === 'number' && result.swappedSlot >= 0 && result.swappedSlot < hostCount) {
+                            hostSwapped = true;
+                        }
+                        else if (typeof result.swappedSlot === 'number' && result.swappedSlot >= hostCount) {
+                            var sIdx = result.swappedSlot - hostCount;
+                            if (sIdx >= 0 && sIdx < guests.length) {
+                                swappedPeers[guests[sIdx].peerId] = true;
                             }
                         }
                     }
@@ -1087,6 +1095,13 @@ LTS.netlobby = (function () {
             refreshState();
             emitChange();
             return true;
+        }
+        // 段階6-11b-2a: ゲストの色要求でホスト色が強制交換されたかを1回だけ返す。読み出した後は false に戻す。
+        // destroyed でも例外を出さず false を返す。state()/refreshState()/onChange の発火は変更しない。
+        function takeSwapped() {
+            var v = hostSwapped;
+            hostSwapped = false;
+            return v;
         }
         // 段階6-5b: ゲストからの ready を処理する。checkUp 済みで matchId が一致する受理済みゲストだけを ready にする。
         function handleReady(peerId, matchId) {
@@ -2140,6 +2155,7 @@ LTS.netlobby = (function () {
             pings: pings,
             // 段階6-10d: ホスト自身の操作タイプ/colorIdx を部屋画面から変更する。
             setHostOwn: setHostOwn,
+            takeSwapped: takeSwapped,
             roundsPlayed: function () {
                 return roundsPlayed;
             },
@@ -2152,6 +2168,7 @@ LTS.netlobby = (function () {
                 confirmed = false;
                 roomApplied = false;
                 hostOwn = null; // 段階6-10d: ホスト自身の設定もクリアする
+                hostSwapped = false; // 段階6-11b-2a: 交換通知フラグもクリアする
                 guestSlot = {};
                 roomLastKey = {};
                 swappedPeers = {};

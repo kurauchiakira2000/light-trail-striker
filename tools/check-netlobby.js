@@ -5939,7 +5939,8 @@ countGroup('RS-5 ホスト行の色の要求', function () {
     pump(); lobby2.tick(); pump(); clk2.v = clk2.v + 33;
     check(lobby2.roomState().slots[1].colorIdx === 1, 'RS-5b g0 初期 colorIdx 1');
     check(lobby2.roomState().slots[2].colorIdx === 2, 'RS-5b g1 初期 colorIdx 2');
-    // g0 を未使用色 3 にしてから g1 がホスト行色0 を要求すると、swapColor でホストと入れ替えられ、
+    // g0 を未使用色 3 にしてから g1 がホスト行色0 を要求すると、swapColor でホストと入れ替えられる
+    // (ゲストの colorIdx がホストの元の色 0、ホストの colorIdx が g1 の元の色 2)。
     // roomSlots の再割り当てで g1 の色が元に戻らない（変異 g で検出）
     var beforeG0 = roomCountOf(g0b);
     g0b.transport.send({ type: 'roomSet', colorIdx: 3 });
@@ -5948,11 +5949,184 @@ countGroup('RS-5 ホスト行の色の要求', function () {
     var before1 = roomCountOf(g1b);
     g1b.transport.send({ type: 'roomSet', colorIdx: 0 });
     pump(); lobby2.tick(); pump(); clk2.v = clk2.v + 33;
-    check(lobby2.roomState().slots[2].colorIdx === 2, 'RS-5b g1 ホスト行色0 要求で colorIdx 不変 (実際=' + lobby2.roomState().slots[2].colorIdx + ')');
-    check(roomCountOf(g1b) === before1, 'RS-5b g1 ホスト行色0 要求で room 不送信');
+    check(lobby2.roomState().slots[2].colorIdx === 0, 'RS-5b g1 ホスト行色0 要求で colorIdx 0 に交換 (実際=' + lobby2.roomState().slots[2].colorIdx + ')');
+    check(lobby2.roomState().slots[0].colorIdx === 2, 'RS-5b g1 ホスト行色0 要求で ホスト colorIdx 2 に交換 (実際=' + lobby2.roomState().slots[0].colorIdx + ')');
+    check(roomCountOf(g1b) === before1 + 1, 'RS-5b g1 ホスト行色0 要求で room 送信 (count=' + roomCountOf(g1b) + ')');
     cleanup(lobby2, g0b);
     cleanup(lobby2, g1b);
   })();
+
+  cleanup(lobby, g0);
+});
+
+// ============================================================
+// HS-1〜HS-7 ゲストがホストの色を選んだとき交換（段階6-11b-2a）+ hostSwapped/takeSwapped
+// ============================================================
+
+// ホスト行1行(getHostSlots の colorIdx=hostColor)のロビーを作り、ゲストが1人参加するまで進める。
+function hsLobby(hostColor) {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(1000 + hostColor));
+  var rows = [{ name: 'ホストH', control: 'arrows', colorIdx: hostColor }];
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    getHostSlots: function () { return rows.slice(); },
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'HS 前提 status=open (hostColor=' + hostColor + ')');
+  return { lobby: lobby, clk: clk };
+}
+
+countGroup('HS-1 ゲスト(色1)がホスト色(0)を要求→交換', function () {
+  var h = hsLobby(0);
+  var lobby = h.lobby;
+  var g0 = rawGuest(lobby.state().roomId, h.clk, 'g0');
+  waitRoom(lobby, g0, h.clk, 200);
+  check(lobby.roomState().slots[0].colorIdx === 0, 'HS-1 初期ホスト colorIdx 0');
+  check(lobby.roomState().slots[1].colorIdx === 1, 'HS-1 初期ゲスト0 colorIdx 1');
+
+  // ゲスト0(色1)がホスト色0を要求 → 交換: ゲスト=0(ホストの元の色)、ホスト=1(ゲストの元の色)
+  var before = roomCountOf(g0);
+  g0.transport.send({ type: 'roomSet', colorIdx: 0 });
+  pump(); lobby.tick(); pump(); h.clk.v = h.clk.v + 33;
+  check(roomCountOf(g0) === before + 1, 'HS-1 room 送信 (count=' + roomCountOf(g0) + ')');
+  var r = lastRoomOf(g0);
+  check(r !== null && r.slots[0].colorIdx === 1, 'HS-1 ゲストの room ホスト colorIdx 1 (実際=' + String(r !== null ? r.slots[0].colorIdx : null) + ')');
+  check(r !== null && r.slots[1].colorIdx === 0, 'HS-1 ゲストの room ゲスト0 colorIdx 0 (実際=' + String(r !== null ? r.slots[1].colorIdx : null) + ')');
+  check(lobby.roomState().slots[0].colorIdx === 1, 'HS-1 roomState ホスト colorIdx 1');
+  check(lobby.roomState().slots[1].colorIdx === 0, 'HS-1 roomState ゲスト0 colorIdx 0');
+  check(lobby.takeSwapped() === true, 'HS-1 takeSwapped() 1回目 true');
+  check(lobby.takeSwapped() === false, 'HS-1 takeSwapped() 2回目 false');
+
+  cleanup(lobby, g0);
+});
+
+countGroup('HS-2 ホスト色が0以外(getHostSlots で2)でも交換成立', function () {
+  var h = hsLobby(2);
+  var lobby = h.lobby;
+  var g0 = rawGuest(lobby.state().roomId, h.clk, 'g0');
+  waitRoom(lobby, g0, h.clk, 200);
+  // 初期: ホスト color 2, ゲスト0 color 0 (最小未使用)
+  check(lobby.roomState().slots[0].colorIdx === 2, 'HS-2 初期ホスト colorIdx 2');
+  check(lobby.roomState().slots[1].colorIdx === 0, 'HS-2 初期ゲスト0 colorIdx 0');
+
+  // ゲスト0(色0)がホスト色2を要求 → 交換: ホスト=0, ゲスト=2
+  g0.transport.send({ type: 'roomSet', colorIdx: 2 });
+  pump(); lobby.tick(); pump(); h.clk.v = h.clk.v + 33;
+  check(lobby.roomState().slots[0].colorIdx === 0, 'HS-2 交換後ホスト colorIdx 0');
+  check(lobby.roomState().slots[1].colorIdx === 2, 'HS-2 交換後ゲスト0 colorIdx 2');
+  var r = lastRoomOf(g0);
+  check(r !== null && r.slots[1].colorIdx === 2, 'HS-2 ゲストの room ゲスト0 colorIdx 2 (実際=' + String(r !== null ? r.slots[1].colorIdx : null) + ')');
+  check(r !== null && r.slots[0].colorIdx === 0, 'HS-2 ゲストの room ホスト colorIdx 0 (実際=' + String(r !== null ? r.slots[0].colorIdx : null) + ')');
+  check(lobby.takeSwapped() === true, 'HS-2 takeSwapped() 1回目 true');
+  check(lobby.takeSwapped() === false, 'HS-2 takeSwapped() 2回目 false');
+
+  cleanup(lobby, g0);
+});
+
+countGroup('HS-3 未使用色への変更では takeSwapped false、ホスト色不変', function () {
+  var h = hsLobby(0);
+  var lobby = h.lobby;
+  var g0 = rawGuest(lobby.state().roomId, h.clk, 'g0');
+  waitRoom(lobby, g0, h.clk, 200);
+  check(lobby.roomState().slots[0].colorIdx === 0, 'HS-3 初期ホスト colorIdx 0');
+  check(lobby.roomState().slots[1].colorIdx === 1, 'HS-3 初期ゲスト0 colorIdx 1');
+
+  // 未使用色 2 への変更：色は変わるがホスト行との交換ではない
+  g0.transport.send({ type: 'roomSet', colorIdx: 2 });
+  pump(); lobby.tick(); pump(); h.clk.v = h.clk.v + 33;
+  check(lobby.takeSwapped() === false, 'HS-3 takeSwapped() false');
+  check(lobby.roomState().slots[0].colorIdx === 0, 'HS-3 ホスト colorIdx 不変');
+  check(lobby.roomState().slots[1].colorIdx === 2, 'HS-3 ゲスト0 colorIdx 2');
+
+  cleanup(lobby, g0);
+});
+
+countGroup('HS-4 ゲスト同士の交換では takeSwapped false、相手ゲストに swapped:true', function () {
+  var h = hsLobby(0);
+  var lobby = h.lobby;
+  var g0 = rawGuest(lobby.state().roomId, h.clk, 'g0');
+  var g1 = rawGuest(lobby.state().roomId, h.clk, 'g1');
+  waitRoom(lobby, g0, h.clk, 200);
+  waitRoom(lobby, g1, h.clk, 200);
+  pump(); lobby.tick(); pump(); h.clk.v = h.clk.v + 33;
+  check(lobby.roomState().slots[1].colorIdx === 1, 'HS-4 g0 初期 colorIdx 1');
+  check(lobby.roomState().slots[2].colorIdx === 2, 'HS-4 g1 初期 colorIdx 2');
+
+  var before1 = roomCountOf(g1);
+  // g0 が g1 の色 2 を要求 → ゲスト同士で入れ替え (g0=2, g1=1)。takeSwapped は立たない。
+  g0.transport.send({ type: 'roomSet', colorIdx: 2 });
+  pump(); lobby.tick(); pump(); h.clk.v = h.clk.v + 33;
+  check(lobby.takeSwapped() === false, 'HS-4 takeSwapped() false');
+  check(lobby.roomState().slots[1].colorIdx === 2, 'HS-4 g0 colorIdx 2');
+  check(lobby.roomState().slots[2].colorIdx === 1, 'HS-4 g1 colorIdx 1');
+  var r1 = lastRoomOf(g1);
+  check(r1 !== null && r1.swapped === true, 'HS-4 g1 の room swapped===true (実際=' + String(r1 !== null ? r1.swapped : null) + ')');
+  check(roomCountOf(g1) === before1 + 1, 'HS-4 g1 room 送信 (count=' + roomCountOf(g1) + ')');
+
+  cleanup(lobby, g0);
+  cleanup(lobby, g1);
+});
+
+countGroup('HS-5 交換後に launch(confirm→start) で players[0].colorIdx が交換後ホスト色', function () {
+  var h = hsLobby(0);
+  var lobby = h.lobby;
+  var g0 = rawGuest(lobby.state().roomId, h.clk, 'g0');
+  waitRoom(lobby, g0, h.clk, 200);
+  g0.transport.send({ type: 'roomSet', colorIdx: 0 });
+  pump(); lobby.tick(); pump(); h.clk.v = h.clk.v + 33;
+  check(lobby.roomState().slots[0].colorIdx === 1, 'HS-5 交換後ホスト colorIdx 1');
+  check(lobby.takeSwapped() === true, 'HS-5 takeSwapped true');
+
+  check(lobby.confirm() === true, 'HS-5 confirm 成功');
+  var sess = lobby.start(makeSettings(2));
+  check(sess !== null, 'HS-5 start セッション非 null');
+  if (sess !== null) {
+    check(sess.state.players[0].colorIdx === 1, 'HS-5 players[0].colorIdx===1 (実際=' + sess.state.players[0].colorIdx + ')');
+    sess.destroy();
+  }
+  cleanup(lobby, g0);
+});
+
+countGroup('HS-6 returnToRoom 後もホスト色(hostOwn.colorIdx)が維持される', function () {
+  var h = hsLobby(0);
+  var lobby = h.lobby;
+  var g0 = rawGuest(lobby.state().roomId, h.clk, 'g0');
+  waitRoom(lobby, g0, h.clk, 200);
+  g0.transport.send({ type: 'roomSet', colorIdx: 0 });
+  pump(); lobby.tick(); pump(); h.clk.v = h.clk.v + 33;
+  check(lobby.roomState().slots[0].colorIdx === 1, 'HS-6 交換後ホスト colorIdx 1');
+
+  check(lobby.confirm() === true, 'HS-6 confirm 成功');
+  var sess = lobby.start(makeSettings(2));
+  check(sess !== null, 'HS-6 start セッション非 null');
+  if (sess !== null) { sess.destroy(); }
+  check(lobby.returnToRoom() === true, 'HS-6 returnToRoom===true');
+  check(lobby.state().status === 'open', 'HS-6 status open (実際=' + lobby.state().status + ')');
+  check(lobby.roomState().slots[0].colorIdx === 1, 'HS-6 returnToRoom 後ホスト colorIdx 1 (実際=' + lobby.roomState().slots[0].colorIdx + ')');
+
+  cleanup(lobby, g0);
+});
+
+countGroup('HS-7 destroy 後は takeSwapped false で例外なし', function () {
+  var h = hsLobby(0);
+  var lobby = h.lobby;
+  var g0 = rawGuest(lobby.state().roomId, h.clk, 'g0');
+  waitRoom(lobby, g0, h.clk, 200);
+  g0.transport.send({ type: 'roomSet', colorIdx: 0 });
+  pump(); lobby.tick(); pump(); h.clk.v = h.clk.v + 33;
+  check(lobby.takeSwapped() === true, 'HS-7 交換後 takeSwapped true');
+
+  lobby.destroy();
+  var threw = false;
+  var v = false;
+  try { v = lobby.takeSwapped(); } catch (e) { threw = true; }
+  check(threw === false, 'HS-7 destroy 後 takeSwapped 例外なし');
+  check(v === false, 'HS-7 destroy 後 takeSwapped false');
 
   cleanup(lobby, g0);
 });
