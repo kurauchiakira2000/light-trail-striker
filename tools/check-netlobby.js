@@ -9723,6 +9723,217 @@ countGroup('LV-8 kickGuest 済みゲストは二重処理されず、destroy 後
   check(threw === false, 'LV-8 destroy 後 tick で例外なし');
 });
 
+// ============================================================
+// 段階6-10d: ホスト側ゲスト別 ping(pings())の公開
+// ============================================================
+
+// PG-1 ゲスト0人: pings() が []。
+countGroup('PG-1 ゲスト0人: pings() は []', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  check(lobby.state().status === 'open', 'PG-1 status=open (実際=' + lobby.state().status + ')');
+  var p = lobby.pings();
+  check(Array.isArray(p) && p.length === 0, 'PG-1 ゲスト0人で pings()=[] (実際=' + JSON.stringify(p) + ')');
+  lobby.destroy();
+});
+
+// PG-2 未測定: ゲスト参加直後(ack 前)は [null]。
+countGroup('PG-2 未測定: ゲスト参加直後(ack 前)は [null]', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g = rttConnectGuest(lobby.state().roomId, clk, 'g0');
+  var steps = stepJoinPhase(lobby, [g], clk, 200);
+  check(g.results.length === 1 && g.results[0].ok === true, 'PG-2 join 成功 (steps=' + steps + ')');
+  check(lobby.state().guests.length === 1, 'PG-2 guests 1件 (実際=' + lobby.state().guests.length + ')');
+  var p = lobby.pings();
+  check(p.length === 1 && p[0] === null, 'PG-2 ack 前は [null] (実際=' + JSON.stringify(p) + ')');
+  g.session.destroy();
+  lobby.destroy();
+});
+
+// PG-3 測定あり: keepAlive と keepAliveAck を往復させ(偽時計を進める)、pings()[0] が数値(Math.round 済みの整数)。
+countGroup('PG-3 測定あり: keepAlive/Ack 往復後 pings()[0] は数値', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g = rttConnectGuest(lobby.state().roomId, clk, 'g0');
+  var steps = stepJoinPhase(lobby, [g], clk, 200);
+  check(g.results.length === 1 && g.results[0].ok === true, 'PG-3 join 成功');
+  var received = [];
+  g.transport.onMessage(function (msg) { received.push(msg); });
+  // 最初の keepAlive: rtt 無し
+  lobbyHeartbeat(lobby);
+  var k1 = findKeepAlive(received, 1);
+  check(k1 !== null && k1.rtt === undefined, 'PG-3 初回 rtt は undefined');
+  // ack を返す (40 ms 後)
+  clk.v = clk.v + 40;
+  sendAck(g, 1);
+  // 次の keepAlive (1000 ms 後): rtt=40 が載り pings()[0]===40
+  clk.v = clk.v + 1000;
+  lobbyHeartbeat(lobby);
+  var k2 = findKeepAlive(received, 2);
+  check(k2 !== null && k2.rtt === 40, 'PG-3 2回目 rtt===40 (実際=' + JSON.stringify(k2) + ')');
+  var p = lobby.pings();
+  check(p.length === 1 && typeof p[0] === 'number' && isFinite(p[0]) && Math.floor(p[0]) === p[0] && p[0] === 40, 'PG-3 pings()[0]===40 (整数) (実際=' + JSON.stringify(p) + ')');
+  g.session.destroy();
+  lobby.destroy();
+});
+
+// PG-4 古い値: 最後の ack から LOBBY_PING_STALE_SEC 超過で null に戻る。
+countGroup('PG-4 古い値: lastAck から STALE 超過で null に戻る', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g = rttConnectGuest(lobby.state().roomId, clk, 'g0');
+  var steps = stepJoinPhase(lobby, [g], clk, 200);
+  check(g.results.length === 1 && g.results[0].ok === true, 'PG-4 join 成功');
+  var received = [];
+  g.transport.onMessage(function (msg) { received.push(msg); });
+  lobbyHeartbeat(lobby);
+  clk.v = clk.v + 40;
+  sendAck(g, 1);  // lastAckAt
+  clk.v = clk.v + 1000;
+  lobbyHeartbeat(lobby);  // rtt=40 が載る
+  // STALE(3000 ms) を超過 (lastAck から 4001 ms 後)
+  clk.v = clk.v + 3001;
+  lobbyHeartbeat(lobby);
+  var k3 = findKeepAlive(received, 3);
+  check(k3 !== null && k3.rtt === undefined, 'PG-4 STALE 超過後 rtt は undefined (実際=' + JSON.stringify(k3) + ')');
+  var p = lobby.pings();
+  check(p.length === 1 && p[0] === null, 'PG-4 STALE 超過後 pings()[0]===null (実際=' + JSON.stringify(p) + ')');
+  g.session.destroy();
+  lobby.destroy();
+});
+
+// PG-5 ゲスト順: 2 ゲストで guests と同じ並び(片方だけ ack させ [数値, null])。
+countGroup('PG-5 ゲスト順: guests と同じ並び(片方 ack で [数値, null])', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rttConnectGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = rttConnectGuest(lobby.state().roomId, clk, 'g1');
+  var steps = stepJoinPhase(lobby, [g0, g1], clk, 200);
+  check(lobby.state().guests.length === 2, 'PG-5 guests 2件 (実際=' + lobby.state().guests.length + ')');
+  var received0 = [];
+  var received1 = [];
+  g0.transport.onMessage(function (msg) { received0.push(msg); });
+  g1.transport.onMessage(function (msg) { received1.push(msg); });
+  lobbyHeartbeat(lobby);
+  clk.v = clk.v + 40;
+  sendAck(g0, 1);  // g0 のみ ack
+  clk.v = clk.v + 1000;
+  lobbyHeartbeat(lobby);
+  var p = lobby.pings();
+  check(lobby.state().guests[0].name === 'g0' && lobby.state().guests[1].name === 'g1', 'PG-5 受理順 g0→g1');
+  check(p.length === 2 && p[0] === 40 && p[1] === null, 'PG-5 pings()=[40,null] (実際=' + JSON.stringify(p) + ')');
+  g0.session.destroy();
+  g1.session.destroy();
+  lobby.destroy();
+});
+
+// PG-6 非破壊: 戻り値を書き換えても次回の pings() に影響しない。destroy 後は [] で例外なし。
+countGroup('PG-6 非破壊: 戻り値書き換えでも次回不変 / destroy 後 [] で例外なし', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g = rttConnectGuest(lobby.state().roomId, clk, 'g0');
+  var steps = stepJoinPhase(lobby, [g], clk, 200);
+  check(g.results.length === 1 && g.results[0].ok === true, 'PG-6 join 成功');
+  var received = [];
+  g.transport.onMessage(function (msg) { received.push(msg); });
+  lobbyHeartbeat(lobby);
+  clk.v = clk.v + 40;
+  sendAck(g, 1);
+  clk.v = clk.v + 1000;
+  lobbyHeartbeat(lobby);
+  var p1 = lobby.pings();
+  p1.push(999);
+  p1[0] = 777;
+  var p2 = lobby.pings();
+  check(p1 !== p2, 'PG-6 毎回新しい配列');
+  check(p2[0] === 40, 'PG-6 書き換え後も次回 pings()[0]===40 (実際=' + JSON.stringify(p2) + ')');
+  g.session.destroy();
+  lobby.destroy();
+  var ex = null;
+  try { var p3 = lobby.pings(); } catch (e) { ex = e; }
+  check(ex === null && Array.isArray(p3) && p3.length === 0, 'PG-6 destroy 後 pings()=[] 例外なし (実際=' + JSON.stringify(p3) + ')');
+  var ex2 = null;
+  try { lobby.pings(); } catch (e) { ex2 = e; }
+  check(ex2 === null, 'PG-6 destroy 後 pings() 再呼び出し 例外なし');
+});
+
+// PG-7 keepAlive の rtt: 送信される keepAlive の msg.rtt が従来どおり(pings()[i] と一致)であること。
+countGroup('PG-7 keepAlive の rtt: msg.rtt が pings() と一致', function () {
+  var clk = { v: 250000 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = rttConnectGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = rttConnectGuest(lobby.state().roomId, clk, 'g1');
+  var steps = stepJoinPhase(lobby, [g0, g1], clk, 200);
+  check(lobby.state().guests.length === 2, 'PG-7 guests 2件 (実際=' + lobby.state().guests.length + ')');
+  var received0 = [];
+  var received1 = [];
+  g0.transport.onMessage(function (msg) { received0.push(msg); });
+  g1.transport.onMessage(function (msg) { received1.push(msg); });
+  lobbyHeartbeat(lobby);
+  clk.v = clk.v + 40;
+  sendAck(g0, 1);  // g0 のみ ack
+  clk.v = clk.v + 1000;
+  lobbyHeartbeat(lobby);
+  var p = lobby.pings();
+  var k0 = findKeepAlive(received0, 2);
+  var k1 = findKeepAlive(received1, 2);
+  check(k0 !== null && k0.rtt === p[0], 'PG-7 g0 msg.rtt===pings()[0] (実際=' + JSON.stringify(k0) + ' pings=' + JSON.stringify(p) + ')');
+  check(k1 !== null && k1.rtt === undefined && p[1] === null, 'PG-7 g1 msg.rtt は undefined / pings()[1]===null');
+  g0.session.destroy();
+  g1.session.destroy();
+  lobby.destroy();
+});
+
 console.log('検証項目数=' + checked + ' 違反=' + violations);
 if (violations === 0) {
   console.log('✔ netlobby OK');

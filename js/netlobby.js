@@ -1507,6 +1507,42 @@ LTS.netlobby = (function () {
                 return null;
             }
         }
+        // 段階6-10d: ゲスト peerId ごとの「今は新鮮な RTT 平均(ms)」を返す。
+        // rttAveragers[peerId].average() が null でなく、かつ lastAckAt[peerId] が
+        // LOBBY_PING_STALE_SEC 以内なら Math.round した平均を返す。それ以外は null。
+        // keepAlive の送信側と pings() で共通に使う（msg.rtt は従来と同一）。
+        function freshRtt(peerId) {
+            var av = rttAveragers[peerId];
+            if (av === undefined) {
+                return null;
+            }
+            var avg = av.average();
+            if (avg === null) {
+                return null;
+            }
+            var ack = lastAckAt[peerId];
+            if (ack === undefined) {
+                return null;
+            }
+            if (now() - ack > C.LOBBY_PING_STALE_SEC * 1000) {
+                return null;
+            }
+            return Math.round(avg);
+        }
+        // 段階6-10d: ゲストと同じ並びで freshRtt の結果を返す。毎回新しい配列。
+        // destroyed でも例外を出さず空配列を返す。
+        function pings() {
+            if (destroyed) {
+                return [];
+            }
+            var out = [];
+            var g = 0;
+            while (g < guests.length) {
+                out.push(freshRtt(guests[g].peerId));
+                g = g + 1;
+            }
+            return out;
+        }
         var lobby = {
             state: function () {
                 return currentState;
@@ -1703,13 +1739,9 @@ LTS.netlobby = (function () {
                 while (g < guests.length) {
                     var peerId = guests[g].peerId;
                     var msg = { type: 'keepAlive', seq: seq };
-                    var av = rttAveragers[peerId];
-                    if (av !== undefined) {
-                        var avg = av.average();
-                        // 平均が null でなく、かつ最後の ack から LOBBY_PING_STALE_SEC 以内ならだけ rtt を載せる
-                        if (avg !== null && lastAckAt[peerId] !== undefined && t - lastAckAt[peerId] <= C.LOBBY_PING_STALE_SEC * 1000) {
-                            msg.rtt = Math.round(avg);
-                        }
+                    var rtt = freshRtt(peerId);
+                    if (rtt !== null) {
+                        msg.rtt = rtt;
                     }
                     try {
                         peerT.send(peerId, msg);
@@ -1966,6 +1998,8 @@ LTS.netlobby = (function () {
                 }
                 return result;
             },
+            // 段階6-10d: ゲストと同じ並びの RTT 平均(ms)。未測定・古い値は null。毎回新しい配列。
+            pings: pings,
             roundsPlayed: function () {
                 return roundsPlayed;
             },

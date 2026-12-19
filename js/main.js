@@ -187,10 +187,26 @@ LTS.main = (function () {
         var roomState = lobby.roomState();
         var slots = roomState.slots;
         checkRoomSlots(slots);
+        // 段階6-10d: slots の並び(ホスト行が先頭、続いてゲスト)に合わせて pingMs を作る。
+        // kind==='guest' の n 番目は lobby.pings()[n]、それ以外は null。
         var pingMs = [];
         var j = 0;
         while (j < slots.length) {
-            pingMs.push(null);
+            var s = slots[j];
+            var ping = null;
+            if (s.kind === 'guest') {
+                // slots 中のゲスト行の参加順 n（host 行は数えない）
+                var n = 0;
+                var k = 0;
+                while (k < j) {
+                    if (slots[k].kind === 'guest') {
+                        n = n + 1;
+                    }
+                    k = k + 1;
+                }
+                ping = lobby.pings()[n];
+            }
+            pingMs.push(ping);
             j = j + 1;
         }
         var busy = state.status === 'starting' || lobby.readyStartRemaining() !== null;
@@ -244,9 +260,15 @@ LTS.main = (function () {
         hostLobby = lobby;
         // 5-12g-1: requestAnimationFrame が止まっても keepAlive を送り続けるため、1 秒間隔で heartbeat を呼ぶ。
         // openHost は hostLobby !== null で二重起動をガードするため、タイマーも 1 本だけになる。
-        hostLobbyTimer = setInterval(function () { if (hostLobby !== null) {
-            hostLobby.heartbeat();
-        } }, 1000);
+        // 6-10d: 部屋画面が表示中（試合中は除く）なら ping を反映して再描画する。
+        hostLobbyTimer = setInterval(function () {
+            if (hostLobby !== null) {
+                hostLobby.heartbeat();
+                if (hostLobby !== null && roomUi !== null && match === null) {
+                    roomUi.render(buildHostRoomInput(hostLobby));
+                }
+            }
+        }, 1000);
         // 6-10b: 部屋画面コンポーネントを作成し、画面を切り替えて初回描画する。
         // ui.showHostPanel() / ui.updateHostPanel() は呼ばない（旧 hostPanel の DOM は削除せず呼ばなくなるだけ）。
         roomUi = LTS.roomui.create({

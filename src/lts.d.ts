@@ -901,6 +901,8 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
     readyState(): { matchId: string | null; ready: boolean[]; allReady: boolean };
     // 段階6-4a: 部屋の現在の状態（confirmed と slots のコピー）を返す。毎回新しいオブジェクトで、destroyed でも例外を出さない。
     roomState(): RoomState;
+    // 段階6-10d: ゲストと同じ並びの RTT 平均(ms)。未測定・古い値は null。毎回新しい配列。destroyed でも例外を出さない。
+    pings(): (number | null)[];
     pendingList(): { name: string }[];  // 保留中の名前(到着順)
     // 開始した試合の数（start() が成功して 'playing' に入るたびに +1）。
     roundsPlayed(): number;
