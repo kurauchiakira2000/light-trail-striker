@@ -14,6 +14,8 @@ LTS.main = (function () {
     var hostLobby = null; // ホスト側ロビー（部屋を開いた間のみ非 null）
     var hostLobbyTimer = null; // 5-12g-1: hostLobby.heartbeat() の定期タイマー ID（1000ms）
     var hostPendingDisplay = null; // requestStart から launch までの間、表示設定を保持する
+    var roomUi = null; // 6-10b: ホストの部屋画面コンポーネント（#room）。openHost で作成、disposeHost で破棄。
+    var lastReadyRemaining = undefined; // 6-10b: 直前の readyStartRemaining（変化時だけ render する）
     var guestLobby = null; // ゲスト側ロビー（参加中〜試合引き渡しまで非 null）
     var guestControl = 'arrows'; // ゲスト側の操作タイプ（arrows / swipe / dpad 等）
     var guestTaken = false; // takeMatch 後の無限リトライ防止フラグ
@@ -121,6 +123,92 @@ LTS.main = (function () {
         shownLink = 'ok';
         LTS.ui.showLobby();
     }
+    // 6-10b: 部屋画面(#room)を表示し、控室(#lobby)を隠す。ui.showLobby/showStage は変更しない。
+    function showRoomScreen() {
+        var lobbyEl = document.getElementById('lobby');
+        var roomEl = document.getElementById('room');
+        if (lobbyEl)
+            lobbyEl.classList.add('hidden');
+        if (roomEl)
+            roomEl.classList.remove('hidden');
+        if (roomUi !== null)
+            roomUi.show();
+    }
+    // 6-10b-10b-fix: 部屋画面(#room)を隠し、roomUi を非表示にする。#lobby の表示は変えない。
+    // beginHostMatch の startMatch 直前で呼び、試合開始時に #lobby が再表示されないようにする。
+    function hideRoomOnly() {
+        var roomEl = document.getElementById('room');
+        if (roomEl)
+            roomEl.classList.add('hidden');
+        if (roomUi !== null)
+            roomUi.hide();
+    }
+    // 6-10b: 部屋画面(#room)を隠し、控室(#lobby)を表示する。
+    function hideRoomScreen() {
+        var lobbyEl = document.getElementById('lobby');
+        var roomEl = document.getElementById('room');
+        if (roomEl)
+            roomEl.classList.add('hidden');
+        if (lobbyEl)
+            lobbyEl.classList.remove('hidden');
+        if (roomUi !== null)
+            roomUi.hide();
+    }
+    // 6-10b: roomState().slots が RoomSlot[] として整合するか検査し、整合しなければ例外を投げて止める。
+    function checkRoomSlots(slots) {
+        var i = 0;
+        while (i < slots.length) {
+            var s = slots[i];
+            if (s === null || s === undefined) {
+                throw new Error('buildHostRoomInput: slots[' + i + '] が null/undefined です');
+            }
+            if (typeof s.name !== 'string') {
+                throw new Error('buildHostRoomInput: slots[' + i + '].name が文字列ではありません');
+            }
+            if (s.kind !== 'host' && s.kind !== 'guest' && s.kind !== 'cpu') {
+                throw new Error('buildHostRoomInput: slots[' + i + '].kind が不正です');
+            }
+            if (typeof s.control !== 'string') {
+                throw new Error('buildHostRoomInput: slots[' + i + '].control が文字列ではありません');
+            }
+            if (typeof s.colorIdx !== 'number' || !isFinite(s.colorIdx) || Math.floor(s.colorIdx) !== s.colorIdx) {
+                throw new Error('buildHostRoomInput: slots[' + i + '].colorIdx が整数ではありません');
+            }
+            if (typeof s.ready !== 'boolean') {
+                throw new Error('buildHostRoomInput: slots[' + i + '].ready が真偽値ではありません');
+            }
+            i = i + 1;
+        }
+    }
+    // 6-10b: ホストの部屋画面用 RoomViewInput を組み立てる。
+    // roomState().slots が RoomSlot[] と整合しない場合は止めて報告する（checkRoomSlots で例外）。
+    function buildHostRoomInput(lobby) {
+        var state = lobby.state();
+        var roomState = lobby.roomState();
+        var slots = roomState.slots;
+        checkRoomSlots(slots);
+        var pingMs = [];
+        var j = 0;
+        while (j < slots.length) {
+            pingMs.push(null);
+            j = j + 1;
+        }
+        var busy = state.status === 'starting' || lobby.readyStartRemaining() !== null;
+        return {
+            role: 'host',
+            roomCode: state.roomId !== null ? state.roomId : null,
+            confirmed: roomState.confirmed,
+            slots: slots,
+            you: 0,
+            pending: lobby.pendingList(),
+            pingMs: pingMs,
+            pendingJoin: false,
+            kicked: false,
+            swapped: false,
+            busy: busy,
+            readyRemainingSec: lobby.readyStartRemaining()
+        };
+    }
     /* ---------------- ホスト（部屋を開く） ---------------- */
     // ホスト側ロビー。開設中〜試合開始まで保持し、disposeHost / closeHost で破棄する。
     // 宣言はファイル先頭（var hostLobby）にあるため、ここでは代入のみ行う。
@@ -144,7 +232,13 @@ LTS.main = (function () {
             getHostName: function () { return LTS.ui.getSettings().players[0].name; },
             // 確定中・試合中の新規ゲストは保留にする。保留の表示は 6-10b で配線する。
             pendingMode: true,
-            onChange: function (s) { LTS.ui.updateHostPanel(s); },
+            onChange: function (s) {
+                // 6-10b: 部屋画面を再描画する（ui.updateHostPanel は呼ばない。旧 hostPanel の DOM は削除せず呼ばなくなるだけ）
+                if (hostLobby === null)
+                    return;
+                if (roomUi !== null)
+                    roomUi.render(buildHostRoomInput(hostLobby));
+            },
             onEvent: onGameEvent // (ev, frame) は onGameEvent と同シグネチャ
         });
         hostLobby = lobby;
@@ -153,10 +247,81 @@ LTS.main = (function () {
         hostLobbyTimer = setInterval(function () { if (hostLobby !== null) {
             hostLobby.heartbeat();
         } }, 1000);
-        LTS.ui.showHostPanel();
-        LTS.ui.updateHostPanel(lobby.state());
+        // 6-10b: 部屋画面コンポーネントを作成し、画面を切り替えて初回描画する。
+        // ui.showHostPanel() / ui.updateHostPanel() は呼ばない（旧 hostPanel の DOM は削除せず呼ばなくなるだけ）。
+        roomUi = LTS.roomui.create({
+            onConfirm: function () {
+                if (hostLobby === null)
+                    return;
+                hostLobby.confirm();
+                if (roomUi !== null)
+                    roomUi.render(buildHostRoomInput(hostLobby));
+            },
+            onUnconfirm: function () {
+                if (hostLobby === null)
+                    return;
+                hostLobby.unconfirm();
+                if (roomUi !== null)
+                    roomUi.render(buildHostRoomInput(hostLobby));
+            },
+            onStart: function () {
+                if (hostLobby === null)
+                    return;
+                // 6-10b: 開始ボタン。startHostMatch と同様の settings / MatchDisplay を作り、
+                // requestReadyStart で準備確認つき開始を予約する（5-11d-3 の流れ）。
+                var settings = LTS.ui.getSettings();
+                var settingsCopy = JSON.parse(JSON.stringify(settings));
+                settingsCopy.players[0].isHuman = true;
+                var d = {
+                    playerIds: [0],
+                    humanControls: { 0: settingsCopy.players[0].control },
+                    showPersonality: settingsCopy.showPersonality
+                };
+                if (!hostLobby.requestReadyStart(settingsCopy)) {
+                    // 開始条件未満等。失敗理由は netlobby.ts の requestReadyStart で state().error に入る
+                    // ('closed' / 'not-open' / 'no-guests' / 'too-many-guests' / その他)。error に応じて文言を出し分ける。
+                    var err = hostLobby.state().error;
+                    var msg;
+                    if (err === 'no-guests') {
+                        msg = 'ゲストがいません';
+                    }
+                    else if (err === 'too-many-guests') {
+                        msg = '参加人数が多すぎます';
+                    }
+                    else if (err === 'not-open') {
+                        msg = '部屋が開いていません';
+                    }
+                    else if (err === 'closed') {
+                        msg = '部屋が閉じています';
+                    }
+                    else {
+                        msg = 'ゲームを開始できません';
+                    }
+                    LTS.ui.showMessage(msg);
+                    if (roomUi !== null)
+                        roomUi.render(buildHostRoomInput(hostLobby));
+                    return;
+                }
+                hostPendingDisplay = d;
+            },
+            onLeave: function () { closeHost(); },
+            onKick: function (slotIndex) {
+                // 6-10c で配線（現状は何もしない）
+            },
+            onSetOwn: function (msg) {
+                // 6-10d で配線。ホスト名は変更不可＝ログイン名固定。
+            },
+            onCancelRequest: function () {
+                // 6-11 で配線。ホストでは使わない。
+            }
+        });
+        showRoomScreen();
+        if (roomUi !== null)
+            roomUi.render(buildHostRoomInput(lobby));
     }
     // ホスト側ロビーから試合を開始する。settings は ui.getSettings() と同じ形。
+    // 6-10: 6-10b 以降は openHost 内の onStart（requestReadyStart 経路）を使用するため、本関数は未使用になる。
+    // ui.init の onHostStart 登録は残す。廃止判断は 6-10 最後に行う（「6-10 最後に廃止判断」）。
     function startHostMatch(settings) {
         if (hostLobby === null)
             return;
@@ -204,6 +369,12 @@ LTS.main = (function () {
             return;
         }
         try {
+            // 6-10b-10b-fix: 部屋画面(#room)だけを隠して試合画面へ移行する。#lobby の表示は変えないため、
+            // 試合開始時に控室(#lobby)が一瞬再表示されることはない。
+            // 控室へ戻す（#lobby を再表示する）従来の動作は hideRoomScreen / disposeHost が担う（disposeHost は変更しない）。
+            hideRoomOnly();
+            if (roomUi !== null)
+                roomUi.hide();
             startMatch(handle, d);
         }
         catch (e) {
@@ -223,6 +394,12 @@ LTS.main = (function () {
         hostLobby.destroy();
         hostLobby = null;
         hostPendingDisplay = null;
+        // 6-10b: 部屋画面コンポーネントを破棄し、画面を控室に戻す（冪等）。
+        if (roomUi !== null) {
+            roomUi.destroy();
+            roomUi = null;
+        }
+        hideRoomScreen();
         LTS.ui.hideHostPanel();
     }
     // 「控室を閉じる」ボタンから呼ばれる。disposeHost と同じ。
@@ -424,6 +601,13 @@ LTS.main = (function () {
             // 間隔未達時は heartbeat 内部で何もしない）。
             hostLobby.heartbeat();
             LTS.ui.setHostCountdown(hostLobby.startCountdown());
+            // 6-10b: 準備確認の残り秒が変わったときだけ部屋画面を再描画する。
+            var rem = hostLobby.readyStartRemaining();
+            if (rem !== lastReadyRemaining) {
+                lastReadyRemaining = rem;
+                if (roomUi !== null)
+                    roomUi.render(buildHostRoomInput(hostLobby));
+            }
             var held = hostLobby.takeSession();
             if (held !== null) {
                 if (hostPendingDisplay !== null) {
@@ -528,7 +712,10 @@ LTS.main = (function () {
             }
             LTS.ui.showLobby();
             if (kept) {
-                LTS.ui.updateHostPanel(hl.state());
+                // 6-10b: 部屋を維持して控室に戻った場合は #room を表示して再描画する（ui.updateHostPanel は呼ばない）
+                showRoomScreen();
+                if (roomUi !== null)
+                    roomUi.render(buildHostRoomInput(hl));
             }
         }
         else if (guestLobby !== null && match !== null) {
