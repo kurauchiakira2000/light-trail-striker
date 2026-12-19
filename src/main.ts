@@ -18,10 +18,24 @@ LTS.main = (function () {
   var hostPendingDisplay: MatchDisplay | null = null;   // requestStart から launch までの間、表示設定を保持する
   var roomUi: LTS.RoomUi | null = null;   // 6-10b: ホストの部屋画面コンポーネント（#room）。openHost で作成、disposeHost で破棄。
   var lastReadyRemaining: number | null | undefined = undefined;  // 6-10b: 直前の readyStartRemaining（変化時だけ render する）
+  var hostReadyMsgShown: boolean = false;  // 6-11a-fix2: 「ゲストの準備を待っています」メッセージ表示中フラグ（showMessage の連打防止）
   var guestLobby: LTS.NetGuestLobby | null = null; // ゲスト側ロビー（参加中〜試合引き渡しまで非 null）
   var guestControl: string = 'arrows';               // ゲスト側の操作タイプ（arrows / swipe / dpad 等）
   var guestTaken: boolean = false;                   // takeMatch 後の無限リトライ防止フラグ
   var guestPanelOpen: boolean = false;               // ゲストパネル表示中か
+  var guestAutoCloseAt: number | null = null;        // ゲスト結果画面の自動閉じ予定時刻(ms)。null ならタイマー未設定
+  var guestAutoCloseShown: number | null = null;     // ゲスト結果画面に最後に表示した残り秒(秒)。重複表示防止用
+  var guestReadyIdAtTake: string | null = null;      // ゲストの試合開始時点の readyCheckId。新しい readyCheck の検出に使う。
+
+  // ゲスト結果画面の自動閉じタイマーを解除する。冪等（複数回呼んでも安全）。
+  // カウントダウン表示を出していたとき(guestAutoCloseShown !== null)だけ ui.hideMessage() を呼ぶ。
+  function clearGuestAutoClose(): void {
+    if (guestAutoCloseShown !== null) {
+      LTS.ui.hideMessage();
+    }
+    guestAutoCloseAt = null;
+    guestAutoCloseShown = null;
+  }
 
   // 試合表示設定。main.ts 内のローカル型（lts.d.ts にはグローバル型を足さない）。
   type MatchDisplay = {
@@ -77,6 +91,8 @@ LTS.main = (function () {
   // handle で渡された試合を表示設定 d とともに開始する。startGame（ローカル）からのみ呼ばれるが、
   // match/display をこの関数で保持するため、将来のネットワーク経路からも共通して使える。
   function startMatch(handle: LTS.MatchHandle, d: MatchDisplay): void {
+    // 試合開始時に古いメッセージを残さない（ui.ts 側は msgBox 未生成でも例外にならない）
+    LTS.ui.hideMessage();
     // 既存の match があり、かつ handle と別のオブジェクトなら破棄する
     if (match !== null && match !== handle) match.destroy();
 
@@ -514,6 +530,9 @@ LTS.main = (function () {
       disposeGuest();
       return;
     }
+    // 試合開始時点での readyCheckId を保存（undefined は null として扱う）。新しい readyCheck の検出に使う（6-11a-fix）。
+    var readyIdAtTake: string | null | undefined = guestLobby.state().readyCheckId;
+    guestReadyIdAtTake = readyIdAtTake !== undefined ? readyIdAtTake : null;
     // 同じ関数の中で続けて startMatch を呼ぶ（間にフレームを挟まず）。
     var d: MatchDisplay = {
       playerIds: [ids[0]],
@@ -539,6 +558,7 @@ LTS.main = (function () {
   // returnToRoom() が true（status='playing'）なら、同じフレームの tryStartGuestMatch が新しい試合を取得する。
   // false の場合は控室へ戻り、guestLobby を破棄する（rolloverGuestMatch の中で disposeGuest される場合がある）。
   function rolloverGuestMatch(): void {
+    clearGuestAutoClose();  // ロールオーバーで結果画面を抜けるのでタイマーを解除（冪等）
     var gl = guestLobby;
     if (gl === null) return;
     if (match !== null) {
@@ -561,11 +581,13 @@ LTS.main = (function () {
 
   // ゲスト側ロビーを破棄してパネルを閉じる。冪等。
   function disposeGuest(): void {
+    clearGuestAutoClose();  // ゲストロビー破棄時に結果画面タイマーも解除（冪等）
     if (guestLobby !== null) {
       guestLobby.destroy();
       guestLobby = null;
     }
     guestTaken = false;
+    guestReadyIdAtTake = null;  // ゲストロビー破棄時に試合開始時点の readyCheckId もリセット（6-11a-fix）
     if (guestPanelOpen) {
       guestPanelOpen = false;
       LTS.ui.hideGuestPanel();
@@ -630,9 +652,32 @@ LTS.main = (function () {
       LTS.ui.setHostCountdown(hostLobby.startCountdown());
       // 6-10b: 準備確認の残り秒が変わったときだけ部屋画面を再描画する。
       var rem: number | null = hostLobby.readyStartRemaining();
+      var prevReadyRemaining: number | null | undefined = lastReadyRemaining;
       if (rem !== lastReadyRemaining) {
         lastReadyRemaining = rem;
         if (roomUi !== null) roomUi.render(buildHostRoomInput(hostLobby));
+      }
+      // 6-11a-fix2: ホスト側。rem !== null の間は毎フレーム判定し、準備待ち（rem <= C.ROOM_READY_TIMEOUT_SEC - 1 かつ allReady === false）
+      // のときだけ「ゲストの準備を待っています」を表示する。準備確認終了（rem が null に変わる）や allReady === true のときは消す。
+      // hostReadyMsgShown で同じ表示状態の showMessage 連打を防ぐ。
+      if (rem !== null) {
+        var allReady: boolean = hostLobby.readyState().allReady;
+        var wantShow: boolean = rem <= C.ROOM_READY_TIMEOUT_SEC - 1 && allReady === false;
+        if (wantShow) {
+          if (!hostReadyMsgShown) {
+            LTS.ui.showMessage('ゲストの準備を待っています');
+            hostReadyMsgShown = true;
+          }
+        } else if (hostReadyMsgShown) {
+          LTS.ui.hideMessage();
+          hostReadyMsgShown = false;
+        }
+      } else if (prevReadyRemaining != null) {
+        // rem が null に変わった（準備確認が終了） → メッセージを消す
+        if (hostReadyMsgShown) {
+          LTS.ui.hideMessage();
+          hostReadyMsgShown = false;
+        }
       }
       var held = hostLobby.takeSession();
       if (held !== null) {
@@ -648,6 +693,35 @@ LTS.main = (function () {
     if (guestLobby !== null) {
       if (guestTaken && guestLobby.hasNewMatch()) { rolloverGuestMatch(); }
       if (guestLobby !== null) { guestLobby.tick(); tryStartGuestMatch(); }  // ゲストロビーの tick と試合引き渡し
+
+      // ゲストの結果画面を、ホストの準備確認(readyCheck)受信後 RESULT_AUTOCLOSE_SEC 秒で自動的に閉じる
+      // readyCheckId が null でなく、かつ試合開始時の readyCheckId(guestReadyIdAtTake) と異なるときだけ
+      // （新しい readyCheck を受けたときだけ）自動閉じを行う。readyCheckId が undefined は null として扱う（6-11a-fix）。
+      if (
+        guestLobby !== null &&
+        guestTaken &&
+        match !== null &&
+        match.resultShown() &&
+        guestLobby.state().readyCheckId !== null &&
+        (guestLobby.state().readyCheckId !== undefined ? guestLobby.state().readyCheckId : null) !== guestReadyIdAtTake
+      ) {
+        if (guestAutoCloseAt === null) {
+          // loop の now(rAF のタイムスタンプ) を起点にする
+          guestAutoCloseAt = now + C.RESULT_AUTOCLOSE_SEC * 1000;
+        }
+        var remain = Math.ceil((guestAutoCloseAt - now) / 1000);
+        if (remain > 0 && remain !== guestAutoCloseShown) {
+          guestAutoCloseShown = remain;
+          LTS.ui.showMessage(remain + '秒後にゲームを開始します');
+        }
+        if (now >= guestAutoCloseAt) {
+          clearGuestAutoClose();
+          backToLobby();
+        }
+      } else {
+        // 条件を満たさなくなったら(readyCheckId が null、match が null 等)タイマーを解除する
+        clearGuestAutoClose();
+      }
     }
 
     // [ESC] で一時停止/再開をトグル
@@ -719,6 +793,7 @@ LTS.main = (function () {
   // 試合後の控室復帰。ホストのオンライン試合（match!==null かつ hostLobby!==null）のときは
   // 部屋を維持して returnToRoom する。それ以外は従来どおり stop() 経由で破棄して控室へ戻る。
   function backToLobby(): void {
+    clearGuestAutoClose();  // 結果画面を手動で閉じた場合もタイマーを解除（冪等）
     if (hostLobby !== null && match !== null) {
       running = false;
       paused = false;
@@ -772,6 +847,7 @@ LTS.main = (function () {
   // 控室へ戻った時などにループを停止する
   function stop(): void {
     running = false;
+    clearGuestAutoClose();  // ループ停止時にゲスト結果画面のタイマーも解除（冪等）
     if (match) match.destroy();
     match = null;
     display = null;

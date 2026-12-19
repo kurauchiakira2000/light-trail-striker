@@ -157,6 +157,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     ROOM_MAX_PLAYERS: number;                       // 部屋: 最大参加人数
     ROOM_COLOR_COUNT: number;                       // ネオンカラーの数
     MATCH_ID_LEN: number;                           // 試合IDの長さ(英数小文字)
+    RESULT_AUTOCLOSE_SEC: number;                   // ゲストの結果画面を、ホストの準備確認を受けてから自動で閉じるまでの秒数(秒)
     DEBUG: { enabled: boolean; AI: boolean; TURN: boolean; TRAIL: boolean; EVAL: boolean; RENDER: boolean };
     dlog(category: string, ...args: any[]): void; // TODO(type): config.dlog の引数型
   }
@@ -364,6 +365,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     hideLinkNotice(): void;
     clearNotices(): void;
     showMessage(text: string): void;
+    hideMessage(): void;
     // ホスト控室パネル（段階5-10b-3-3c：UI 表示のみ。ロジックは持たない）
     showHostPanel(): void;
     hideHostPanel(): void;

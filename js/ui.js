@@ -513,6 +513,18 @@ LTS.ui = (function () {
             }
         }, 4000);
     }
+    // 開始時の名前検証メッセージを非表示にする。DOM 未生成なら何もしない（例外なし・冪等）。
+    // ensureDom は呼ばない。msgBoxTimer があれば破棄し、msgBox があれば hidden を付けて textContent を空にする。
+    function hideMessage() {
+        if (msgBoxTimer !== null) {
+            clearTimeout(msgBoxTimer);
+            msgBoxTimer = null;
+        }
+        if (msgBox) {
+            msgBox.classList.add('hidden');
+            msgBox.textContent = '';
+        }
+    }
     /* ---------------- ホスト控室パネル：エラー文言 ---------------- */
     // netlobby.ts / peerlink.ts が出しうる error 文字列に対応する表示文言（ui.ts 内非公開関数）
     function hostErrorText(code) {
@@ -791,6 +803,7 @@ LTS.ui = (function () {
         hideLinkNotice: hideLinkNotice,
         clearNotices: clearNotices,
         showMessage: showMessage,
+        hideMessage: hideMessage,
         setRetryVisible: setRetryVisible,
         /* ホスト控室パネル（段階5-10b-3-3c） */
         showHostPanel: showHostPanel,
