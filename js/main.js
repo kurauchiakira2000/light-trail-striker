@@ -32,6 +32,10 @@ LTS.main = (function () {
     var hostSwappedTimer = null; // 6-11b-2b: ホスト swapped 通知の遅延再描画タイマー ID
     var guestKickedExit = false; // 6-11b-2b: ゲストがキックされ控室へ戻るべき（onChange 内での破棄を避け loop で実行）
     var guestKickedAt = null; // 6-11b-2b-fix: kicked を最初に検出した時刻(ms)。null なら未検出。3 秒経過後に控室へ戻す
+    var guestRejectShown = false; // 段階6-11b-3: ゲスト参加拒否のダイアログを1回出したか（joinGuest / disposeGuest で戻す）
+    var guestCodeFails = 0; // 段階6-11b-3: ルームコード連続失敗回数（コード誤り系のみカウント、他でリセット）
+    var guestCodeLockUntil = 0; // 段階6-11b-3: ルームコード入力待機の解除時刻(ms)。joinGuest の時刻比較だけで解除される
+    var guestLockTimer = null; // 段階6-11b-3: 待機関連タイマー ID（disposeGuest で解放。設定は現ステップでは行わない）
     // ゲスト結果画面の自動閉じタイマーを解除する。冪等（複数回呼んでも安全）。
     // カウントダウン表示を出していたとき(guestAutoCloseShown !== null)だけ ui.hideMessage() を呼ぶ。
     function clearGuestAutoClose() {
@@ -597,8 +601,15 @@ LTS.main = (function () {
     function joinGuest(roomCode, name, control) {
         if (!guestPanelOpen)
             return; // パネルが閉じていれば参加しない
+        // 段階6-11b-3: ルームコード連続失敗による入力待機中は参加を受け付けない（ロビーは作らない）
+        if (performance.now() < guestCodeLockUntil) {
+            var remain = Math.ceil((guestCodeLockUntil - performance.now()) / 1000);
+            LTS.ui.showMessage('しばらくお待ちください(あと' + remain + '秒)');
+            return;
+        }
         if (match !== null)
             return; // 試合中は参加しない
+        guestRejectShown = false; // 段階6-11b-3: 新しい参加試行なので拒否ダイアログ表示フラグを戻す
         if (guestLobby !== null) {
             var st = guestLobby.state();
             if (st.status === 'connecting' || st.status === 'joining' || st.status === 'waiting' || st.status === 'playing') {
@@ -654,6 +665,8 @@ LTS.main = (function () {
         }
         if (s.status === 'waiting' || s.status === 'playing') {
             if (s.ownName !== null) {
+                // 段階6-11b-3: 参加成立したのでルームコード失敗カウントをリセットする
+                guestCodeFails = 0;
                 // 参加成立：部屋画面コンポーネントを作成（1回だけ）し、試合中でなければ画面を切り替えて初回描画する
                 if (roomUi === null) {
                     roomUi = LTS.roomui.create({
@@ -704,6 +717,45 @@ LTS.main = (function () {
                 guestKickedExit = true;
             }
             else {
+                // 段階6-11b-3: 拒否理由に応じたダイアログを1回だけ出す（status==='failed' かつ kicked でない場合のみ。guestRejectShown===true のときは2回目以降は出さない）
+                if (s.status === 'failed' && guestRejectShown === false) {
+                    var err = s.error;
+                    var msg = null;
+                    if (err === 'full') {
+                        msg = 'ルームは満席です。';
+                    }
+                    else if (err === 'peer-unavailable' || err === 'closed') {
+                        msg = 'ルームが見つかりません。ルームコードを確認してください。';
+                    }
+                    else if (err === 'version') {
+                        msg = 'ゲームのバージョンが異なるため参加できません。';
+                    }
+                    else if (err === 'duplicate') {
+                        msg = '同じ名前のユーザーが既に参加しています。';
+                    }
+                    if (msg !== null) {
+                        LTS.ui.showDialog({
+                            message: msg,
+                            buttons: [{ label: 'OK', primary: true }],
+                            onChoose: function () { }
+                        });
+                        guestRejectShown = true;
+                    }
+                }
+                // 段階6-11b-3: ルームコード失敗カウント。コード自体の誤り('peer-unavailable' / 'closed' / 'invalid-room')だけをカウントし、
+                // その他の失敗（満席・バージョン違い・重複名など）では 0 に戻す。
+                if (s.error === 'peer-unavailable' || s.error === 'closed' || s.error === 'invalid-room') {
+                    guestCodeFails = guestCodeFails + 1;
+                }
+                else {
+                    guestCodeFails = 0;
+                }
+                if (guestCodeFails >= C.ROOM_CODE_FAIL_MAX) {
+                    // 段階6-11b-3: 失敗上限に達したら入力を ROOM_CODE_LOCK_SEC 秒間待機させる。カウントはリセットし、ロックは joinGuest の時刻比較でのみ解除する。
+                    guestCodeLockUntil = performance.now() + C.ROOM_CODE_LOCK_SEC * 1000;
+                    guestCodeFails = 0;
+                    LTS.ui.showMessage('部屋コードの入力を' + C.ROOM_CODE_LOCK_SEC + '秒間受け付けません');
+                }
                 if (roomUi !== null) {
                     roomUi.destroy();
                     roomUi = null;
@@ -807,6 +859,13 @@ LTS.main = (function () {
         }
         guestKickedExit = false;
         guestKickedAt = null;
+        // 段階6-11b-3: 拒否ダイアログ表示フラグを戻す（次回の参加試行で再表示できるように）。ロック解除は joinGuest の時刻比較のみで行うため、
+        // guestCodeFails / guestCodeLockUntil はここで戻さない（部屋を閉じてもロックを維持する）。
+        guestRejectShown = false;
+        if (guestLockTimer !== null) {
+            clearTimeout(guestLockTimer);
+            guestLockTimer = null;
+        }
         // roomUi はホストと共有。ホスト側ロビーがない（ホストの部屋画面を開いていない）ときだけ破棄する。
         if (hostLobby === null && roomUi !== null) {
             roomUi.destroy();
