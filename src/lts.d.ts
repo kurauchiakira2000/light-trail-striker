@@ -154,6 +154,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     ROOM_CODE_FAIL_MAX: number;                     // ゲスト: ルームコード連続失敗の待機開始回数
     ROOM_CODE_LOCK_SEC: number;                     // ゲスト: ルームコード入力待機時間(秒)
     ROOM_SWAPPED_NOTICE_SEC: number;                // 部屋: 色強制入れ替え通知の表示時間(秒)
+    ROOM_KICKED_NOTICE_SEC: number;                 // ゲスト: キックされたゲストが部屋画面で通知を見てから控室へ戻るまでの秒数(秒)。起点は kicked を最初に検出した時刻
     ROOM_MAX_PLAYERS: number;                       // 部屋: 最大参加人数
     ROOM_COLOR_COUNT: number;                       // ネオンカラーの数
     MATCH_ID_LEN: number;                           // 試合IDの長さ(英数小文字)

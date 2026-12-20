@@ -147,6 +147,7 @@ LTS.config = (function () {
     var ROOM_CODE_FAIL_MAX = 5; // ゲスト: ルームコードの連続失敗がこの回数に達したら入力を待機させる
     var ROOM_CODE_LOCK_SEC = 30; // ゲスト: 上記の待機時間(秒)
     var ROOM_SWAPPED_NOTICE_SEC = 3; // 部屋: 色を強制的に入れ替えられたときの通知の表示時間(秒)
+    var ROOM_KICKED_NOTICE_SEC = 3; // ゲスト: キックされたゲストが部屋画面で通知を見てから控室へ戻るまでの秒数(秒)。起点は kicked を最初に検出した時刻
     var ROOM_MAX_PLAYERS = 6; // 部屋: ホストのローカルプレイヤーとゲストを合わせた最大人数
     var ROOM_COLOR_COUNT = 6; // ネオンカラーの数
     var MATCH_ID_LEN = 16; // 試合IDの長さ(英数小文字)
@@ -241,6 +242,7 @@ LTS.config = (function () {
         ROOM_CODE_FAIL_MAX: ROOM_CODE_FAIL_MAX,
         ROOM_CODE_LOCK_SEC: ROOM_CODE_LOCK_SEC,
         ROOM_SWAPPED_NOTICE_SEC: ROOM_SWAPPED_NOTICE_SEC,
+        ROOM_KICKED_NOTICE_SEC: ROOM_KICKED_NOTICE_SEC,
         ROOM_MAX_PLAYERS: ROOM_MAX_PLAYERS,
         ROOM_COLOR_COUNT: ROOM_COLOR_COUNT,
         MATCH_ID_LEN: MATCH_ID_LEN,

@@ -25,6 +25,13 @@ LTS.main = (function () {
     var guestAutoCloseShown = null; // ゲスト結果画面に最後に表示した残り秒(秒)。重複表示防止用
     var guestReadyIdAtTake = null; // ゲストの試合開始時点の readyCheckId。新しい readyCheck の検出に使う。
     var guestInitialControlSent = false; // 参加成立後に guestLobby.setOwn({control: guestControl}) を1回送ったか
+    var guestSwappedUntil = 0; // 6-11b-2b: ゲストの room.swapped 通知を掲出し続ける終了時刻(ms)
+    var guestLastRoomRef = null; // 6-11b-2b: 最後に swapped 判定した room 参照（同一 room の重複通知防止）
+    var guestSwappedTimer = null; // 6-11b-2b: ゲスト swapped 通知の遅延再描画タイマー ID
+    var hostSwappedUntil = 0; // 6-11b-2b: ホストの swapped 通知を掲出し続ける終了時刻(ms)
+    var hostSwappedTimer = null; // 6-11b-2b: ホスト swapped 通知の遅延再描画タイマー ID
+    var guestKickedExit = false; // 6-11b-2b: ゲストがキックされ控室へ戻るべき（onChange 内での破棄を避け loop で実行）
+    var guestKickedAt = null; // 6-11b-2b-fix: kicked を最初に検出した時刻(ms)。null なら未検出。3 秒経過後に控室へ戻す
     // ゲスト結果画面の自動閉じタイマーを解除する。冪等（複数回呼んでも安全）。
     // カウントダウン表示を出していたとき(guestAutoCloseShown !== null)だけ ui.hideMessage() を呼ぶ。
     function clearGuestAutoClose() {
@@ -236,7 +243,7 @@ LTS.main = (function () {
             pingMs: pingMs,
             pendingJoin: false,
             kicked: false,
-            swapped: false,
+            swapped: performance.now() < hostSwappedUntil, // 6-11b-2b: ゲストからの色要求でホスト色が強制交換された通知（期間中だけ true）
             busy: busy,
             readyRemainingSec: lobby.readyStartRemaining()
         };
@@ -277,7 +284,7 @@ LTS.main = (function () {
             pingMs: pingMs,
             pendingJoin: state.pendingJoin === true,
             kicked: state.kicked === true,
-            swapped: false, // TODO(6-11b-2): ホストからの room.swapped を反映する
+            swapped: performance.now() < guestSwappedUntil, // 6-11b-2b: ホストからの room.swapped 通知（guestSwappedUntil 期間中だけ true）
             busy: false,
             readyRemainingSec: null
         };
@@ -309,6 +316,20 @@ LTS.main = (function () {
                 // 6-10b: 部屋画面を再描画する（ui.updateHostPanel は呼ばない。旧 hostPanel の DOM は削除せず呼ばなくなるだけ）
                 if (hostLobby === null)
                     return;
+                // 6-11b-2b: ゲストの色要求でホスト色が強制交換されたら、ROOM_SWAPPED_NOTICE_SEC 秒間通知を掲出する。
+                // takeSwapped は onChange からのみ呼び出し、1回だけ true を返す（取りこぼし防止）。
+                if (hostLobby !== null && hostLobby.takeSwapped()) {
+                    if (hostSwappedTimer !== null) {
+                        clearTimeout(hostSwappedTimer);
+                        hostSwappedTimer = null;
+                    }
+                    hostSwappedUntil = performance.now() + C.ROOM_SWAPPED_NOTICE_SEC * 1000;
+                    hostSwappedTimer = setTimeout(function () {
+                        if (hostLobby !== null && roomUi !== null && match === null) {
+                            roomUi.render(buildHostRoomInput(hostLobby));
+                        }
+                    }, C.ROOM_SWAPPED_NOTICE_SEC * 1000 + 50);
+                }
                 if (roomUi !== null)
                     roomUi.render(buildHostRoomInput(hostLobby));
             },
@@ -540,6 +561,11 @@ LTS.main = (function () {
         hostLobby.destroy();
         hostLobby = null;
         hostPendingDisplay = null;
+        hostSwappedUntil = 0;
+        if (hostSwappedTimer !== null) {
+            clearTimeout(hostSwappedTimer);
+            hostSwappedTimer = null;
+        }
         // 6-10b: 部屋画面コンポーネントを破棄し、画面を控室に戻す（冪等）。
         if (roomUi !== null) {
             roomUi.destroy();
@@ -584,6 +610,7 @@ LTS.main = (function () {
         guestControl = control;
         guestTaken = false;
         guestInitialControlSent = false; // 参加成立後に guestLobby.setOwn({control: guestControl}) を1回送るフラグ
+        guestKickedAt = null; // 6-11b-2b-fix: 新しい参加時には kicked 検出時刻をリセット
         var created = LTS.netlobby.createGuestLobby({
             roomCode: roomCode,
             name: name,
@@ -603,6 +630,28 @@ LTS.main = (function () {
     function onGuestStateChanged(s) {
         if (guestLobby === null)
             return; // ガード（未参加時は何もしない）
+        // 6-11b-2b-fix: kicked を最初に検出した時刻を記録する（failed 遷移より前でも検出可。起点は最初の検出時刻）
+        if (s.kicked === true && guestKickedAt === null) {
+            guestKickedAt = performance.now();
+        }
+        // 6-11b-2b: 新しい room メッセージを受信し、かつ room.swapped === true なら、
+        // ROOM_SWAPPED_NOTICE_SEC 秒間 swapped 通知を掲出する（room 参照が変わったときだけ判定し重複を防ぐ）
+        var room = s.room;
+        if (room !== null && room !== undefined && room !== guestLastRoomRef) {
+            guestLastRoomRef = room;
+            if (room.swapped === true) {
+                if (guestSwappedTimer !== null) {
+                    clearTimeout(guestSwappedTimer);
+                    guestSwappedTimer = null;
+                }
+                guestSwappedUntil = performance.now() + C.ROOM_SWAPPED_NOTICE_SEC * 1000;
+                guestSwappedTimer = setTimeout(function () {
+                    if (guestLobby !== null && roomUi !== null && match === null) {
+                        roomUi.render(buildGuestRoomInput(guestLobby));
+                    }
+                }, C.ROOM_SWAPPED_NOTICE_SEC * 1000 + 50);
+            }
+        }
         if (s.status === 'waiting' || s.status === 'playing') {
             if (s.ownName !== null) {
                 // 参加成立：部屋画面コンポーネントを作成（1回だけ）し、試合中でなければ画面を切り替えて初回描画する
@@ -620,7 +669,8 @@ LTS.main = (function () {
                         },
                         onLeave: function () { closeGuest(); },
                         onCancelRequest: function () {
-                            // ゲストでは使わない（6-11b-2 で配線）
+                            // 接続を閉じて控室へ戻る（6-11b-2b）
+                            closeGuest();
                         },
                         onConfirm: function () {
                             // ゲストでは使わない（6-11b-2 で配線）
@@ -649,11 +699,17 @@ LTS.main = (function () {
             }
         }
         else if (s.status === 'failed' || s.status === 'closed') {
-            if (roomUi !== null) {
-                roomUi.destroy();
-                roomUi = null;
+            if (s.kicked === true && s.status === 'failed') {
+                // 6-11b-2b: ホストにより退出させられた。旧パネルに戻さずメッセージは出さず（loop 側で3秒後に表示）、loop 側で控室へ戻す。
+                guestKickedExit = true;
             }
-            hideRoomScreen();
+            else {
+                if (roomUi !== null) {
+                    roomUi.destroy();
+                    roomUi = null;
+                }
+                hideRoomScreen();
+            }
         }
         // 'connecting' / 'joining' は何もしない（旧 guestPanel が表示されたまま）
     }
@@ -743,6 +799,14 @@ LTS.main = (function () {
         guestTaken = false;
         guestInitialControlSent = false; // 参加直後の初期操作タイプ送信フラグを戻す
         guestReadyIdAtTake = null; // ゲストロビー破棄時に試合開始時点の readyCheckId もリセット（6-11a-fix）
+        guestSwappedUntil = 0;
+        guestLastRoomRef = null;
+        if (guestSwappedTimer !== null) {
+            clearTimeout(guestSwappedTimer);
+            guestSwappedTimer = null;
+        }
+        guestKickedExit = false;
+        guestKickedAt = null;
         // roomUi はホストと共有。ホスト側ロビーがない（ホストの部屋画面を開いていない）ときだけ破棄する。
         if (hostLobby === null && roomUi !== null) {
             roomUi.destroy();
@@ -874,41 +938,66 @@ LTS.main = (function () {
             // beginHostMatch の中で disposeHost される場合があるので、以降で hostLobby を参照しない
         }
         if (guestLobby !== null) {
-            if (guestTaken && guestLobby.hasNewMatch()) {
-                rolloverGuestMatch();
-            }
-            if (guestLobby !== null) {
-                guestLobby.tick();
-                tryStartGuestMatch();
-            } // ゲストロビーの tick と試合引き渡し
-            // ゲストの結果画面を、ホストの準備確認(readyCheck)受信後 RESULT_AUTOCLOSE_SEC 秒で自動的に閉じる
-            // readyCheckId が null でなく、かつ試合開始時の readyCheckId(guestReadyIdAtTake) と異なるときだけ
-            // （新しい readyCheck を受けたときだけ）自動閉じを行う。readyCheckId が undefined は null として扱う（6-11a-fix）。
-            if (guestLobby !== null &&
-                guestTaken &&
-                match !== null &&
-                match.resultShown() &&
-                guestLobby.state().readyCheckId !== null &&
-                (guestLobby.state().readyCheckId !== undefined ? guestLobby.state().readyCheckId : null) !== guestReadyIdAtTake) {
-                if (guestAutoCloseAt === null) {
-                    // loop の now(rAF のタイムスタンプ) を起点にする
-                    guestAutoCloseAt = now + C.RESULT_AUTOCLOSE_SEC * 1000;
+            if (guestKickedExit) {
+                // 6-11b-2b-fix: kicked 検出から ROOM_KICKED_NOTICE_SEC 秒経過するまで控室復帰を保留する。
+                // それまでは tick など既存処理を続ける（failed 後は guestLobby.tick() は早期returnするため例外は出ない）。
+                if (guestKickedAt !== null && performance.now() - guestKickedAt >= C.ROOM_KICKED_NOTICE_SEC * 1000) {
+                    // 6-11b-2b: ゲストがキックされた。onChange コールバック内でのロビー破棄を避け、
+                    // ここで stop()/disposeGuest() を実行して控室へ戻す。
+                    guestKickedExit = false;
+                    if (match !== null) {
+                        stop(); // match を破棄し disposeGuest/disposeHost も行う（guestKickedExit も false に戻す）
+                        LTS.ui.showLobby();
+                    }
+                    else {
+                        disposeGuest(); // guestLobby / roomUi / ゲストパネルを破棄し控室へ戻す
+                    }
+                    LTS.ui.showMessage('ホストにより退出させられました');
                 }
-                var remain = Math.ceil((guestAutoCloseAt - now) / 1000);
-                if (remain > 0 && remain !== guestAutoCloseShown) {
-                    guestAutoCloseShown = remain;
-                    LTS.ui.showMessage(remain + '秒後にゲームを開始します');
-                }
-                if (now >= guestAutoCloseAt) {
-                    clearGuestAutoClose();
-                    backToLobby();
+                else {
+                    if (guestLobby !== null) {
+                        guestLobby.tick();
+                        tryStartGuestMatch();
+                    }
                 }
             }
             else {
-                // 条件を満たさなくなったら(readyCheckId が null、match が null 等)タイマーを解除する
-                clearGuestAutoClose();
-            }
-        }
+                if (guestTaken && guestLobby.hasNewMatch()) {
+                    rolloverGuestMatch();
+                }
+                if (guestLobby !== null) {
+                    guestLobby.tick();
+                    tryStartGuestMatch();
+                } // ゲストロビーの tick と試合引き渡し
+                // ゲストの結果画面を、ホストの準備確認(readyCheck)受信後 RESULT_AUTOCLOSE_SEC 秒で自動的に閉じる
+                // readyCheckId が null でなく、かつ試合開始時の readyCheckId(guestReadyIdAtTake) と異なるときだけ
+                // （新しい readyCheck を受けたときだけ）自動閉じを行う。readyCheckId が undefined は null として扱う（6-11a-fix）。
+                if (guestLobby !== null &&
+                    guestTaken &&
+                    match !== null &&
+                    match.resultShown() &&
+                    guestLobby.state().readyCheckId !== null &&
+                    (guestLobby.state().readyCheckId !== undefined ? guestLobby.state().readyCheckId : null) !== guestReadyIdAtTake) {
+                    if (guestAutoCloseAt === null) {
+                        // loop の now(rAF のタイムスタンプ) を起点にする
+                        guestAutoCloseAt = now + C.RESULT_AUTOCLOSE_SEC * 1000;
+                    }
+                    var remain = Math.ceil((guestAutoCloseAt - now) / 1000);
+                    if (remain > 0 && remain !== guestAutoCloseShown) {
+                        guestAutoCloseShown = remain;
+                        LTS.ui.showMessage(remain + '秒後にゲームを開始します');
+                    }
+                    if (now >= guestAutoCloseAt) {
+                        clearGuestAutoClose();
+                        backToLobby();
+                    }
+                }
+                else {
+                    // 条件を満たさなくなったら(readyCheckId が null、match が null 等)タイマーを解除する
+                    clearGuestAutoClose();
+                }
+            } // guestKickedExit の else ブロックを閉じる
+        } // guestLobby !== null ブロックを閉じる
         // [ESC] で一時停止/再開をトグル
         if (running && match && match.canPause && LTS.input && typeof LTS.input.samplePause === 'function') {
             if (LTS.input.samplePause()) {
