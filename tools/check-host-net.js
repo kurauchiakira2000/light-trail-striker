@@ -640,6 +640,65 @@ function nextSample(env, delta, ci) {
     lCheck(host.state.players[1].kicked !== true, 'L-3 players[1].kicked!==true');
     lCheck(host.state.players[2].kicked !== true, 'L-3 players[2].kicked!==true');
   })();
+  // L-4: 開始時キック → 生存ゲストの client に kick イベント(id:1) が1件届く
+  (function () {
+    var l4Checks = 0;
+    function l4Check(cond, msg) { check(cond, msg); l4Checks++; }
+
+    LTS.rng.setSource(mulberry32(304));
+    var settings = lMakeSettings();
+    var hub = LTS.transport.createLoopbackHub();
+    var clk = { v: 0 };
+    var conns = [];
+    var peers = [];
+    var specs = [ { yourIds: [1], kickedAtStart: true }, { yourIds: [2] } ];
+    for (var pi = 0; pi < specs.length; pi++) {
+      var spec = specs[pi];
+      var conn = hub.connect();
+      conns.push(conn);
+      peers.push({
+        peerId: conn.peerId,
+        yourIds: spec.yourIds.slice(),
+        syncEveryFrame: false,
+        ackRequired: true,
+        remoteControl: false,
+        kickedAtStart: spec.kickedAtStart === true
+      });
+    }
+    var kickEvents = [];
+    var client = LTS.client.create({
+      transport: conns[1].transport,
+      sendAck: true,
+      extrapolate: false,
+      onEvent: function (ev, frame) {
+        if (ev.type === 'kick') { kickEvents.push({ id: ev.id, frame: frame }); }
+      }
+    });
+    client.yourIds = [2];
+    var host = LTS.host.create({
+      transport: hub.host,
+      settings: settings,
+      peers: peers,
+      syncMode: 'grace',
+      graceCycles: 100,
+      now: function () { return clk.v; }
+    });
+    hub.pump();  // init を届ける（client も init を受け取る）
+
+    // playing になるまで進める
+    var safety = 0;
+    while (host.state.phase !== 'playing' && safety < 500) { host.tick(); hub.pump(); safety++; }
+    l4Check(host.state.phase === 'playing', 'L-4 phase===playing (実際=' + host.state.phase + ')');
+
+    // さらに 40 tick 進める（playing 中の非終了 sync 配送を観測）
+    var t = 0;
+    while (t < 40 && !host.state.ended) { host.tick(); hub.pump(); t++; }
+
+    l4Check(kickEvents.length === 1, 'L-4 生存ゲスト client に kick イベント 1件 (実際=' + kickEvents.length + '件)');
+    l4Check(kickEvents.length === 1 && kickEvents[0].id === 1, 'L-4 kick イベント id===1 (実際=' + JSON.stringify(kickEvents) + ')');
+
+    l4Check(l4Checks > 0, 'L-4 開始時キック(客側イベント) グループ 空振り防止');
+  })();
 
   lCheck(lChecks > 0, 'L 開始時キック グループ 空振り防止');
 }
