@@ -100,6 +100,11 @@ LTS.netlobby = (function () {
     var startAt: number = 0; // 5-11d-3: 開始予定時刻(ms)＝now() + noticeSec*1000
     var notifiedPeers: { [peerId: number]: boolean } = {}; // 5-11d-3: startNotice を送信済みのゲスト peerId
     var heldSession: LTS.NetHostSession | null = null; // 5-11d-3: 予告から launch され、まだ takeSession されていない session
+    // 段階6-13: 直前/現在の試合ID（launch で決定。destroy で null。returnToRoom 後は次の launch まで保持される）。
+    var currentMatchId: string | null = null;
+    // 段階6-13: 試合中の NetHostSession 参照（launch で代入。returnToRoom 後は次の launch まで保持され、
+    // buildLastMatchRecord() で戦績を組み立て可能。destroy で null）。
+    var lastSession: LTS.NetHostSession | null = null;
     // 段階6-5c: 準備確認つき開始で保持した設定（null ＝ 準備確認中でない）
     var readySettings: any | null = null;
     // 段階6-5c: 準備確認の期限(ms)
@@ -1299,6 +1304,8 @@ LTS.netlobby = (function () {
     // 段階6-5c: kickedPeerIds に含まれるゲストは kickedAtStart: true で netsession に渡す
     function launch(settings: any, kickedPeerIds?: number[]): LTS.NetHostSession | null {
       // 実行開始
+      // 段階6-13: 試合IDを決定（準備確認の matchId 優先、それ以外は新規生成）
+      currentMatchId = readyMatchId !== null ? readyMatchId : LTS.netutil.makeMatchId(random);
       // status==='open' 中の error は直前の start 条件エラーの表示用。
       // 実行に進めば古くなるため null に戻す（status==='failed' の error は消さない）。
       error = null;
@@ -1457,6 +1464,8 @@ LTS.netlobby = (function () {
       try {
         // peerT は status==='open' のとき onLinkOpen で設定済みのため非 null
         sess = LTS.netsession.createHost(nsOpts);
+        // 段階6-13: 試合中の session 参照を保持（buildLastMatchRecord で state を参照するため）
+        lastSession = sess;
         // onEvent/onKick は createHostLobby の opts から受け取り、netsession.createHost へそのまま渡す（5-10b-3-3d-1）
         status = 'playing';
         roundsPlayed = roundsPlayed + 1;  // 試合を 1 回開始
@@ -1546,8 +1555,8 @@ LTS.netlobby = (function () {
             // 全員 ready：そのまま開始する
             var s = readySettings;
             readySettings = null;
-            readyMatchId = null;
             var sess = launch(s);
+            readyMatchId = null;
             if (sess !== null) { heldSession = sess; }
             return;
           }
@@ -1569,8 +1578,8 @@ LTS.netlobby = (function () {
             }
             var s2 = readySettings;
             readySettings = null;
-            readyMatchId = null;
             var sess2 = launch(s2, kickedIds);
+            readyMatchId = null;
             if (sess2 !== null) { heldSession = sess2; }
             return;
           }
@@ -1766,6 +1775,8 @@ LTS.netlobby = (function () {
       // 切断済みゲストを guests から除外する。session / host 自体の破棄は呼び出し側（match/main）が行う。
       returnToRoom: function (): boolean {
         if (status !== 'playing') { return false; }
+        // 段階6-13: 試合終了後も lastSession を保持し、次の launch で上書きされるまで
+        // buildLastMatchRecord() で戦績を組み立てられる（currentMatchId も保持する）。destroy で null。
         // 段階6-4d-2b: pendingMode===true では launch で lock しないため、ここでも unlock しない（join.reopen()/tick() は従来どおり）。
         if (!pendingMode && peerT) { peerT.unlock(); }
         if (join) { join.reopen(); }
@@ -1906,6 +1917,43 @@ LTS.netlobby = (function () {
       // 段階6-10d: ホスト自身の操作タイプ/colorIdx を部屋画面から変更する。
       setHostOwn: setHostOwn,
       takeSwapped: takeSwapped,
+      // 段階6-13: 直前/現在の試合ID（launch で決定、destroy で null。returnToRoom 後は次の launch まで保持される。destroyed でも例外なし。）
+      lastMatchId: function (): string | null {
+        return currentMatchId;
+      },
+      // 段階6-13: 直前/現在の試合の戦績記録を組み立てる（サーバ加算はトラックB4。ここでは組み立てのみ）。
+      // 試合中（session.state.ended === true）でない場合は null。毎回新しいオブジェクトを返し、外部書き換えの影響を受けない。
+      buildLastMatchRecord: function (): LTS.MatchRecord | null {
+        try {
+          var sess2 = lastSession;
+          if (sess2 === null) { return null; }
+          var state = sess2.state;
+          if (!state || state.ended !== true) { return null; }
+          var players = state.players;
+          var inputs: LTS.MatchRecordPlayerInput[] = [];
+          var i = 0;
+          while (i < players.length) {
+            var p = players[i];
+            inputs.push({
+              id: p.id,
+              name: p.name,
+              isHuman: p.isHuman === true,
+              isGuestAccount: /^ゲスト[0-9]+$/.test(p.name),
+              kicked: p.kicked === true
+            });
+            i = i + 1;
+          }
+          var input: LTS.MatchRecordInput = {
+            matchId: currentMatchId !== null ? currentMatchId : '',
+            aborted: state.aborted === true,
+            winnerId: state.winner ? state.winner.id : null,
+            players: inputs
+          };
+          return LTS.netutil.buildMatchRecord(input);
+        } catch (e) {
+          return null;
+        }
+      },
       roundsPlayed: function (): number {
         return roundsPlayed;
       },
@@ -1925,6 +1973,9 @@ LTS.netlobby = (function () {
         keepAliveSent = {};
         // 段階6-5b: 準備確認もリセットする
         readyMatchId = null;
+        // 段階6-13: 試合IDとセッション参照をリセットする
+        currentMatchId = null;
+        lastSession = null;
         // 段階6-5c: 準備確認つき開始の状態もリセットする
         readySettings = null;
         readyDeadline = 0;

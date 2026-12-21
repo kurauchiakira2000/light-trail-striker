@@ -10692,6 +10692,604 @@ countGroup('HC-7 準備確認中 / starting の cpu 変更は false', function (
   }
 });
 
+// ============================================================
+// MR- 段階6-13 試合IDと戦績記録（ホスト側ロビー読み取り API）
+// ============================================================
+
+// node 環境では input.js が読み込まれないため、human プレイヤーの入力用にスタブを設定する。
+// RNG も固定して試合挙動を決定的にする。
+LTS.rng.setSource(mulberry32(1));
+LTS.input = { sample: function (id, control) { return { dir: 0, turn: 0 }; } };
+
+// 試合を終了まで tick させる（ended になるか maxLoops で打ち切り）。
+// 戻り値: { ended: boolean, loops: number }
+function tickToEnded(sess, guests, clk, maxLoops) {
+  var loops = 0;
+  var ended = false;
+  while (loops < maxLoops && !sess.state.ended) {
+    pump();
+    sess.tick();
+    pump();
+    var g = 0;
+    while (g < guests.length) {
+      if (guests[g].session) { guests[g].session.tick(); }
+      g = g + 1;
+    }
+    pump();
+    clk.v = clk.v + 33;
+    if (sess.state.ended) { ended = true; break; }
+    loops = loops + 1;
+  }
+  return { ended: ended, loops: loops };
+}
+
+countGroup('MR-1 準備確認経由の開始', function () {
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  var steps = stepJoinPhase(lobby, [g0], clk, 200);
+  check(g0.results.length === 1 && g0.results[0].ok === true, 'MR-1 ゲスト join 成功 (steps=' + steps + ')');
+  check(lobby.state().guests.length === 1, 'MR-1 guests 1件');
+  check(lobby.confirm() === true, 'MR-1 confirm → true');
+  var settings = { count: 2, showPersonality: false, players: [
+    { name: 'ホスト', colorIdx: 0, control: 'arrows', isHuman: true },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ]};
+  var matchId = lobby.beginReadyCheck();
+  check(matchId !== null, 'MR-1 beginReadyCheck 非 null');
+  check(lobby.readyState().matchId === matchId, 'MR-1 readyState().matchId === 返却値');
+  pump();  // readyCheck をゲストに届ける
+  check(lobby.requestReadyStart(settings) === true, 'MR-1 requestReadyStart → true');
+  check(lobby.state().status === 'starting', 'MR-1 status=starting');
+  // requestReadyStart で ready フラグが false にリセットされるため、ここで改めて ready を送る
+  check(g0.session.notifyReady(matchId) === true, 'MR-1 notifyReady 成功');
+  pump();
+  lobby.tick();
+  pump();
+  var started = false;
+  var loops = 0;
+  var lastStatus = null;
+  while (loops < 1000 && !started) {
+    pump();
+    lobby.tick();
+    if (g0.session) { g0.session.tick(); }
+    pump();
+    clk.v = clk.v + 33;
+    lastStatus = lobby.state().status;
+    if (lobby.state().status === 'playing') { started = true; }
+    loops = loops + 1;
+  }
+  check(started, 'MR-1 試合開始 (loops=' + loops + ' lastStatus=' + String(lastStatus) + ')');
+  var sess = lobby.takeSession();
+  check(sess !== null, 'MR-1 takeSession 非 null');
+  if (sess !== null) {
+    check(lobby.lastMatchId() === matchId, 'MR-1 lastMatchId() === 準備確認 matchId');
+    sess.destroy();
+  }
+  lobby.destroy();
+});
+
+countGroup('MR-1b 準備確認 matchId が lastMatchId に反映される（random 連番）', function () {
+  // random は呼ぶたびに値が変わる連番とする（launch で makeMatchId を再度呼んでも準備確認 ID とは異なる値になる）。
+  LTS.rng.setSource(mulberry32(1));
+  var randN = 0;
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk.v; },
+    random: function () {
+      var v = (randN % 50) / 50;
+      randN = randN + 1;
+      return v;
+    },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  var steps = stepJoinPhase(lobby, [g0], clk, 200);
+  check(g0.results.length === 1 && g0.results[0].ok === true, 'MR-1b ゲスト join 成功');
+  check(lobby.state().guests.length === 1, 'MR-1b guests 1件');
+  check(lobby.confirm() === true, 'MR-1b confirm → true');
+  var midReady = lobby.beginReadyCheck();
+  check(midReady !== null, 'MR-1b beginReadyCheck 非 null');
+  check(lobby.readyState().matchId === midReady, 'MR-1b readyState().matchId === beginReadyCheck 戻り値');
+  var settings = { count: 2, showPersonality: false, players: [
+    { name: 'ホスト', colorIdx: 0, control: 'arrows', isHuman: true },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ]};
+  var sess = lobby.start(settings);
+  check(sess !== null, 'MR-1b start 非 null');
+  if (sess !== null) {
+    var r = tickToEnded(sess, [g0], clk, 30000);
+    check(r.ended, 'MR-1b 試合終了 (loops=' + r.loops + ')');
+    var mid = lobby.lastMatchId();
+    check(mid !== null, 'MR-1b lastMatchId() 非 null');
+    check(mid === midReady, 'MR-1b lastMatchId() === 準備確認 matchId (実際=' + String(mid) + ' 期待=' + String(midReady) + ')');
+    sess.destroy();
+  }
+  check(lobby.returnToRoom() === true, 'MR-1b returnToRoom → true');
+  check(lobby.state().status === 'open', 'MR-1b returnToRoom 後 status=open');
+  // 準備確認を消費せず start() すれば random で新規 ID が生成され、準備確認時の ID とは異なるはず
+  var sess2 = lobby.start(settings);
+  check(sess2 !== null, 'MR-1b 2戦目 start 非 null');
+  if (sess2 !== null) {
+    var mid2 = lobby.lastMatchId();
+    check(mid2 !== null, 'MR-1b 2戦目 lastMatchId() 非 null');
+    check(mid2 !== midReady, 'MR-1b 2戦目 matchId は準備確認時の ID と異なる (mid2=' + String(mid2) + ' midReady=' + String(midReady) + ')');
+    sess2.destroy();
+  }
+  lobby.destroy();
+});
+
+countGroup('MR-2 start() 経由(準備確認なし)', function () {
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  var steps = stepJoinPhase(lobby, [g0], clk, 200);
+  check(g0.results.length === 1 && g0.results[0].ok === true, 'MR-2 ゲスト join 成功');
+  check(lobby.state().guests.length === 1, 'MR-2 guests 1件');
+  check(lobby.confirm() === true, 'MR-2 confirm → true');
+  var settings = { count: 2, showPersonality: false, players: [
+    { name: 'ホスト', colorIdx: 0, control: 'arrows', isHuman: true },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ]};
+  var sess = lobby.start(settings);
+  check(sess !== null, 'MR-2 start 非 null');
+  if (sess !== null) {
+    var mid = lobby.lastMatchId();
+    check(mid !== null, 'MR-2 lastMatchId() 非 null');
+    var re = new RegExp('^[a-z0-9]{' + C.MATCH_ID_LEN + '}$');
+    check(re.test(mid), 'MR-2 lastMatchId 形式 MATCH_ID_LEN=' + C.MATCH_ID_LEN + ' (実際=' + String(mid) + ')');
+    sess.destroy();
+  }
+  lobby.destroy();
+});
+
+countGroup('MR-3 試合中は buildLastMatchRecord() が null', function () {
+  LTS.rng.setSource(mulberry32(1));
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  var steps = stepJoinPhase(lobby, [g0], clk, 200);
+  check(lobby.state().guests.length === 1, 'MR-3 guests 1件');
+  check(lobby.confirm() === true, 'MR-3 confirm → true');
+  var settings = { count: 2, showPersonality: false, players: [
+    { name: 'ホスト', colorIdx: 0, control: 'arrows', isHuman: true },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ]};
+  var sess = lobby.start(settings);
+  check(sess !== null, 'MR-3 start 非 null');
+  if (sess !== null) {
+    var ex = null;
+    var f = 0;
+    while (f < 10) {
+      try { sess.tick(); pump(); clk.v = clk.v + 33; } catch (e) { ex = e; break; }
+      if (g0.session) { g0.session.tick(); }
+      pump();
+      f = f + 1;
+    }
+    check(ex === null, 'MR-3 数フレーム tick 例外なし');
+    check(sess.state.ended !== true, 'MR-3 まだ終了していない');
+    check(lobby.buildLastMatchRecord() === null, 'MR-3 途中 buildLastMatchRecord===null');
+    sess.destroy();
+  }
+  lobby.destroy();
+});
+
+countGroup('MR-4 終了後レコードの検証', function () {
+  LTS.rng.setSource(mulberry32(1));
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  var steps = stepJoinPhase(lobby, [g0], clk, 200);
+  check(lobby.state().guests.length === 1, 'MR-4 guests 1件');
+  check(lobby.confirm() === true, 'MR-4 confirm → true');
+  var settings = { count: 2, showPersonality: false, players: [
+    { name: 'ホスト', colorIdx: 0, control: 'arrows', isHuman: true },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ]};
+  var sess = lobby.start(settings);
+  check(sess !== null, 'MR-4 start 非 null');
+  if (sess !== null) {
+    var mid = lobby.lastMatchId();
+    check(mid !== null, 'MR-4 lastMatchId() 非 null');
+    var r = tickToEnded(sess, [g0], clk, 30000);
+    check(r.ended, 'MR-4 試合終了 (loops=' + r.loops + ')');
+    var expWinnerId = sess.state.winner ? sess.state.winner.id : null;
+    var record = lobby.buildLastMatchRecord();
+    check(record !== null, 'MR-4 record 非 null');
+    if (record !== null) {
+      check(record.matchId === mid, 'MR-4 record.matchId === lastMatchId()');
+      check(record.entries.length === sess.state.players.length, 'MR-4 entries数 === players数 (entries=' + record.entries.length + ' players=' + sess.state.players.length + ')');
+      check(record.winnerId === expWinnerId, 'MR-4 winnerId === state.winner.id (winnerId=' + String(record.winnerId) + ' exp=' + String(expWinnerId) + ')');
+      check(record.recordable === true, 'MR-4 recordable===true (ホスト人間・非ゲスト名)');
+    }
+    sess.destroy();
+  }
+  lobby.destroy();
+});
+
+countGroup('MR-4b returnToRoom 後も戦績記録が組み立て可能', function () {
+  LTS.rng.setSource(mulberry32(1));
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  var steps = stepJoinPhase(lobby, [g0], clk, 200);
+  check(lobby.state().guests.length === 1, 'MR-4b guests 1件');
+  check(lobby.confirm() === true, 'MR-4b confirm → true');
+  var settings = { count: 2, showPersonality: false, players: [
+    { name: 'ホスト', colorIdx: 0, control: 'arrows', isHuman: true },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ]};
+  var sess = lobby.start(settings);
+  check(sess !== null, 'MR-4b start 非 null');
+  if (sess !== null) {
+    var r = tickToEnded(sess, [g0], clk, 30000);
+    check(r.ended, 'MR-4b 試合終了 (loops=' + r.loops + ')');
+    var midBefore = lobby.lastMatchId();
+    var recBefore = lobby.buildLastMatchRecord();
+    check(midBefore !== null, 'MR-4b lastMatchId() 非 null (returnToRoom 前)');
+    check(recBefore !== null, 'MR-4b buildLastMatchRecord() 非 null (returnToRoom 前)');
+    if (recBefore !== null) {
+      check(lobby.returnToRoom() === true, 'MR-4b returnToRoom → true');
+      check(lobby.state().status === 'open', 'MR-4b returnToRoom 後 status=open');
+      var midAfter = lobby.lastMatchId();
+      check(midAfter !== null, 'MR-4b returnToRoom 後 lastMatchId 保持');
+      check(midAfter === midBefore, 'MR-4b returnToRoom 後 lastMatchId 一致');
+      var recAfter = lobby.buildLastMatchRecord();
+      check(recAfter !== null, 'MR-4b returnToRoom 後 buildLastMatchRecord() 非 null');
+      if (recAfter !== null) {
+        check(recAfter.matchId === midBefore, 'MR-4b returnToRoom 後 matchId 一致');
+        check(JSON.stringify(recAfter.entries) === JSON.stringify(recBefore.entries), 'MR-4b returnToRoom 後 entries 一致');
+        check(recAfter.winnerId === recBefore.winnerId, 'MR-4b returnToRoom 後 winnerId 一致');
+        check(recAfter.aborted === recBefore.aborted, 'MR-4b returnToRoom 後 aborted 一致');
+      }
+    }
+    sess.destroy();
+  }
+  lobby.destroy();
+});
+
+countGroup('MR-4c 勝者あり試合の winnerId が record に反映される', function () {
+  // seed=1 + count=4 + ゲスト2人 は L-5 で winner !== null が確認済みの構成（aborted ではない）。
+  LTS.rng.setSource(mulberry32(1));
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = connectGuest(lobby.state().roomId, clk, 'g1');
+  var steps = stepJoinPhase(lobby, [g0, g1], clk, 200);
+  check(g0.results.length === 1 && g0.results[0].ok === true, 'MR-4c ゲスト0 join 成功');
+  check(g1.results.length === 1 && g1.results[0].ok === true, 'MR-4c ゲスト1 join 成功');
+  check(lobby.state().guests.length === 2, 'MR-4c guests 2件');
+  check(lobby.confirm() === true, 'MR-4c confirm → true');
+  var settings = { count: 4, showPersonality: false, players: [
+    { name: 'ホスト', colorIdx: 0, control: 'arrows', isHuman: true },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false },
+    { name: 'CPU-3', colorIdx: 2, control: 'arrows', isHuman: false },
+    { name: 'CPU-4', colorIdx: 3, control: 'arrows', isHuman: false }
+  ]};
+  var sess = lobby.start(settings);
+  check(sess !== null, 'MR-4c start 非 null');
+  if (sess !== null) {
+    var r = tickToEnded(sess, [g0, g1], clk, 30000);
+    check(r.ended, 'MR-4c 試合終了 (loops=' + r.loops + ')');
+    check(sess.state.aborted !== true, 'MR-4c aborted ではない');
+    check(sess.state.winner !== null, 'MR-4c winner !== null (ガード: seed=1 count=4 ゲスト2人で勝者確定を想定)');
+    if (sess.state.winner !== null) {
+      var rec = lobby.buildLastMatchRecord();
+      check(rec !== null, 'MR-4c record 非 null');
+      if (rec !== null) {
+        check(rec.winnerId === sess.state.winner.id, 'MR-4c record.winnerId === state.winner.id (winnerId=' + String(rec.winnerId) + ' exp=' + String(sess.state.winner.id) + ')');
+        check(rec.winnerId !== null, 'MR-4c record.winnerId 非 null');
+        check(rec.matchId === lobby.lastMatchId(), 'MR-4c record.matchId === lastMatchId()');
+      }
+    }
+    sess.destroy();
+  }
+  lobby.destroy();
+});
+
+countGroup('MR-5 ゲスト名/CPU の counted 判定', function () {
+  LTS.rng.setSource(mulberry32(1));
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = connectGuest(lobby.state().roomId, clk, 'ゲスト1');
+  var g1 = connectGuest(lobby.state().roomId, clk, 'normal');
+  var steps = stepJoinPhase(lobby, [g0, g1], clk, 200);
+  check(g0.results.length === 1 && g0.results[0].ok === true, 'MR-5 ゲスト0 join');
+  check(g1.results.length === 1 && g1.results[0].ok === true, 'MR-5 ゲスト1 join');
+  check(lobby.state().guests.length === 2, 'MR-5 guests 2件');
+  check(lobby.confirm() === true, 'MR-5 confirm → true');
+  var settings = { count: 4, showPersonality: false, players: [
+    { name: 'ホスト', colorIdx: 0, control: 'arrows', isHuman: true },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false },
+    { name: 'CPU-3', colorIdx: 2, control: 'arrows', isHuman: false },
+    { name: 'CPU-4', colorIdx: 3, control: 'arrows', isHuman: false }
+  ]};
+  var sess = lobby.start(settings);
+  check(sess !== null, 'MR-5 start 非 null');
+  if (sess !== null) {
+    var r = tickToEnded(sess, [g0, g1], clk, 30000);
+    check(r.ended, 'MR-5 試合終了 (loops=' + r.loops + ')');
+    var record = lobby.buildLastMatchRecord();
+    check(record !== null, 'MR-5 record 非 null');
+    if (record !== null) {
+      check(record.entries.length === 4, 'MR-5 entries 4');
+      check(record.entries[0].counted === true, 'MR-5 ホスト counted=true (人間・非ゲスト名)');
+      check(record.entries[1].counted === false, 'MR-5 ゲスト1 counted=false (isGuestAccount /^ゲスト[0-9]+$/)');
+      check(record.entries[2].counted === true, 'MR-5 normal counted=true (人間・非ゲスト名)');
+      check(record.entries[3].counted === false, 'MR-5 CPU counted=false (isHuman=false)');
+    }
+    sess.destroy();
+  }
+  lobby.destroy();
+});
+
+countGroup('MR-6 キックされたゲストは counted=false', function () {
+  LTS.rng.setSource(mulberry32(1));
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 2,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = connectGuest(lobby.state().roomId, clk, 'g1');
+  var steps = stepJoinPhase(lobby, [g0, g1], clk, 200);
+  check(lobby.state().guests.length === 2, 'MR-6 guests 2件');
+  check(lobby.confirm() === true, 'MR-6 confirm → true');
+  var settings = { count: 3, showPersonality: false, players: [
+    { name: 'ホスト', colorIdx: 0, control: 'arrows', isHuman: true },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false },
+    { name: 'CPU-3', colorIdx: 2, control: 'arrows', isHuman: false }
+  ]};
+  var sess = lobby.start(settings);
+  check(sess !== null, 'MR-6 start 非 null');
+  if (sess !== null) {
+    var r = tickToEnded(sess, [g0, g1], clk, 30000);
+    check(r.ended, 'MR-6 試合終了 (loops=' + r.loops + ')');
+    LTS.game.kickPlayer(sess.state, 1);
+    check(sess.state.players[1].kicked === true, 'MR-6 プレイヤー1 kicked=true');
+    check(sess.state.ended === true, 'MR-6 ended 維持');
+    check(sess.state.aborted !== true, 'MR-6 aborted 維持（生存2人）');
+    var record = lobby.buildLastMatchRecord();
+    check(record !== null, 'MR-6 record 非 null');
+    if (record !== null) {
+      check(record.entries.length === 3, 'MR-6 entries 3');
+      check(record.entries[0].counted === true, 'MR-6 ホスト counted=true');
+      check(record.entries[1].counted === false, 'MR-6 キックゲスト counted=false');
+      check(record.entries[2].counted === true, 'MR-6 ゲスト1 counted=true');
+    }
+    sess.destroy();
+  }
+  lobby.destroy();
+});
+
+countGroup('MR-7 aborted(生存1人以下) は aborted=true / winnerId=null / recordable=false', function () {
+  LTS.rng.setSource(mulberry32(1));
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  var steps = stepJoinPhase(lobby, [g0], clk, 200);
+  check(lobby.state().guests.length === 1, 'MR-7 guests 1件');
+  check(lobby.confirm() === true, 'MR-7 confirm → true');
+  var settings = { count: 2, showPersonality: false, players: [
+    { name: 'ホスト', colorIdx: 0, control: 'arrows', isHuman: true },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ]};
+  var sess = lobby.start(settings);
+  check(sess !== null, 'MR-7 start 非 null');
+  if (sess !== null) {
+    LTS.game.kickPlayer(sess.state, 1);
+    check(sess.state.ended === true, 'MR-7 ended=true');
+    check(sess.state.aborted === true, 'MR-7 aborted=true');
+    check(sess.state.winner === null, 'MR-7 winner=null');
+    var record = lobby.buildLastMatchRecord();
+    check(record !== null, 'MR-7 record 非 null');
+    if (record !== null) {
+      check(record.aborted === true, 'MR-7 record.aborted===true');
+      check(record.winnerId === null, 'MR-7 record.winnerId===null');
+      check(record.recordable === false, 'MR-7 record.recordable===false');
+    }
+    sess.destroy();
+  }
+  lobby.destroy();
+});
+
+countGroup('MR-8 ホスト CPU は counted=false', function () {
+  LTS.rng.setSource(mulberry32(1));
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  var steps = stepJoinPhase(lobby, [g0], clk, 200);
+  check(lobby.state().guests.length === 1, 'MR-8 guests 1件');
+  check(lobby.confirm() === true, 'MR-8 confirm → true');
+  check(lobby.setHostOwn({ control: 'cpu' }) === true, 'MR-8 setHostOwn cpu → true');
+  var settings = { count: 2, showPersonality: false, players: [
+    { name: 'ホスト', colorIdx: 0, control: 'arrows', isHuman: true },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ]};
+  var sess = lobby.start(settings);
+  check(sess !== null, 'MR-8 start 非 null');
+  if (sess !== null) {
+    check(sess.state.players[0].isHuman === false, 'MR-8 players[0].isHuman===false');
+    var r = tickToEnded(sess, [g0], clk, 30000);
+    check(r.ended, 'MR-8 試合終了 (loops=' + r.loops + ')');
+    var record = lobby.buildLastMatchRecord();
+    check(record !== null, 'MR-8 record 非 null');
+    if (record !== null) {
+      check(record.entries[0].counted === false, 'MR-8 ホストCPU counted=false');
+    }
+    sess.destroy();
+  }
+  lobby.destroy();
+});
+
+countGroup('MR-9 戻り値不変 / destroy 後 null', function () {
+  LTS.rng.setSource(mulberry32(1));
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  var steps = stepJoinPhase(lobby, [g0], clk, 200);
+  check(lobby.state().guests.length === 1, 'MR-9 guests 1件');
+  check(lobby.confirm() === true, 'MR-9 confirm → true');
+  var settings = { count: 2, showPersonality: false, players: [
+    { name: 'ホスト', colorIdx: 0, control: 'arrows', isHuman: true },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ]};
+  var sess = lobby.start(settings);
+  check(sess !== null, 'MR-9 start 非 null');
+  if (sess !== null) {
+    var r = tickToEnded(sess, [g0], clk, 30000);
+    check(r.ended, 'MR-9 試合終了 (loops=' + r.loops + ')');
+    var record1 = lobby.buildLastMatchRecord();
+    check(record1 !== null, 'MR-9 record1 非 null');
+    if (record1 !== null) {
+      record1.entries[0].counted = false;
+      record1.winnerId = 999;
+      record1.aborted = true;
+      var record2 = lobby.buildLastMatchRecord();
+      check(record2 !== null, 'MR-9 record2 非 null');
+      if (record2 !== null) {
+        check(record2.entries[0].counted !== false, 'MR-9 書き換え後も entries[0].counted は元に戻る');
+        check(record2.winnerId !== 999, 'MR-9 書き換え後も winnerId は元に戻る');
+        check(record2.aborted !== true, 'MR-9 書き換え後も aborted は元に戻る');
+      }
+    }
+    sess.destroy();
+    lobby.destroy();
+    var ex1 = null;
+    var ex2 = null;
+    try { var mid = lobby.lastMatchId(); } catch (e) { ex1 = e; }
+    try { var rec = lobby.buildLastMatchRecord(); } catch (e) { ex2 = e; }
+    check(ex1 === null, 'MR-9 destroy 後 lastMatchId() 例外なし');
+    check(ex2 === null, 'MR-9 destroy 後 buildLastMatchRecord() 例外なし');
+    check(lobby.lastMatchId() === null, 'MR-9 destroy 後 lastMatchId()===null');
+    check(lobby.buildLastMatchRecord() === null, 'MR-9 destroy 後 buildLastMatchRecord()===null');
+  }
+  lobby.destroy();
+});
+
+countGroup('MR-10 2戦目の launch で lastMatchId() が変更される', function () {
+  LTS.rng.setSource(mulberry32(1));
+  var clk = { v: 0 };
+  var randSeq = 0;
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk.v; },
+    random: function () { randSeq = randSeq + 1; return (randSeq % 50) / 50; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  var steps = stepJoinPhase(lobby, [g0], clk, 200);
+  check(lobby.state().guests.length === 1, 'MR-10 guests 1件');
+  check(lobby.confirm() === true, 'MR-10 confirm → true');
+  var settings = { count: 2, showPersonality: false, players: [
+    { name: 'ホスト', colorIdx: 0, control: 'arrows', isHuman: true },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ]};
+  var sess1 = lobby.start(settings);
+  check(sess1 !== null, 'MR-10 1戦目 start 非 null');
+  if (sess1 !== null) {
+    var r1 = tickToEnded(sess1, [g0], clk, 30000);
+    check(r1.ended, 'MR-10 1戦目 試合終了 (loops=' + r1.loops + ')');
+    var mid1 = lobby.lastMatchId();
+    check(mid1 !== null, 'MR-10 1戦目 lastMatchId() 非 null');
+    sess1.destroy();
+  }
+  check(lobby.returnToRoom() === true, 'MR-10 returnToRoom → true');
+  check(lobby.state().status === 'open', 'MR-10 returnToRoom 後 status=open');
+  var midAfterReturn = lobby.lastMatchId();
+  check(midAfterReturn !== null, 'MR-10 returnToRoom 後 lastMatchId 保持');
+  var sess2 = lobby.start(settings);
+  check(sess2 !== null, 'MR-10 2戦目 start 非 null');
+  if (sess2 !== null) {
+    var mid2 = lobby.lastMatchId();
+    check(mid2 !== null, 'MR-10 2戦目 lastMatchId() 非 null');
+    check(mid2 !== midAfterReturn, 'MR-10 2戦目 matchId が 1戦目と異なる (mid2=' + String(mid2) + ' mid1=' + String(midAfterReturn) + ')');
+    var r2 = tickToEnded(sess2, [g0], clk, 30000);
+    check(r2.ended, 'MR-10 2戦目 試合終了 (loops=' + r2.loops + ')');
+    sess2.destroy();
+  }
+  lobby.destroy();
+});
+
 console.log('検証項目数=' + checked + ' 違反=' + violations);
 if (violations === 0) {
   console.log('✔ netlobby OK');

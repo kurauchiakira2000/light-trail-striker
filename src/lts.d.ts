@@ -912,6 +912,12 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
     setHostOwn(msg: { control?: string; colorIdx?: number }): boolean;
     // 段階6-11b-2a: ゲストの色要求でホスト色が強制交換されたかを1回だけ返す。読み出した後は false に戻す（destroyed でも例外なし）。
     takeSwapped(): boolean;
+    // 段階6-13: 直前/現在の試合ID（launch で決定、destroy で null。returnToRoom 後は次の launch まで保持される。destroyed でも例外なし。）
+    lastMatchId(): string | null;
+    // 段階6-13: 直前/現在の試合の戦績記録を組み立てる（サーバ加算はトラックB4。ここでは組み立てのみ）。
+    // returnToRoom 後も次の launch で lastSession が上書きされるまで組み立て可能。
+    // 試合中（session.state.ended === true）でない場合は null。毎回新しいオブジェクトを返し、外部書き換えの影響を受けない。
+    buildLastMatchRecord(): MatchRecord | null;
     pendingList(): { name: string }[];  // 保留中の名前(到着順)
     // 開始した試合の数（start() が成功して 'playing' に入るたびに +1）。
     roundsPlayed(): number;
