@@ -8,7 +8,7 @@
  *   4.[J=左折 / L=右折]
  *   5.[ゲームパッドD-Pad 左=左折 / 右=右折]
  *   6.[マウス左クリック=左折 / 右クリック=右折]
- *  6.2 スマホ: タイプA=スワイプ / タイプB=仮想十字ボタン
+ *  6.2 スマホ: タッチ操作 [画面左=左折 / 画面右=右折]
  * ============================================================ */
 window.LTS = window.LTS || {};
 LTS.input = (function () {
@@ -27,7 +27,6 @@ LTS.input = (function () {
     var pending = {}; // playerId -> {dir, turn} （ワンショット入力）
     var mouseTurn = 0; // マウス折り返し（消費されると0に戻る）
     var gamepadTurn = 0; // ゲームパッド折り返し（-1=左折 / +1=右折）
-    var swipeStart = null; // スワイプ開始座標
     function reset() {
         pending = {};
         mouseTurn = 0;
@@ -134,7 +133,7 @@ LTS.input = (function () {
             }
         }
     }
-    /* ---------------- スマホ（スワイプ / 十字キー） ------------ */
+    /* ---------------- スマホ（タッチ操作） ------------ */
     function setPending(playerId, val) {
         var p = pending[playerId] || (pending[playerId] = { dir: -1, turn: 0 });
         if (val.dir >= 0)
@@ -142,44 +141,17 @@ LTS.input = (function () {
         if (val.turn)
             p.turn = val.turn;
     }
-    function attachSwipe(playerId, el) {
+    function attachTouch(playerId, el) {
         el.addEventListener('touchstart', function (e) {
             var t = e.changedTouches[0];
-            swipeStart = { id: playerId, x: t.clientX, y: t.clientY };
+            var rect = el.getBoundingClientRect();
+            // 要素内の左右で判定。中央以上は右折、左半分は左折（touchstart 1回=1回の旋回、押しっぱなし多重旋回なし）
+            var cx = t.clientX - rect.left;
+            var turn = cx < rect.width / 2 ? -1 : 1;
+            setPending(playerId, { turn: turn });
         }, { passive: true });
+        // スクロール防止（passive: false で preventDefault を有効にする）
         el.addEventListener('touchmove', function (e) { e.preventDefault(); }, { passive: false });
-        el.addEventListener('touchend', function (e) {
-            if (!swipeStart || swipeStart.id !== playerId)
-                return;
-            var t = e.changedTouches[0];
-            var dx = t.clientX - swipeStart.x;
-            var dy = t.clientY - swipeStart.y;
-            swipeStart = null;
-            if (Math.abs(dx) < 24 || Math.abs(dx) < Math.abs(dy))
-                return; // 短い・縦・斜めは無視
-            setPending(playerId, { turn: dx > 0 ? 1 : -1 }); // 右スワイプ=右折(+1)、左=左折(-1)
-        }, { passive: true });
-    }
-    function attachDpad(playerId, container) {
-        var wrap = document.createElement('div');
-        wrap.className = 'touch-dpad';
-        // 第3要素は turn（-1=左折 / +1=右折）。d-up/d-down は作らない（タイプBは左右のみ）。
-        var defs = [
-            ['d-left', '◀', -1], ['d-right', '▶', 1]
-        ];
-        defs.forEach(function (d) {
-            var b = document.createElement('button');
-            b.type = 'button';
-            b.className = d[0];
-            b.textContent = d[1];
-            b.addEventListener('pointerdown', function (e) {
-                e.preventDefault();
-                setPending(playerId, { turn: d[2] });
-            });
-            wrap.appendChild(b);
-        });
-        container.appendChild(wrap);
-        return wrap;
     }
     /* ---------------- 入力の取り出し ---------------- */
     // 戻り値: { dir: 0..3 or -1, turn: -1(左折) / 0 / +1(右折) }
@@ -209,7 +181,7 @@ LTS.input = (function () {
             }
             return res;
         }
-        if (control === 'swipe' || control === 'dpad') {
+        if (control === 'touch') {
             var p = pending[playerId];
             if (p) {
                 if (p.dir >= 0) {
@@ -221,6 +193,10 @@ LTS.input = (function () {
                     p.turn = 0;
                 }
             }
+            return res;
+        }
+        // 'swipe' / 'dpad' は廃止済み。例外を出さず入力なしを返す。
+        if (control === 'swipe' || control === 'dpad') {
             return res;
         }
         return res;
@@ -240,7 +216,7 @@ LTS.input = (function () {
     }
     return {
         init: init, reset: reset, sample: sample, samplePause: samplePause,
-        attachSwipe: attachSwipe, attachDpad: attachDpad,
+        attachTouch: attachTouch,
         isTouch: ('ontouchstart' in window) || navigator.maxTouchPoints > 0
     };
 })();

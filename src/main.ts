@@ -52,7 +52,7 @@ LTS.main = (function () {
   // 試合表示設定。main.ts 内のローカル型（lts.d.ts にはグローバル型を足さない）。
   type MatchDisplay = {
     playerIds: number[];                 // ビューポートを作る対象のプレイヤー ID（この並びで createViewports(count, container, playerIds) に渡す）
-    humanControls: { [playerId: number]: string };  // 入力を貼る（swipe/dpad の attach をする）プレイヤーの playerId → control
+    humanControls: { [playerId: number]: string };  // 入力を貼る（touch の attach をする）プレイヤーの playerId → control
     showPersonality: boolean;            // 個性を表示するか
   };
   var running: boolean = false;
@@ -122,12 +122,11 @@ LTS.main = (function () {
     container.innerHTML = '';
     viewports = LTS.render.createViewports(d.playerIds.length, container, d.playerIds);
 
-    // スマホ操作（タイプA=スワイプ / タイプB=仮想十字ボタン）を人間プレイヤーのビューポートへ
+    // スマホ操作（タッチ操作 [画面左=左折 / 画面右=右折]）を人間プレイヤーのビューポートへ
     viewports.forEach(function (vp) {
       var control = d.humanControls[vp.playerId];
       if (control === undefined) return;
-      if (control === 'swipe') LTS.input.attachSwipe(vp.playerId, vp.canvas);
-      else if (control === 'dpad') LTS.input.attachDpad(vp.playerId, vp.el);
+      if (control === 'touch') LTS.input.attachTouch(vp.playerId, vp.canvas);
     });
 
     LTS.ui.showStage();

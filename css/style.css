@@ -232,6 +232,10 @@ select:focus, input[type="text"]:focus { border-color: var(--neon-cyan); box-sha
 
 /* ---------------- ゲーム画面 ---------------- */
 #stage { background: #000; }
+#stage, #stage canvas {
+  touch-action: none;            /* ダブルタップ拡大・パン・ピンチを無効化(スマホのタッチ操作用) */
+  -webkit-touch-callout: none;   /* 長押しメニューを抑止(iOS) */
+}
 #viewports { position: absolute; inset: 0; }
 
 .viewport {

@@ -111,15 +111,13 @@ LTS.main = (function () {
         var container = document.getElementById('viewports');
         container.innerHTML = '';
         viewports = LTS.render.createViewports(d.playerIds.length, container, d.playerIds);
-        // スマホ操作（タイプA=スワイプ / タイプB=仮想十字ボタン）を人間プレイヤーのビューポートへ
+        // スマホ操作（タッチ操作 [画面左=左折 / 画面右=右折]）を人間プレイヤーのビューポートへ
         viewports.forEach(function (vp) {
             var control = d.humanControls[vp.playerId];
             if (control === undefined)
                 return;
-            if (control === 'swipe')
-                LTS.input.attachSwipe(vp.playerId, vp.canvas);
-            else if (control === 'dpad')
-                LTS.input.attachDpad(vp.playerId, vp.el);
+            if (control === 'touch')
+                LTS.input.attachTouch(vp.playerId, vp.canvas);
         });
         LTS.ui.showStage();
         LTS.ui.hideResult();

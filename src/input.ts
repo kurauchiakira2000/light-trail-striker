@@ -7,7 +7,7 @@
  *   4.[J=左折 / L=右折]
  *   5.[ゲームパッドD-Pad 左=左折 / 右=右折]
  *   6.[マウス左クリック=左折 / 右クリック=右折]
- *  6.2 スマホ: タイプA=スワイプ / タイプB=仮想十字ボタン
+ *  6.2 スマホ: タッチ操作 [画面左=左折 / 画面右=右折]
  * ============================================================ */
 window.LTS = window.LTS || {};
 
@@ -29,7 +29,6 @@ LTS.input = (function () {
   var pending: { [playerId: number]: { dir: number; turn: number } } = {};                        // playerId -> {dir, turn} （ワンショット入力）
   var mouseTurn: number = 0;                       // マウス折り返し（消費されると0に戻る）
   var gamepadTurn: number = 0;                     // ゲームパッド折り返し（-1=左折 / +1=右折）
-  var swipeStart: { id: number; x: number; y: number } | null = null;                   // スワイプ開始座標
 
   function reset(): void {
     pending = {};
@@ -120,50 +119,24 @@ LTS.input = (function () {
     }
   }
 
-  /* ---------------- スマホ（スワイプ / 十字キー） ------------ */
+  /* ---------------- スマホ（タッチ操作） ------------ */
   function setPending(playerId: number, val: { dir?: number; turn?: number }) {
     var p = pending[playerId] || (pending[playerId] = { dir: -1, turn: 0 });
     if (val.dir! >= 0) p.dir = val.dir!;  // dir >= 0 チェック後に代入のため undefined でない
     if (val.turn) p.turn = val.turn;
   }
 
-  function attachSwipe(playerId: number, el: HTMLElement): void {
+  function attachTouch(playerId: number, el: HTMLElement): void {
     el.addEventListener('touchstart', function (e) {
       var t: Touch = e.changedTouches[0];
-      swipeStart = { id: playerId, x: t.clientX, y: t.clientY };
+      var rect: DOMRect = el.getBoundingClientRect();
+      // 要素内の左右で判定。中央以上は右折、左半分は左折（touchstart 1回=1回の旋回、押しっぱなし多重旋回なし）
+      var cx: number = t.clientX - rect.left;
+      var turn: number = cx < rect.width / 2 ? -1 : 1;
+      setPending(playerId, { turn: turn });
     }, { passive: true });
+    // スクロール防止（passive: false で preventDefault を有効にする）
     el.addEventListener('touchmove', function (e) { e.preventDefault(); }, { passive: false });
-    el.addEventListener('touchend', function (e) {
-      if (!swipeStart || swipeStart.id !== playerId) return;
-      var t: Touch = e.changedTouches[0];
-      var dx: number = t.clientX - swipeStart.x;
-      var dy: number = t.clientY - swipeStart.y;
-      swipeStart = null;
-      if (Math.abs(dx) < 24 || Math.abs(dx) < Math.abs(dy)) return;   // 短い・縦・斜めは無視
-      setPending(playerId, { turn: dx > 0 ? 1 : -1 });   // 右スワイプ=右折(+1)、左=左折(-1)
-    }, { passive: true });
-  }
-
-  function attachDpad(playerId: number, container: HTMLElement): HTMLDivElement {
-    var wrap: HTMLDivElement = document.createElement('div');
-    wrap.className = 'touch-dpad';
-    // 第3要素は turn（-1=左折 / +1=右折）。d-up/d-down は作らない（タイプBは左右のみ）。
-    var defs: [string, string, number][] = [
-      ['d-left', '◀', -1], ['d-right', '▶', 1]
-    ];
-    defs.forEach(function (d) {
-      var b: HTMLButtonElement = document.createElement('button');
-      b.type = 'button';
-      b.className = d[0];
-      b.textContent = d[1];
-      b.addEventListener('pointerdown', function (e) {
-        e.preventDefault();
-        setPending(playerId, { turn: d[2] });
-      });
-      wrap.appendChild(b);
-    });
-    container.appendChild(wrap);
-    return wrap;
   }
 
   /* ---------------- 入力の取り出し ---------------- */
@@ -195,12 +168,17 @@ LTS.input = (function () {
       return res;
     }
 
-    if (control === 'swipe' || control === 'dpad') {
+    if (control === 'touch') {
       var p: { dir: number; turn: number } | undefined = pending[playerId];
       if (p) {
         if (p.dir >= 0) { res.dir = p.dir; p.dir = -1; }
         if (p.turn) { res.turn = p.turn; p.turn = 0; }
       }
+      return res;
+    }
+
+    // 'swipe' / 'dpad' は廃止済み。例外を出さず入力なしを返す。
+    if (control === 'swipe' || control === 'dpad') {
       return res;
     }
 
@@ -224,7 +202,7 @@ LTS.input = (function () {
 
   return {
     init: init, reset: reset, sample: sample, samplePause: samplePause,
-    attachSwipe: attachSwipe, attachDpad: attachDpad,
+    attachTouch: attachTouch,
     isTouch: ('ontouchstart' in window) || navigator.maxTouchPoints > 0
   };
 })();

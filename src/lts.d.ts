@@ -322,8 +322,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     reset(): void;
     sample(playerId: number, control: string): { dir: number; turn: number };
     samplePause(): boolean;
-    attachSwipe(playerId: number, el: HTMLElement): void;
-    attachDpad(playerId: number, container: HTMLElement): void;
+    attachTouch(playerId: number, el: HTMLElement): void;
     isTouch: boolean;
   }
 

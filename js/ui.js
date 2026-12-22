@@ -96,7 +96,7 @@ LTS.ui = (function () {
         return {
             name: (i === 0 ? 'プレイヤー1' : 'CPU' + i),
             isHuman: i === 0,
-            control: (i === 0 && isTouch) ? 'swipe' : C.CONTROLS[i % 6].id,
+            control: (i === 0 && isTouch) ? 'touch' : C.CONTROLS[i % 6].id,
             colorIdx: i % C.NEON.length
         };
     }

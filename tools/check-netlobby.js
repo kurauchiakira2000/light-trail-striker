@@ -5767,7 +5767,7 @@ countGroup('RS-1 control 変更', function () {
   pump(); lobby.tick(); pump(); clk.v = clk.v + 33;
   check(lobby.roomState().slots[1].control === 'cpu', 'RS-1 "" 不採用');
 
-  var controlIds = ['arrows', 'wasd', 'numpad', 'ijkl', 'gamepad', 'mouse', 'swipe', 'dpad'];
+  var controlIds = ['arrows', 'wasd', 'numpad', 'ijkl', 'gamepad', 'mouse', 'touch'];
   var c = 0;
   while (c < controlIds.length) {
     g0.transport.send({ type: 'roomSet', control: controlIds[c] });

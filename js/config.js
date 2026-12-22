@@ -48,8 +48,7 @@ LTS.config = (function () {
         { id: 'ijkl', label: 'J / L [J=左折 / L=右折]' },
         { id: 'gamepad', label: 'ゲームパッド D-Pad [左=左折 / 右=右折]' },
         { id: 'mouse', label: 'マウス左=左折 / 右=右折' },
-        { id: 'swipe', label: 'スワイプ（スマホ・タイプA）' },
-        { id: 'dpad', label: 'タッチ十字キー（スマホ・タイプB）' }
+        { id: 'touch', label: 'タッチ操作 [画面左=左折 / 画面右=右折]' }
     ];
     // 個性（各25%で抽選、重複可・前回結果は引き継がない）
     var PERSONALITIES = ['標準型', '執拗型', '逃避型', 'きまぐれ型'];
