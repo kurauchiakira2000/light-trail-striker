@@ -202,14 +202,37 @@ LTS.roomui = (function () {
         ownEl.appendChild(ownLabel);
         var csel = document.createElement('select');
         csel.className = 'room-control';
-        var c = 0;
-        while (c < C.CONTROLS.length) {
-            var ci = C.CONTROLS[c];
-            var opt = document.createElement('option');
-            opt.value = ci.id;
-            opt.textContent = ci.label;
-            csel.appendChild(opt);
-            c++;
+        // ゲスト画面かつタッチ端末のみ touch + cpu に絞る。それ以外（ホスト / node / isTouch=false）は CONTROLS 全件+cpu。
+        // LTS.input が無い場合も例外を出さない。
+        var isTouch = false;
+        if (typeof LTS.input !== 'undefined' && LTS.input !== null && typeof LTS.input.isTouch === 'boolean') {
+            isTouch = LTS.input.isTouch;
+        }
+        var touchOnly = opts.role === 'guest' && isTouch;
+        if (touchOnly) {
+            // CONTROLS から id==='touch' の1件
+            var ti = 0;
+            while (ti < C.CONTROLS.length) {
+                if (C.CONTROLS[ti].id === 'touch') {
+                    var ot = document.createElement('option');
+                    ot.value = 'touch';
+                    ot.textContent = C.CONTROLS[ti].label;
+                    csel.appendChild(ot);
+                    break;
+                }
+                ti = ti + 1;
+            }
+        }
+        else {
+            var c = 0;
+            while (c < C.CONTROLS.length) {
+                var cc = C.CONTROLS[c];
+                var opt = document.createElement('option');
+                opt.value = cc.id;
+                opt.textContent = cc.label;
+                csel.appendChild(opt);
+                c = c + 1;
+            }
         }
         // 'cpu' は C.CONTROLS に含まれないため、最後に option として追加する（host / guest 共通）
         var optCpu = document.createElement('option');

@@ -364,8 +364,28 @@ LTS.ui = (function () {
         els.hostCopyBtn.addEventListener('click', function () {
             copyHostRoomCode();
         });
-        // ゲスト操作選択肢を生成（既存の controlOptions を再利用。外部由来の文字列は innerHTML に入れない）
-        els.guestControl.innerHTML = controlOptions('arrows');
+        // ゲスト操作選択肢を生成。タッチ端末では touch のみ、それ以外は従来どおり CONTROLS 全件。
+        // 外部由来の文字列は innerHTML に入れず textContent で設定する。
+        if (LTS.input && LTS.input.isTouch) {
+            els.guestControl.innerHTML = '';
+            var touchCtrl = null;
+            var ti = 0;
+            while (ti < C.CONTROLS.length) {
+                if (C.CONTROLS[ti].id === 'touch') {
+                    touchCtrl = C.CONTROLS[ti];
+                    break;
+                }
+                ti = ti + 1;
+            }
+            var opt = document.createElement('option');
+            opt.value = 'touch';
+            opt.textContent = touchCtrl !== null ? touchCtrl.label : 'タッチ操作';
+            els.guestControl.appendChild(opt);
+            els.guestControl.value = 'touch';
+        }
+        else {
+            els.guestControl.innerHTML = controlOptions('arrows');
+        }
         buildRows(parseInt(els.count.value, 10));
         refreshWins();
     }

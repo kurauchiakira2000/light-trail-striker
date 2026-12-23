@@ -255,6 +255,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
                startEnabled: boolean; confirmEnabled: boolean; controlEnabled: boolean };
   }
   interface RoomUiOptions {
+    role: 'host' | 'guest';
     onConfirm: () => void; onUnconfirm: () => void; onStart: () => void;
     onKick: (slotIndex: number) => void; onLeave: () => void;
     onSetOwn: (msg: { control?: string; colorIdx?: number }) => void;

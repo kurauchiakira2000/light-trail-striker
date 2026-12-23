@@ -352,6 +352,7 @@ LTS.main = (function () {
         // 6-10b: 部屋画面コンポーネントを作成し、画面を切り替えて初回描画する。
         // ui.showHostPanel() / ui.updateHostPanel() は呼ばない（旧 hostPanel の DOM は削除せず呼ばなくなるだけ）。
         roomUi = LTS.roomui.create({
+            role: 'host',
             onConfirm: function () {
                 if (hostLobby === null)
                     return;
@@ -668,6 +669,7 @@ LTS.main = (function () {
                 // 参加成立：部屋画面コンポーネントを作成（1回だけ）し、試合中でなければ画面を切り替えて初回描画する
                 if (roomUi === null) {
                     roomUi = LTS.roomui.create({
+                        role: 'guest',
                         onSetOwn: function (msg) {
                             var ok = guestLobby !== null && guestLobby.setOwn(msg);
                             // 結果にかかわらず部屋画面を再描画する
@@ -782,7 +784,42 @@ LTS.main = (function () {
             return;
         }
         guestTaken = true; // 無限リトライ防止：先に立てる
-        var handle = guestLobby.takeMatch(guestLobby.makeReadInput(guestControl), { keepRoom: true });
+        // 現在の自分の操作タイプを room の slots[you].control から決定（無ければ従来の guestControl のまま）。
+        // control が文字列かつ you が範囲内のとき、CONTROLS の id か 'cpu' のときだけ採用する。
+        var room = st.room;
+        if (room !== null && room !== undefined) {
+            var slots = room.slots;
+            var you = typeof room.you === 'number' ? room.you : -1;
+            if (you >= 0 && you < slots.length && typeof slots[you].control === 'string') {
+                var slotControl = slots[you].control;
+                var ok = (slotControl === 'cpu');
+                var ci = 0;
+                while (!ok && ci < C.CONTROLS.length) {
+                    if (C.CONTROLS[ci].id === slotControl) {
+                        ok = true;
+                    }
+                    ci = ci + 1;
+                }
+                if (ok)
+                    guestControl = slotControl;
+            }
+        }
+        var handle;
+        var d = {
+            playerIds: [ids[0]],
+            humanControls: {},
+            showPersonality: true
+        };
+        if (guestControl === 'cpu') {
+            // CPU 操作：入力なし（RelInput の 0）。humanControls は空のまま（入力を貼らない）。
+            handle = guestLobby.takeMatch(function () { return 0; }, { keepRoom: true });
+        }
+        else {
+            handle = guestLobby.takeMatch(guestLobby.makeReadInput(guestControl), { keepRoom: true });
+            // humanControls の計算プロパティは TS の ES5 ターゲットで通らないため、
+            // オブジェクト生成後に代入する書き方にする（{ [ids[0]]: guestControl } に相当）。
+            d.humanControls[ids[0]] = guestControl;
+        }
         if (handle === null) {
             console.error('takeMatch returned null');
             disposeGuest();
@@ -791,15 +828,6 @@ LTS.main = (function () {
         // 試合開始時点での readyCheckId を保存（undefined は null として扱う）。新しい readyCheck の検出に使う（6-11a-fix）。
         var readyIdAtTake = guestLobby.state().readyCheckId;
         guestReadyIdAtTake = readyIdAtTake !== undefined ? readyIdAtTake : null;
-        // 同じ関数の中で続けて startMatch を呼ぶ（間にフレームを挟まず）。
-        var d = {
-            playerIds: [ids[0]],
-            humanControls: {},
-            showPersonality: true
-        };
-        // humanControls の計算プロパティは TS の ES5 ターゲットで通らないため、
-        // オブジェクト生成後に代入する書き方にする（{ [ids[0]]: guestControl } に相当）。
-        d.humanControls[ids[0]] = guestControl;
         // showPersonality は、ホストの設定をゲストに送る仕組みがまだ無いため true 固定とする。
         try {
             // ゲストのときも #room を隠して試合画面へ移行する（#lobby が再表示されない）
