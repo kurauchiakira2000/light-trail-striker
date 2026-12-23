@@ -38,6 +38,7 @@ LTS.main = (function () {
   var guestCodeFails: number = 0;                    // 段階6-11b-3: ルームコード連続失敗回数（コード誤り系のみカウント、他でリセット）
   var guestCodeLockUntil: number = 0;                // 段階6-11b-3: ルームコード入力待機の解除時刻(ms)。joinGuest の時刻比較だけで解除される
   var guestLockTimer: number | null = null;          // 段階6-11b-3: 待機関連タイマー ID（disposeGuest で解放。設定は現ステップでは行わない）
+  var guestWantedOwn: { control?: string; colorIdx?: number } | null = null;  // ホストが結果画面の間は変更が無視されるため、希望値を保持して部屋復帰後に再送する
 
   // ゲスト結果画面の自動閉じタイマーを解除する。冪等（複数回呼んでも安全）。
   // カウントダウン表示を出していたとき(guestAutoCloseShown !== null)だけ ui.hideMessage() を呼ぶ。
@@ -573,6 +574,7 @@ LTS.main = (function () {
     guestControl = control;
     guestTaken = false;
     guestInitialControlSent = false;     // 参加成立後に guestLobby.setOwn({control: guestControl}) を1回送るフラグ
+    guestWantedOwn = null;               // 6-15-fix3: 新しい参加時に保持していた希望値をリセット
     guestKickedAt = null;                // 6-11b-2b-fix: 新しい参加時には kicked 検出時刻をリセット
     var created: LTS.NetGuestLobby = LTS.netlobby.createGuestLobby({
       roomCode: roomCode,
@@ -611,6 +613,34 @@ LTS.main = (function () {
           }
         }, C.ROOM_SWAPPED_NOTICE_SEC * 1000 + 50);
       }
+      // 6-15-fix3: ホストが結果画面の間は変更が無視されるため、希望値を保持して部屋復帰後に再送する
+      // 1つの room 参照につき再送は1回まで（guestLastRoomRef で重複を防ぐ）
+      if (guestWantedOwn !== null && s.pendingJoin !== true && s.kicked !== true) {
+        var you = typeof room.you === 'number' ? room.you : -1;
+        if (you >= 0 && you < room.slots.length) {
+          if (room.swapped === true) {
+            guestWantedOwn = null;  // ホストによる強制変更を尊重し、奪い返さない
+          } else {
+            var slot = room.slots[you];
+            var diff: { control?: string; colorIdx?: number } = {};
+            var hasDiff: boolean = false;
+            if (guestWantedOwn.control !== undefined && slot.control !== guestWantedOwn.control) {
+              diff.control = guestWantedOwn.control;
+              hasDiff = true;
+            }
+            if (guestWantedOwn.colorIdx !== undefined && slot.colorIdx !== guestWantedOwn.colorIdx) {
+              diff.colorIdx = guestWantedOwn.colorIdx;
+              hasDiff = true;
+            }
+            if (!hasDiff) {
+              guestWantedOwn = null;  // 差分なし＝反映完了
+            } else if (guestLobby !== null && !guestLobby.setOwn(diff)) {
+              // setOwn が false のときは保持して次の room で再試行（guestWantedOwn はそのまま）
+            }
+            // setOwn が true のときは次の room 参照で反映確認（diff が空になれば guestWantedOwn = null）
+          }
+        }
+      }
     }
     if (s.status === 'waiting' || s.status === 'playing') {
       if (s.ownName !== null) {
@@ -626,6 +656,10 @@ LTS.main = (function () {
               if (roomUi !== null && guestLobby !== null) {
                 roomUi.render(buildGuestRoomInput(guestLobby));
               }
+              // 結果にかかわらず希望値を保持（結果画面の間は変更が無視されるため、部屋復帰後に再送する）
+              if (guestWantedOwn === null) guestWantedOwn = {};
+              if (msg.control !== undefined) guestWantedOwn.control = msg.control;
+              if (msg.colorIdx !== undefined) guestWantedOwn.colorIdx = msg.colorIdx;
               if (!ok) {
                 LTS.ui.showMessage('設定を変更できませんでした');
               }
@@ -810,6 +844,7 @@ LTS.main = (function () {
     }
     guestTaken = false;
     guestInitialControlSent = false;  // 参加直後の初期操作タイプ送信フラグを戻す
+    guestWantedOwn = null;            // 6-15-fix3: ゲストロビー破棄時に保持していた希望値をリセット
     guestReadyIdAtTake = null;  // ゲストロビー破棄時に試合開始時点の readyCheckId もリセット（6-11a-fix）
     guestSwappedUntil = 0;
     guestLastRoomRef = null;
