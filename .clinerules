@@ -4,7 +4,7 @@
 - ソースは src/*.ts（編集対象）。js/*.js は tsc の生成物なので直接編集しない
 - 型定義は src/lts.d.ts に集約する（LTS.Player / LTS.GameState / LTS.Config など）
 - index.html は <script src="js/xxx.js"> の読み込み順に依存する
-（config → rules → rng → audio → input → ai → game → driver → protocol → netutil → validate → snapshot → transport → peertransport → netmux → extrapolate → client → host → roomlink → session → netjoin → netsession → (lib/peerjs.min.js) → peerlink → netlobby → render → ui → match → main）。順序を変える変更・スクリプト追加は事前に相談する。index.html は Cline に編集させず、人が手で編集する（?v= の更新も同様）
+（config → rules → rng → audio → input → ai → game → driver → protocol → netutil → validate → snapshot → transport → peertransport → netmux → extrapolate → client → host → roomlink → session → netjoin → netsession → (lib/peerjs.min.js) → peerlink → netlobby → render → ui → roomui → match → main）。順序を変える変更・スクリプト追加は事前に相談する。index.html は Cline に編集させず、人が手で編集する（?v= の更新も同様）
 
 ## 言語・方式
 - グローバル名前空間 window.LTS に登録する IIFE 方式を維持する。import / export は使わない（トップレベルに書かない）
@@ -68,7 +68,7 @@
 
 - lib/ 以下のファイル（PeerJS 本体など）は変更しない。追加・更新は事前に相談し、版・取得元・ハッシュを lib/README.md に記録する
 - グローバルの Peer（PeerJS）を参照してよいのは src/peerlink.ts のみ。他のモジュールは LTS.peerlink 経由でのみ通信ライブラリに触れる
-- 通信のICEサーバーはSTUNのみ（TURNは使わない）。変更する場合は事前に相談する
+- 通信のICEサーバーはSTUNとTURNを使用する。
 
 ## 段階5で追加された check と実行ルール
 
@@ -114,3 +114,9 @@
 - 時間のしきい値(30秒、5秒など)は config.ts の定数にし、lts.d.ts の Config にも追記する。
 - 実機確認が必要なステップは、報告に「実機確認が必要」と書く。実機確認は人が行う。
 - 外部由来の文字列（部屋コード、名前など）は textContent で表示する（innerHTML は使わない）。
+
+## 段階7の作業ルール
+- 段階6の作業ルールを全て引き継ぐ(段階5の作業ルールも含む)。
+- Cline は index.html / .clinerules / tools/run-checks.ps1 を編集しない。?v= の更新と run-checks.ps1 の $auto/$humanOnly の変更は人が行う。新しい check を追加するときは、報告に「run-checks.ps1 の $auto への追加が必要」と書く。
+- 「実機確認が必要か」「人間専用チェックが必要か」の判断は、Cline の報告に書いてあっても、人とアシスタントが決める。判断に迷う変更は、必要である側に倒して報告する。
+- 通信経路(ICE サーバー、TURN、経路表示)に関わる変更は、必ず「実機確認が必要」と書く。
