@@ -246,6 +246,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     control: string; ready: boolean; isSelf: boolean;
     pingBars: 0 | 1 | 2 | 3 | 4 | null;   // null = 「—」表示(ホスト行)
     pingText: string;                     // 例 '—' または describePing の label
+    routeText: string;                    // ゲスト行の経路表示（'直接' / '中継' / '—' / ''）。host・cpu 行は ''
     showKick: boolean;
   }
   interface RoomView {

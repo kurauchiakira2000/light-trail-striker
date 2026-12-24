@@ -393,6 +393,69 @@ countGroup('RU-13 モジュール読込', function () {
 });
 
 // ============================================================
+// RU-14 経路表示(routeText)
+// ============================================================
+countGroup('RU-14 経路表示', function () {
+  // direct → '直接'
+  var v = LTS.roomui.buildView(baseInput({
+    slots: [{ name: 'G', kind: 'guest', control: 'arrows', colorIdx: 1, ready: false, route: 'direct' }],
+    you: 0
+  }));
+  check(v.rows[0].routeText === '直接', 'RU-14a guest route=direct → 直接（実際=' + JSON.stringify(v.rows[0].routeText) + '）');
+
+  // relay → '中継'
+  v = LTS.roomui.buildView(baseInput({
+    slots: [{ name: 'G', kind: 'guest', control: 'arrows', colorIdx: 1, ready: false, route: 'relay' }],
+    you: 0
+  }));
+  check(v.rows[0].routeText === '中継', 'RU-14b guest route=relay → 中継（実際=' + JSON.stringify(v.rows[0].routeText) + '）');
+
+  // 未指定 → '—'
+  v = LTS.roomui.buildView(baseInput({
+    slots: [{ name: 'G', kind: 'guest', control: 'arrows', colorIdx: 1, ready: false }],
+    you: 0
+  }));
+  check(v.rows[0].routeText === '—', 'RU-14c guest route 未指定 → —（実際=' + JSON.stringify(v.rows[0].routeText) + '）');
+
+  // 不正値 → '—'
+  v = LTS.roomui.buildView(baseInput({
+    slots: [{ name: 'G', kind: 'guest', control: 'arrows', colorIdx: 1, ready: false, route: 'bogus' }],
+    you: 0
+  }));
+  check(v.rows[0].routeText === '—', 'RU-14d guest route 不正値 → —（実際=' + JSON.stringify(v.rows[0].routeText) + '）');
+
+  // host 行 → ''
+  v = LTS.roomui.buildView(baseInput({
+    slots: [{ name: 'ホスト', kind: 'host', control: 'arrows', colorIdx: 0, ready: true, route: 'direct' }],
+    you: 0
+  }));
+  check(v.rows[0].routeText === '', 'RU-14e host 行 → 空（実際=' + JSON.stringify(v.rows[0].routeText) + '）');
+
+  // cpu 行 → ''
+  v = LTS.roomui.buildView(baseInput({
+    slots: [{ name: 'CPU', kind: 'cpu', control: 'cpu', colorIdx: 3, ready: false, route: 'relay' }],
+    you: 0
+  }));
+  check(v.rows[0].routeText === '', 'RU-14f cpu 行 → 空（実際=' + JSON.stringify(v.rows[0].routeText) + '）');
+
+  // host/guest 両 role で guest 行の結果が同じ
+  var slots = [{ name: 'G', kind: 'guest', control: 'arrows', colorIdx: 1, ready: false, route: 'relay' }];
+  var vh = LTS.roomui.buildView(baseInput({ role: 'host', slots: slots, you: 0 }));
+  var vg = LTS.roomui.buildView(baseInput({ role: 'guest', slots: slots, you: 0 }));
+  check(vh.rows[0].routeText === vg.rows[0].routeText && vh.rows[0].routeText === '中継',
+    'RU-14g host/guest 両 role 同一結果（host=' + JSON.stringify(vh.rows[0].routeText) + ' guest=' + JSON.stringify(vg.rows[0].routeText) + '）');
+
+  // 入力非破壊（deep freeze でも例外なし、入力の route も不変）
+  var inputSlots = [{ name: 'G', kind: 'guest', control: 'arrows', colorIdx: 1, ready: false, route: 'direct' }];
+  var input = baseInput({ slots: inputSlots, you: 0 });
+  deepFreeze(input);
+  var ex = null;
+  try { LTS.roomui.buildView(input); } catch (e) { ex = e; }
+  check(ex === null, 'RU-14h deep freeze 入力でも例外なし（実際=' + (ex ? String(ex) : 'なし') + '）');
+  check(input.slots[0].route === 'direct', 'RU-14h 入力 route 不変');
+});
+
+// ============================================================
 // サマリー
 // ============================================================
 console.log('検証項目数=' + checked + ' 違反=' + violations);

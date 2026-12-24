@@ -63,6 +63,7 @@ LTS.roomui = (function () {
         isSelf: input.you === i,
         pingBars: null,
         pingText: '—',
+        routeText: '',
         showKick: false
       };
       if (slot.kind === 'host') {
@@ -76,6 +77,15 @@ LTS.roomui = (function () {
         row.pingBars = bars as 0 | 1 | 2 | 3 | 4;  // describePing / clamp により 0〜4 が保証済み
         row.pingText = desc.label;
       }
+      // ゲスト行のみ経路表示。direct→'直接'、relay→'中継'、未指定/不正値→'—'。host・cpu 行は ''。
+      var routeText: string = '';
+      if (slot.kind === 'guest') {
+        var route = slot.route;
+        if (route === 'direct') routeText = '直接';
+        else if (route === 'relay') routeText = '中継';
+        else routeText = '—';
+      }
+      row.routeText = routeText;
       if (input.role === 'host' && slot.kind === 'guest' && input.busy === false) {
         row.showKick = true;
       }
@@ -375,6 +385,14 @@ LTS.roomui = (function () {
           pingText.textContent = row.pingText;
           pingWrap.appendChild(pingText);
           rowEl.appendChild(pingWrap);
+
+          // 経路表示（routeText が '' でない行だけ。ping 表示の直後に追加）
+          if (row.routeText !== '') {
+            var routeSpan = document.createElement('span');
+            routeSpan.className = 'room-route';
+            routeSpan.textContent = row.routeText;
+            rowEl.appendChild(routeSpan);
+          }
 
           if (row.showKick) {
             var kick = document.createElement('button');
