@@ -51,6 +51,82 @@ LTS.peerlink = (function () {
         }
         return po;
     }
+    // 段階7-1a: ICE stats レポートから経路種別と RTT を解析する純関数。
+    // reports: RTCStatsReport を配列にしたもの（テストではプレーンオブジェクトの配列）。
+    // 選択中の candidate-pair の local/remote candidateType から direct/relay を判定し、
+    // currentRoundTripTime(秒) を ms に四捨五入する。例外は投げない。
+    function parseRoute(reports) {
+        'use strict';
+        if (!Array.isArray(reports)) {
+            return { route: null, rttMs: null };
+        }
+        var pair = null;
+        var transportReport = null;
+        var i = 0;
+        while (i < reports.length) {
+            var r = reports[i];
+            if (r && r.type === 'transport') {
+                transportReport = r;
+                break;
+            }
+            i++;
+        }
+        function findReport(id) {
+            var j = 0;
+            if (id == null) {
+                return null;
+            }
+            while (j < reports.length) {
+                var r2 = reports[j];
+                if (r2 && r2.id === id) {
+                    return r2;
+                }
+                j++;
+            }
+            return null;
+        }
+        if (transportReport && transportReport.selectedCandidatePairId != null) {
+            pair = findReport(transportReport.selectedCandidatePairId);
+        }
+        if (!pair) {
+            // フォールバック: selected===true または nominated===true かつ state==='succeeded'
+            var k = 0;
+            while (k < reports.length) {
+                var r = reports[k];
+                if (r && r.type === 'candidate-pair') {
+                    if (r.selected === true || (r.nominated === true && r.state === 'succeeded')) {
+                        pair = r;
+                        break;
+                    }
+                }
+                k++;
+            }
+        }
+        if (!pair) {
+            return { route: null, rttMs: null };
+        }
+        var local = findReport(pair.localCandidateId);
+        var remote = findReport(pair.remoteCandidateId);
+        var lt = local ? local.candidateType : null;
+        var rt = remote ? remote.candidateType : null;
+        var route = null;
+        if (lt === 'relay' || rt === 'relay') {
+            route = 'relay';
+        }
+        else if ((lt === 'host' || lt === 'srflx' || lt === 'prflx') &&
+            (rt === 'host' || rt === 'srflx' || rt === 'prflx')) {
+            route = 'direct';
+        }
+        else {
+            route = null;
+        }
+        var rttMs = null;
+        var rtt = pair.currentRoundTripTime;
+        if (typeof rtt === 'number' && isFinite(rtt) && rtt >= 0) {
+            rttMs = Math.round(rtt * 1000);
+        }
+        return { route: route, rttMs: rttMs };
+    }
     // PeerJS のデータチャネル（dc）を PeerLinkConn にラップする。
     function wrapConn(dc) {
         var dataCb = null;
@@ -114,6 +190,50 @@ LTS.peerlink = (function () {
                     return;
                 }
                 dc.close();
+            },
+            // 段階7-1a: 経路・RTT 取得（未使用・挙動不変。後段で wiring する）
+            getRoute: function (cb) {
+                'use strict';
+                var called = false;
+                function finish(info) {
+                    if (called) {
+                        return;
+                    }
+                    called = true;
+                    try {
+                        cb(info);
+                    }
+                    catch (e) { /* cb の例外は握りつぶす（2回目を呼ばない） */ }
+                }
+                if (closed || !dc || !dc.peerConnection || typeof dc.peerConnection.getStats !== 'function') {
+                    finish({ route: null, rttMs: null });
+                    return;
+                }
+                try {
+                    dc.peerConnection.getStats().then(function (reports) {
+                        if (closed) {
+                            finish({ route: null, rttMs: null });
+                            return;
+                        }
+                        try {
+                            var arr = [];
+                            reports.forEach(function (r) { arr.push(r); });
+                            finish(parseRoute(arr));
+                        }
+                        catch (e) {
+                            finish({ route: null, rttMs: null });
+                        }
+                    }, function () {
+                        if (closed) {
+                            finish({ route: null, rttMs: null });
+                            return;
+                        }
+                        finish({ route: null, rttMs: null });
+                    });
+                }
+                catch (e) {
+                    finish({ route: null, rttMs: null });
+                }
             }
         };
         return conn;
@@ -340,7 +460,9 @@ LTS.peerlink = (function () {
     }
     return {
         createHost: createHost,
-        connect: connect
+        connect: connect,
+        // 段階7-1a: 経路・RTT 解析（未使用・挙動不変）
+        parseRoute: parseRoute
     };
 })();
 //# sourceMappingURL=peerlink.js.map

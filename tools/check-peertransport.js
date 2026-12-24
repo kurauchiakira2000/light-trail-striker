@@ -1394,6 +1394,95 @@ runMatches();
 
 
 
+// ==== (E) getRoute (経路/RTT 取得) ====
+countGroup('(E) getRoute', function () {
+  function makeFakeConn(getRoute) {
+    return {
+      send: function (data) {},
+      close: function () {},
+      onData: function (cb) {},
+      onClose: function (cb) {},
+      getRoute: getRoute
+    };
+  }
+  function makeHostWithConn(conn) {
+    var host = { onConnection: function (cb) { host._cb = cb; } };
+    host.inject = function () { if (host._cb) { host._cb(conn); } };
+    return host;
+  }
+
+  // E-1 接続が無い → null 1回
+  (function () {
+    var p = newPeer();
+    var calls = [];
+    p.hostT.getRoute(9999, function (info) { calls.push(info); });
+    check(calls.length === 1, '(E-1) 接続なし cb 1回 (実際=' + calls.length + '回)');
+    check(calls[0] && calls[0].route === null && calls[0].rttMs === null, '(E-1) null');
+  })();
+
+  // E-2 conn.getRoute が無い (memlink の conn) → null 1回
+  (function () {
+    var p = newPeer();
+    var c = connectClient(p);
+    p.ml.pump();
+    var peerId = p.hostT.peers()[0];
+    var calls = [];
+    p.hostT.getRoute(peerId, function (info) { calls.push(info); });
+    check(calls.length === 1, '(E-2) getRoute 無し cb 1回 (実際=' + calls.length + '回)');
+    check(calls[0] && calls[0].route === null && calls[0].rttMs === null, '(E-2) null');
+  })();
+
+  // E-3 conn.getRoute に委譲
+  (function () {
+    var pending = null;
+    var fakeConn = makeFakeConn(function (cb) { pending = { cb: cb }; });
+    var host = makeHostWithConn(fakeConn);
+    var hostT = LTS.peertransport.createHostTransport({ host: host, firstPeerId: 10 });
+    host.inject();
+    var peerId = hostT.peers()[0];
+    var calls = [];
+    hostT.getRoute(peerId, function (info) { calls.push(info); });
+    check(peerId === 10, '(E-3) peerId=10 (実際=' + peerId + ')');
+    check(calls.length === 0, '(E-3) 委譲中 cb 未呼出');
+    pending.cb({ route: 'relay', rttMs: 123 });
+    check(calls.length === 1, '(E-3) 委譲結果 cb 1回 (実際=' + calls.length + '回)');
+    check(calls[0] && calls[0].route === 'relay' && calls[0].rttMs === 123,
+      '(E-3) route/rttMs 一致 (実際=' + JSON.stringify(calls[0]) + ')');
+  })();
+
+  // E-4 cb 例外 → 握りつぶし + callbackErrors++
+  (function () {
+    var pending = null;
+    var fakeConn = makeFakeConn(function (cb) { pending = { cb: cb }; });
+    var host = makeHostWithConn(fakeConn);
+    var hostT = LTS.peertransport.createHostTransport({ host: host, firstPeerId: 10 });
+    host.inject();
+    var peerId = hostT.peers()[0];
+    var before = hostT.stats().callbackErrors;
+    hostT.getRoute(peerId, function () { throw new Error('x'); });
+    pending.cb({ route: 'direct', rttMs: 10 });
+    var after = hostT.stats().callbackErrors;
+    check(after === before + 1, '(E-4) callbackErrors 増 (before=' + before + ' after=' + after + ')');
+  })();
+
+  // E-5 完了前の切断 → null
+  (function () {
+    var pending = null;
+    var fakeConn = makeFakeConn(function (cb) { pending = { cb: cb }; });
+    var host = makeHostWithConn(fakeConn);
+    var hostT = LTS.peertransport.createHostTransport({ host: host, firstPeerId: 10 });
+    host.inject();
+    var peerId = hostT.peers()[0];
+    var calls = [];
+    hostT.getRoute(peerId, function (info) { calls.push(info); });
+    check(calls.length === 0, '(E-5) 委譲中 cb 未呼出');
+    hostT.closePeer(peerId);
+    pending.cb({ route: 'direct', rttMs: 50 });
+    check(calls.length === 1 && calls[0].route === null && calls[0].rttMs === null,
+      '(E-5) 完了前切断 → null (実際=' + JSON.stringify(calls[0]) + ')');
+  })();
+});
+
 // ============================================================
 // サマリー
 // ============================================================

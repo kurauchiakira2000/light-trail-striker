@@ -221,6 +221,36 @@ LTS.peertransport = (function () {
             onPeerOpen: function (cb) {
                 onOpenCb = cb;
             },
+            // 段階7-1a: 経路・RTT 取得（未使用・挙動不変。後段で wiring する）
+            getRoute: function (peerId, cb) {
+                'use strict';
+                var called = false;
+                function finish(info) {
+                    if (called) {
+                        return;
+                    }
+                    called = true;
+                    try {
+                        cb(info);
+                    }
+                    catch (e) {
+                        stats.callbackErrors++;
+                    }
+                }
+                var conn = conns[peerId];
+                if (!conn || typeof conn.getRoute !== 'function') {
+                    finish({ route: null, rttMs: null });
+                    return;
+                }
+                conn.getRoute(function (info) {
+                    // 完了前にそのピアが切断された場合は null
+                    if (!conns[peerId]) {
+                        finish({ route: null, rttMs: null });
+                        return;
+                    }
+                    finish(info);
+                });
+            },
             stats: function () {
                 return statsCopy(stats);
             }

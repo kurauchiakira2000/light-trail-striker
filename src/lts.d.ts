@@ -1024,11 +1024,16 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
 
   // PeerLink 上の Transport 実装（段階5-6a）
   // PeerJS に依存しない接続の抽象。
+  // 段階7-1a: 経路種別と通信往復時間（未使用・挙動不変。後段で wiring する）
+  type RouteKind = 'direct' | 'relay';
+  interface RouteInfo { route: RouteKind | null; rttMs: number | null; }
+
   interface PeerLinkConn {
     send(data: string): void;                 // 失敗時は例外を投げてよい
     close(): void;
     onData(cb: (data: unknown) => void): void;     // 受信。string 以外が来ることもあるので unknown
     onClose(cb: () => void): void;
+    getRoute?(cb: (info: RouteInfo) => void): void;  // 段階7-1a 任意
   }
   interface PeerLinkHost {
     onConnection(cb: (conn: PeerLinkConn) => void): void;   // 着信（1つだけ登録。後から呼ぶと置き換え）
@@ -1044,6 +1049,7 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
     unlock(): void;                                 // lock を解除し、以降の新規接続を受理する
     onPeerOpen(cb: (peerId: number) => void): void; // 新規接続の受理通知（1つだけ）
     stats(): PeerTransportStats;
+    getRoute(peerId: number, cb: (info: RouteInfo) => void): void;  // 段階7-1a
   }
   interface PeerClientTransport extends ClientTransport {
     stats(): PeerTransportStats;
@@ -1078,6 +1084,7 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
   interface PeerLinkModule {
     createHost(opts: PeerLinkHostOptions): PeerLinkHostHandle;
     connect(opts: PeerLinkConnectOptions): PeerLinkClientHandle;
+    parseRoute(reports: any[]): RouteInfo;  // 段階7-1a TODO(type): reports は RTCStatsReport[] 相当（PeerJS 型定義を持たないため any）
   }
 }
 

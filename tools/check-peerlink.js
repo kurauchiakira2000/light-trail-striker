@@ -210,7 +210,13 @@ function FakeDC(localPeer, remoteId) {
   this.closed = false;
   this.dead = false;
   this._cbs = {};
+  // 段階7-1a: テスト側から getStats の完了タイミングを制御するためのフック。
+  // 全インスタンスで同オブジェクトを参照し、テストが getStats を差し替える。
+  this.peerConnection = FakeDC.defaultPeerConnection;
 }
+FakeDC.defaultPeerConnection = {
+  getStats: function () { return { then: function () {} }; }  // 未設定時は完了しない
+};
 FakeDC.prototype.on = function (ev, cb) {
   'use strict';
   this._cbs[ev] = this._cbs[ev] || [];
@@ -760,6 +766,235 @@ countGroup('P-11 統合', function () {
   check(ps.sendErrors === 0 && gs.sendErrors === 0, 'P-11 sendErrors 0 (host=' + ps.sendErrors + ' guest=' + gs.sendErrors + ')');
   check(ps.badJson === 0 && gs.badJson === 0, 'P-11 badJson 0 (host=' + ps.badJson + ' guest=' + gs.badJson + ')');
   check(sess.state.frame > 0, 'P-11 ホスト終了時 frame>0 (実際=' + sess.state.frame + ')');
+});
+
+// ============================================================
+// P-12 parseRoute (経路/RTT 解析)
+// ============================================================
+countGroup('P-12 parseRoute', function () {
+  var PR = LTS.peerlink.parseRoute;
+  check(typeof PR === 'function', 'P-12 parseRoute は関数');
+
+  (function () {
+    var info = PR([
+      { type: 'transport', selectedCandidatePairId: 'pair1' },
+      { id: 'pair1', type: 'candidate-pair', selected: true, state: 'succeeded',
+        localCandidateId: 'lc1', remoteCandidateId: 'rc1', currentRoundTripTime: 0.05 },
+      { id: 'lc1', type: 'local-candidate', candidateType: 'host' },
+      { id: 'rc1', type: 'remote-candidate', candidateType: 'srflx' }
+    ]);
+    check(info.route === 'direct' && info.rttMs === 50,
+      'P-12a transport selected → direct rttMs=50 (実際=' + JSON.stringify(info) + ')');
+  })();
+
+  (function () {
+    var info = PR([
+      { type: 'transport', selectedCandidatePairId: 'pair1' },
+      { id: 'pair1', type: 'candidate-pair', selected: true, localCandidateId: 'lc1', remoteCandidateId: 'rc1' },
+      { id: 'lc1', candidateType: 'relay' },
+      { id: 'rc1', candidateType: 'host' }
+    ]);
+    check(info.route === 'relay' && info.rttMs === null,
+      'P-12b local relay → relay (実際=' + JSON.stringify(info) + ')');
+  })();
+
+  (function () {
+    var info = PR([
+      { id: 'pair1', type: 'candidate-pair', selected: true, localCandidateId: 'lc1', remoteCandidateId: 'rc1' },
+      { id: 'lc1', candidateType: 'host' },
+      { id: 'rc1', candidateType: 'relay' }
+    ]);
+    check(info.route === 'relay', 'P-12c remote relay → relay');
+  })();
+
+  (function () {
+    var info = PR([
+      { id: 'pair1', type: 'candidate-pair', selected: true, localCandidateId: 'lc1', remoteCandidateId: 'rc1' },
+      { id: 'lc1', candidateType: 'host' },
+      { id: 'rc1', candidateType: 'host' }
+    ]);
+    check(info.route === 'direct', 'P-12d selected===true フォールバック → direct');
+  })();
+
+  (function () {
+    var info = PR([
+      { id: 'pair1', type: 'candidate-pair', nominated: true, state: 'succeeded', localCandidateId: 'lc1', remoteCandidateId: 'rc1' },
+      { id: 'lc1', candidateType: 'prflx' },
+      { id: 'rc1', candidateType: 'srflx' }
+    ]);
+    check(info.route === 'direct', 'P-12e nominated+succeeded フォールバック → direct');
+  })();
+
+  (function () {
+    var info = PR([
+      { type: 'transport', selectedCandidatePairId: 'pairDirect' },
+      { id: 'pairDirect', type: 'candidate-pair', selected: true, localCandidateId: 'lc1', remoteCandidateId: 'rc1' },
+      { id: 'lc1', candidateType: 'host' },
+      { id: 'rc1', candidateType: 'host' },
+      { id: 'pairRelay', type: 'candidate-pair', localCandidateId: 'lc2', remoteCandidateId: 'rc2' },
+      { id: 'lc2', candidateType: 'relay' },
+      { id: 'rc2', candidateType: 'host' }
+    ]);
+    check(info.route === 'direct', 'P-12f 選択ペアが direct なら relay 混在でも direct');
+  })();
+
+  (function () {
+    var info = PR([
+      { type: 'transport', selectedCandidatePairId: 'pair1' },
+      { id: 'pair1', type: 'candidate-pair', selected: true, localCandidateId: 'missing', remoteCandidateId: 'rc1' },
+      { id: 'rc1', candidateType: 'host' }
+    ]);
+    check(info.route === null && info.rttMs === null, 'P-12g 候補欠落 → null (実際=' + JSON.stringify(info) + ')');
+  })();
+
+  (function () {
+    function mk(rtt) {
+      return PR([
+        { id: 'pair1', type: 'candidate-pair', selected: true, localCandidateId: 'lc1', remoteCandidateId: 'rc1',
+          currentRoundTripTime: rtt },
+        { id: 'lc1', candidateType: 'host' },
+        { id: 'rc1', candidateType: 'host' }
+      ]);
+    }
+    check(mk(0.123).rttMs === 123, 'P-12h 0.123秒 → 123ms (実際=' + mk(0.123).rttMs + ')');
+    check(mk(0).rttMs === 0, 'P-12h 0秒 → 0ms');
+    check(mk(Infinity).rttMs === null, 'P-12h Infinity → null');
+    check(mk(-1).rttMs === null, 'P-12h 負値 → null');
+    check(mk(NaN).rttMs === null, 'P-12h NaN → null');
+    check(mk('abc').rttMs === null, 'P-12h 文字列 → null');
+    check(mk(0.05).route === 'direct', 'P-12h rtt あり direct');
+  })();
+
+  (function () {
+    var info = PR([]);
+    check(info.route === null && info.rttMs === null, 'P-12i 空配列 → null');
+  })();
+
+  (function () {
+    check(PR(null).route === null && PR(null).rttMs === null, 'P-12j null → null');
+    check(PR(undefined).route === null && PR(undefined).rttMs === null, 'P-12j undefined → null');
+    check(PR({}).route === null && PR({}).rttMs === null, 'P-12j オブジェクト → null');
+    check(PR('x').route === null && PR('x').rttMs === null, 'P-12j 文字列 → null');
+  })();
+});
+
+// ============================================================
+// P-13 getRoute (経路/RTT 取得)
+// ============================================================
+countGroup('P-13 getRoute', function () {
+  var origGetStats = FakeDC.defaultPeerConnection.getStats;
+  var g13Seq = 0;
+  function makePending() {
+    var res, rej;
+    var p = {
+      then: function (onOk, onNg) { res = onOk; rej = onNg; },
+      fireOk: function (reports) { if (res) { res(reports); } },
+      fireNg: function () { if (rej) { rej(); } }
+    };
+    return p;
+  }
+  function freshConn() {
+    var hostConn = null, guestConn = null;
+    var id = 'G13-' + g13Seq++;
+    var host = LTS.peerlink.createHost({ id: id, Peer: FakePeer, onOpen: function () {} });
+    host.host.onConnection(function (conn) { hostConn = conn; });
+    var guest = LTS.peerlink.connect({ hostId: id, Peer: FakePeer, onOpen: function (conn) { guestConn = conn; }, onError: function () {} });
+    net.pump();
+    return { host: hostConn, guest: guestConn };
+  }
+
+  (function () {
+    var c = freshConn();
+    var pending = makePending();
+    FakeDC.defaultPeerConnection.getStats = function () { return pending; };
+    var calls = [];
+    c.host.getRoute(function (info) { calls.push(info); });
+    check(calls.length === 0, 'P-13a getStats 保留中 cb 未呼出');
+    pending.fireOk([
+      { type: 'transport', selectedCandidatePairId: 'p1' },
+      { id: 'p1', type: 'candidate-pair', selected: true, localCandidateId: 'a', remoteCandidateId: 'b' },
+      { id: 'a', candidateType: 'host' },
+      { id: 'b', candidateType: 'srflx' }
+    ]);
+    check(calls.length === 1, 'P-13a cb 1回 (実際=' + calls.length + '回)');
+    check(calls[0] && calls[0].route === 'direct', 'P-13a route=direct');
+    pending.fireOk([{}]);  // 2回目は呼ばれない
+    check(calls.length === 1, 'P-13a 2回目の fireOk でも cb 増えなし');
+  })();
+
+  (function () {
+    var c = freshConn();
+    FakeDC.defaultPeerConnection.getStats = undefined;
+    var calls = [];
+    c.host.getRoute(function (info) { calls.push(info); });
+    check(calls.length === 1, 'P-13b getStats なし cb 1回 (実際=' + calls.length + '回)');
+    check(calls[0] && calls[0].route === null && calls[0].rttMs === null, 'P-13b null');
+    FakeDC.defaultPeerConnection.getStats = origGetStats;
+  })();
+
+  (function () {
+    var c = freshConn();
+    var pending = makePending();
+    FakeDC.defaultPeerConnection.getStats = function () { return pending; };
+    var calls = [];
+    c.host.getRoute(function (info) { calls.push(info); });
+    check(calls.length === 0, 'P-13c 保留中 cb 未呼出');
+    pending.fireNg();
+    check(calls.length === 1, 'P-13c reject cb 1回 (実際=' + calls.length + '回)');
+    check(calls[0] && calls[0].route === null && calls[0].rttMs === null, 'P-13c null');
+  })();
+
+  (function () {
+    var c = freshConn();
+    c.host.close();
+    net.pump();
+    var pending = makePending();
+    FakeDC.defaultPeerConnection.getStats = function () { return pending; };
+    var calls = [];
+    c.host.getRoute(function (info) { calls.push(info); });
+    check(calls.length === 1, 'P-13d 閉じた接続 cb 1回 (実際=' + calls.length + '回)');
+    check(calls[0] && calls[0].route === null && calls[0].rttMs === null, 'P-13d null');
+  })();
+
+  (function () {
+    var c = freshConn();
+    var pending = makePending();
+    FakeDC.defaultPeerConnection.getStats = function () { return pending; };
+    var calls = [];
+    c.host.getRoute(function (info) { calls.push(info); });
+    check(calls.length === 0, 'P-13e 保留中 cb 未呼出');
+    c.host.close();
+    net.pump();
+    check(calls.length === 0, 'P-13e 切断後も cb 未呼出');
+    pending.fireOk([
+      { id: 'p1', type: 'candidate-pair', selected: true, localCandidateId: 'a', remoteCandidateId: 'b' },
+      { id: 'a', candidateType: 'host' },
+      { id: 'b', candidateType: 'host' }
+    ]);
+    check(calls.length === 1, 'P-13e 完了後 cb 1回 (実際=' + calls.length + '回)');
+    check(calls[0] && calls[0].route === null && calls[0].rttMs === null, 'P-13e 完了前切断 → null');
+  })();
+
+  (function () {
+    var c = freshConn();
+    var pending = makePending();
+    FakeDC.defaultPeerConnection.getStats = function () { return pending; };
+    var calls = [];
+    c.host.getRoute(function (info) { calls.push(info); throw new Error('boom'); });
+    check(calls.length === 0, 'P-13f 保留中 cb 未呼出');
+    var ex = null;
+    try { pending.fireOk([
+      { id: 'p1', type: 'candidate-pair', selected: true, localCandidateId: 'a', remoteCandidateId: 'b' },
+      { id: 'a', candidateType: 'host' },
+      { id: 'b', candidateType: 'host' }
+    ]); } catch (e) { ex = e; }
+    check(ex === null, 'P-13f cb 例外が外部に漏れない');
+    check(calls.length === 1, 'P-13f cb 1回 (実際=' + calls.length + '回)');
+    pending.fireOk([{}]);  // 2回目は呼ばれない
+    check(calls.length === 1, 'P-13f 2回目の fireOk でも cb 増えなし');
+  })();
+
+  FakeDC.defaultPeerConnection.getStats = origGetStats;
 });
 
 // ============================================================
