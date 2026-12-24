@@ -155,6 +155,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     ROOM_CODE_LOCK_SEC: number;                     // ゲスト: ルームコード入力待機時間(秒)
     ROOM_SWAPPED_NOTICE_SEC: number;                // 部屋: 色強制入れ替え通知の表示時間(秒)
     ROOM_KICKED_NOTICE_SEC: number;                 // ゲスト: キックされたゲストが部屋画面で通知を見てから控室へ戻るまでの秒数(秒)。起点は kicked を最初に検出した時刻
+    ROUTE_UPDATE_SEC: number;                       // ホスト: ゲスト経路(direct/relay)の取得間隔(秒)
     ROOM_MAX_PLAYERS: number;                       // 部屋: 最大参加人数
     ROOM_COLOR_COUNT: number;                       // ネオンカラーの数
     MATCH_ID_LEN: number;                           // 試合IDの長さ(英数小文字)
@@ -217,7 +218,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
 
   // 部屋スロット（段階6-1b。netlobby/netjoin で使用予定。ここでは型のみ追加し、受信側の validate のみ検証する）
   type RoomSlotKind = 'host' | 'guest' | 'cpu';
-  interface RoomSlot { name: string; kind: RoomSlotKind; control: string; colorIdx: number; ready: boolean; }
+  interface RoomSlot { name: string; kind: RoomSlotKind; control: string; colorIdx: number; ready: boolean; route?: RouteKind; }
   interface RoomPending { name: string; }
 
   // 部屋の状態（段階6-4a）。confirmed は確定フラグ、slots はホスト行＋ゲスト行のコピー。
@@ -912,6 +913,9 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
     setHostOwn(msg: { control?: string; colorIdx?: number }): boolean;
     // 段階6-11b-2a: ゲストの色要求でホスト色が強制交換されたかを1回だけ返す。読み出した後は false に戻す（destroyed でも例外なし）。
     takeSwapped(): boolean;
+    // 段階7-1b: ゲスト参加順の経路情報の配列。未取得は { route: null, rttMs: null }。
+    // 返した値を書き換えても内部に影響しない。destroyed なら空配列。
+    routes(): RouteInfo[];
     // 段階6-13: 直前/現在の試合ID（launch で決定、destroy で null。returnToRoom 後は次の launch まで保持される。destroyed でも例外なし。）
     lastMatchId(): string | null;
     // 段階6-13: 直前/現在の試合の戦績記録を組み立てる（サーバ加算はトラックB4。ここでは組み立てのみ）。

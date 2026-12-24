@@ -369,6 +369,8 @@ LTS.validate = (function () {
         var cidx: unknown = ss.colorIdx;
         if (!isInteger(cidx as number) || (cidx as number) < 0 || (cidx as number) >= C.ROOM_COLOR_COUNT) return { ok: false, reason: 'bad_room' };
         if (typeof ss.ready !== 'boolean') return { ok: false, reason: 'bad_room' };
+        var sroute: unknown = ss.route;
+        if (sroute !== undefined && sroute !== 'direct' && sroute !== 'relay') return { ok: false, reason: 'bad_room' };
       }
       if (!Array.isArray(m.pending) || m.pending.length > MAX_PLAYERS) return { ok: false, reason: 'bad_room' };
       var pend: unknown[] = m.pending as unknown[];

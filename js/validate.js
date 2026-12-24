@@ -431,6 +431,9 @@ LTS.validate = (function () {
                     return { ok: false, reason: 'bad_room' };
                 if (typeof ss.ready !== 'boolean')
                     return { ok: false, reason: 'bad_room' };
+                var sroute = ss.route;
+                if (sroute !== undefined && sroute !== 'direct' && sroute !== 'relay')
+                    return { ok: false, reason: 'bad_room' };
             }
             if (!Array.isArray(m.pending) || m.pending.length > MAX_PLAYERS)
                 return { ok: false, reason: 'bad_room' };

@@ -17,6 +17,7 @@ const fakepeer = require('./fakepeer');
 const { mulberry32 } = netsim;
 
 var FakePeer = fakepeer.FakePeer;
+var FakeDC = fakepeer.FakeDC;
 var pump = fakepeer.pump;
 var step = fakepeer.step;
 var net = fakepeer.net;
@@ -5702,6 +5703,107 @@ countGroup('GL7-15 ゲストが送った ready の直接観測', function () {
     gl1.lobby.destroy();
   })();
 
+});
+
+// ============================================================
+// GL-route 経路（段階7-1b）
+// ============================================================
+countGroup('GL-route 経路（段階7-1b）', function () {
+  var origPeerConn = FakeDC.prototype.peerConnection;
+  var origDefaultPeerConn = FakeDC.defaultPeerConnection;
+  FakeDC.defaultPeerConnection = {};
+  FakeDC.prototype.peerConnection = FakeDC.defaultPeerConnection;
+  try {
+    function makePending() {
+      var res;
+      var p = {
+        then: function (onOk) { res = onOk; },
+        fireOk: function (reports) { if (res) { res(reports); } }
+      };
+      return p;
+    }
+    function directReports() {
+      return [
+        { type: 'transport', selectedCandidatePairId: 'p1' },
+        { id: 'p1', type: 'candidate-pair', selected: true, localCandidateId: 'a', remoteCandidateId: 'b', currentRoundTripTime: 0.05 },
+        { id: 'a', candidateType: 'host' },
+        { id: 'b', candidateType: 'srflx' }
+      ];
+    }
+    function nullReports() {
+      return [{}];
+    }
+
+    // ---- GL-route-1 route がゲストの room.slots にコピーされる ----
+    (function () {
+      var clk = { v: 0 };
+      var hostLobby = LTS.netlobby.createHostLobby({
+        maxGuests: 1, now: function () { return clk.v; }, random: function () { return 0; },
+        Peer: FakePeer, onChange: function () {}
+      });
+      pump(); pump();
+      var gl = createGuestLobby(hostLobby.state().roomId, clk, 'g0');
+      waitUntilWaiting(hostLobby, gl.lobby, clk, 200);
+      check(gl.lobby.state().status === 'waiting', 'GL-route-1 ゲスト waiting');
+
+      var pendings = [];
+      FakeDC.defaultPeerConnection.getStats = function () {
+        var p = makePending();
+        pendings.push(p);
+        return p;
+      };
+
+      hostLobby.heartbeat();
+      pendings[0].fireOk(directReports());
+      pump();
+      gl.lobby.tick();
+
+      var room = gl.lobby.state().room;
+      check(room !== null && room.slots.length >= 2 && room.slots[1].route === 'direct',
+        'GL-route-1 ゲスト room.slots[1].route=direct (実際=' + JSON.stringify(room && room.slots) + ')');
+
+      FakeDC.defaultPeerConnection.getStats = undefined;
+      hostLobby.destroy();
+      gl.lobby.destroy();
+    })();
+
+    // ---- GL-route-2 route なしは route プロパティを付けない ----
+    (function () {
+      var clk = { v: 0 };
+      var hostLobby = LTS.netlobby.createHostLobby({
+        maxGuests: 1, now: function () { return clk.v; }, random: function () { return 0; },
+        Peer: FakePeer, onChange: function () {}
+      });
+      pump(); pump();
+      var gl = createGuestLobby(hostLobby.state().roomId, clk, 'g0');
+      waitUntilWaiting(hostLobby, gl.lobby, clk, 200);
+
+      var pendings = [];
+      FakeDC.defaultPeerConnection.getStats = function () {
+        var p = makePending();
+        pendings.push(p);
+        return p;
+      };
+
+      hostLobby.heartbeat();
+      pendings[0].fireOk(nullReports());
+      pump();
+      gl.lobby.tick();
+
+      var room = gl.lobby.state().room;
+      var gslot = room && room.slots[1];
+      check(gslot.route === undefined && ('route' in gslot) === false,
+        'GL-route-2 ゲスト room.slots[1] route プロパティなし (実際=' + JSON.stringify(gslot) + ')');
+
+      FakeDC.defaultPeerConnection.getStats = undefined;
+      hostLobby.destroy();
+      gl.lobby.destroy();
+    })();
+
+  } finally {
+    FakeDC.prototype.peerConnection = origPeerConn;
+    FakeDC.defaultPeerConnection = origDefaultPeerConn;
+  }
 });
 
 console.log('検証項目数=' + checked + ' 違反=' + violations);

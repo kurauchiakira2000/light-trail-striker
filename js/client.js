@@ -203,7 +203,13 @@ LTS.client = (function () {
                                 var si = 0;
                                 while (si < msg.slots.length) {
                                     var slot = msg.slots[si];
-                                    outSlots.push({ name: slot.name, kind: slot.kind, control: slot.control, colorIdx: slot.colorIdx, ready: slot.ready });
+                                    var outSlot = {
+                                        name: slot.name, kind: slot.kind, control: slot.control, colorIdx: slot.colorIdx, ready: slot.ready
+                                    };
+                                    if (slot.route !== undefined) {
+                                        outSlot.route = slot.route;
+                                    }
+                                    outSlots.push(outSlot);
                                     si++;
                                 }
                                 var outPending = [];

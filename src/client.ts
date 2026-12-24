@@ -204,11 +204,17 @@ LTS.client = (function () {
             } else if (msg.type === 'room') {
               // slots/pending はコピーを新規オブジェクトに作って渡す（参照共有を避ける）。
               // swapped は undefined のときはキー自体を付けない。
-              var outSlots: { name: string; kind: LTS.RoomSlotKind; control: string; colorIdx: number; ready: boolean }[] = [];
+              var outSlots: { name: string; kind: LTS.RoomSlotKind; control: string; colorIdx: number; ready: boolean; route?: LTS.RouteKind }[] = [];
               var si = 0;
               while (si < msg.slots.length) {
                 var slot = msg.slots[si];
-                outSlots.push({ name: slot.name, kind: slot.kind, control: slot.control, colorIdx: slot.colorIdx, ready: slot.ready });
+                var outSlot: { name: string; kind: LTS.RoomSlotKind; control: string; colorIdx: number; ready: boolean; route?: LTS.RouteKind } = {
+                  name: slot.name, kind: slot.kind, control: slot.control, colorIdx: slot.colorIdx, ready: slot.ready
+                };
+                if (slot.route !== undefined) {
+                  outSlot.route = slot.route;
+                }
+                outSlots.push(outSlot);
                 si++;
               }
               var outPending: { name: string }[] = [];

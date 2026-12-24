@@ -876,6 +876,21 @@ countGroup('P-12 parseRoute', function () {
     check(PR({}).route === null && PR({}).rttMs === null, 'P-12j オブジェクト → null');
     check(PR('x').route === null && PR('x').rttMs === null, 'P-12j 文字列 → null');
   })();
+
+  (function () {
+    // selectedCandidatePairId が指すペアより「前」に、relay で nominated+succeeded な別ペアが並んでも、
+    // 選択ペア（direct）で判定されることを確認する（段階7-1b 前回未検出の再確認）。
+    var info = PR([
+      { id: 'pairRelay', type: 'candidate-pair', nominated: true, state: 'succeeded', localCandidateId: 'lc2', remoteCandidateId: 'rc2' },
+      { id: 'lc2', candidateType: 'relay' },
+      { id: 'rc2', candidateType: 'host' },
+      { type: 'transport', selectedCandidatePairId: 'pair1' },
+      { id: 'pair1', type: 'candidate-pair', selected: true, state: 'succeeded', localCandidateId: 'lc1', remoteCandidateId: 'rc1' },
+      { id: 'lc1', candidateType: 'host' },
+      { id: 'rc1', candidateType: 'host' }
+    ]);
+    check(info.route === 'direct', 'P-12k 選択ペアより前に中継ペアが並んでも選択ペアで判定 (実際=' + JSON.stringify(info) + ')');
+  })();
 });
 
 // ============================================================

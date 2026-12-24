@@ -355,11 +355,20 @@ var cases = [
     ['(down) keepAlive pings 文字列要素 bad_pings', function () { checkDownInvalid({ type: 'keepAlive', seq: 1, pings: ['a'] }, 100, '(down) keepAlive pings 文字列要素 bad_pings'); }, false],
     ['(down) keepAlive pings 非配列 bad_pings', function () { checkDownInvalid({ type: 'keepAlive', seq: 1, pings: 'notarray' }, 100, '(down) keepAlive pings 非配列 bad_pings'); }, false]
   );
+  // 段階7-1b: room slots[].route の検証
+  cases61b.push(
+    ['(down) room slot route なし ok', function () { checkDownValid({ type: 'room', confirmed: true, you: 0, slots: [{ name: 'P', kind: 'host', control: 'arrows', colorIdx: 0, ready: true }], pending: [] }, 100, '(down) room slot route なし ok'); }, true],
+    ['(down) room slot route direct ok', function () { checkDownValid({ type: 'room', confirmed: true, you: 0, slots: [{ name: 'P', kind: 'guest', control: 'arrows', colorIdx: 1, ready: true, route: 'direct' }], pending: [] }, 100, '(down) room slot route direct ok'); }, true],
+    ['(down) room slot route relay ok', function () { checkDownValid({ type: 'room', confirmed: true, you: 0, slots: [{ name: 'P', kind: 'guest', control: 'arrows', colorIdx: 1, ready: true, route: 'relay' }], pending: [] }, 100, '(down) room slot route relay ok'); }, true],
+    ['(down) room slot route bogus bad_room', function () { checkDownInvalid({ type: 'room', confirmed: true, you: 0, slots: [{ name: 'P', kind: 'guest', control: 'arrows', colorIdx: 1, ready: true, route: 'bogus' }], pending: [] }, 100, '(down) room slot route bogus bad_room'); }, false],
+    ['(down) room slot route 数値 bad_room', function () { checkDownInvalid({ type: 'room', confirmed: true, you: 0, slots: [{ name: 'P', kind: 'guest', control: 'arrows', colorIdx: 1, ready: true, route: 5 }], pending: [] }, 100, '(down) room slot route 数値 bad_room'); }, false],
+    ['(down) room slot route null bad_room', function () { checkDownInvalid({ type: 'room', confirmed: true, you: 0, slots: [{ name: 'P', kind: 'guest', control: 'arrows', colorIdx: 1, ready: true, route: null }], pending: [] }, 100, '(down) room slot route null bad_room'); }, false]
+  );
   for (var j = 0; j < cases61b.length; j++) {
     cases.push(cases61b[j]);
   }
   // ---- 段階6-1b 追加ケース数のガード ----
-  ok(cases61b.length === 61, '段階6-1b 追加ケース数=' + cases61b.length + ' 期待=61');
+  ok(cases61b.length === 67, '段階6-1b 追加ケース数=' + cases61b.length + ' 期待=67');
 
   // ---- 段階6-4d-1a: roomKick 追加ケース ----
   var cases64d1 = [];

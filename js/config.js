@@ -118,6 +118,7 @@ LTS.config = (function () {
     var WAIT_HOLD_INTERVAL_FRAMES = 10; // ホスト待機中に健全なピアへ hold を送る間隔(frame)
     var KEEPALIVE_INTERVAL_SEC = 1; // 部屋およびキック後ピアへの生存確認の周期(秒)
     var ROOM_KICK_SEC = 5; // 部屋: 生存確認の応答が滞ったゲストをキックする秒数(秒)
+    var ROUTE_UPDATE_SEC = 3; // ホスト: ゲスト経路(direct/relay)の取得間隔(秒)。初回は即時。
     var LOBBY_PING_STALE_SEC = 3; // 段階5-12e-1a: 控室での直近 ack からこの秒数を超えると keepAlive に rtt を載せない(秒)
     // 5-12d-2: シグナリング切断後の再接続（ホストロビー）。n 回目の試行は、前回の失敗から delays[n-1] 秒後。最大 8 回。
     var SIGNALING_RETRY_DELAYS_SEC = [1, 2, 4, 8, 15, 30, 30, 30];
@@ -217,6 +218,7 @@ LTS.config = (function () {
         WAIT_HOLD_INTERVAL_FRAMES: WAIT_HOLD_INTERVAL_FRAMES,
         KEEPALIVE_INTERVAL_SEC: KEEPALIVE_INTERVAL_SEC,
         ROOM_KICK_SEC: ROOM_KICK_SEC,
+        ROUTE_UPDATE_SEC: ROUTE_UPDATE_SEC,
         LOBBY_PING_STALE_SEC: LOBBY_PING_STALE_SEC,
         SIGNALING_RETRY_DELAYS_SEC: SIGNALING_RETRY_DELAYS_SEC,
         SIGNALING_ATTEMPT_TIMEOUT_SEC: SIGNALING_ATTEMPT_TIMEOUT_SEC,

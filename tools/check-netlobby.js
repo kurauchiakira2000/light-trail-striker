@@ -16,6 +16,7 @@ const fakepeer = require('./fakepeer');
 const { mulberry32 } = netsim;
 
 var FakePeer = fakepeer.FakePeer;
+var FakeDC = fakepeer.FakeDC;
 var pump = fakepeer.pump;
 var dropSignaling = fakepeer.dropSignaling;
 
@@ -11288,6 +11289,564 @@ countGroup('MR-10 2戦目の launch で lastMatchId() が変更される', funct
     sess2.destroy();
   }
   lobby.destroy();
+});
+
+// ============================================================
+// L-7b 経路取得（段階7-1b）
+// ============================================================
+countGroup('L-7b 経路取得（段階7-1b）', function () {
+  var origPeerConn = FakeDC.prototype.peerConnection;
+  var origDefaultPeerConn = FakeDC.defaultPeerConnection;
+  FakeDC.defaultPeerConnection = {};
+  FakeDC.prototype.peerConnection = FakeDC.defaultPeerConnection;
+  var origGetStats = undefined;
+  try {
+    function makePending() {
+      var res;
+      var p = {
+        then: function (onOk) { res = onOk; },
+        fireOk: function (reports) { if (res) { res(reports); } }
+      };
+      return p;
+    }
+    function directReports() {
+      return [
+        { type: 'transport', selectedCandidatePairId: 'p1' },
+        { id: 'p1', type: 'candidate-pair', selected: true, localCandidateId: 'a', remoteCandidateId: 'b', currentRoundTripTime: 0.05 },
+        { id: 'a', candidateType: 'host' },
+        { id: 'b', candidateType: 'srflx' }
+      ];
+    }
+    function relayReports() {
+      return [
+        { type: 'transport', selectedCandidatePairId: 'p1' },
+        { id: 'p1', type: 'candidate-pair', selected: true, localCandidateId: 'a', remoteCandidateId: 'b' },
+        { id: 'a', candidateType: 'relay' },
+        { id: 'b', candidateType: 'host' }
+      ];
+    }
+    function nullReports() {
+      return [{}];
+    }
+    function createGuestRouteLobby(hostLobby, clk, name) {
+      var roomId = hostLobby.state().roomId;
+      return LTS.netlobby.createGuestLobby({
+        roomCode: roomId, name: name,
+        Peer: FakePeer,
+        now: function () { return clk.v; },
+        onChange: function () {},
+        onEvent: function () {}
+      });
+    }
+    function stepBothRoute(lobby, gl, clk) {
+      pump();
+      lobby.tick();
+      gl.tick();
+      pump();
+      clk.v = clk.v + 33;
+    }
+    function waitGuestWaiting(lobby, gl, clk, maxSteps) {
+      var steps = 0;
+      while (steps < maxSteps) {
+        stepBothRoute(lobby, gl, clk);
+        steps = steps + 1;
+        if (gl.state().status === 'waiting') { break; }
+      }
+      return steps;
+    }
+
+    // ---- L-7b-1 初回取得（heartbeat で即時 getRoute、room に route 反映）----
+    (function () {
+      var clk = { v: 0 };
+      var lobby = LTS.netlobby.createHostLobby({
+        maxGuests: 1, now: function () { return clk.v; }, random: function () { return 0; },
+        Peer: FakePeer, onChange: function () {}
+      });
+      pump(); pump();
+      check(lobby.state().status === 'open', 'L-7b-1 host open');
+      var gl = createGuestRouteLobby(lobby, clk, 'g0');
+      var steps = waitGuestWaiting(lobby, gl, clk, 200);
+      check(gl.state().status === 'waiting', 'L-7b-1 ゲスト waiting (steps=' + steps + ')');
+      check(lobby.state().guests.length === 1, 'L-7b-1 ゲスト参加 1件');
+
+      var getStatsCalls = 0;
+      var pendings = [];
+      FakeDC.defaultPeerConnection.getStats = function () {
+        getStatsCalls++;
+        var p = makePending();
+        pendings.push(p);
+        return p;
+      };
+
+      lobby.heartbeat();
+      check(getStatsCalls === 1, 'L-7b-1 初回 heartbeat で getRoute 1回 (実際=' + getStatsCalls + ')');
+
+      pendings[0].fireOk(directReports());
+      pump();
+
+      var hostSlot = lobby.roomState().slots[1];
+      check(hostSlot.route === 'direct', 'L-7b-1 host roomState スロット route=direct (実際=' + JSON.stringify(hostSlot.route) + ')');
+      var guestRoom = gl.state().room;
+      check(guestRoom !== null && guestRoom.slots.length >= 2 && guestRoom.slots[1].route === 'direct',
+        'L-7b-1 ゲスト受信 room スロット route=direct (実際=' + JSON.stringify(guestRoom && guestRoom.slots) + ')');
+
+      var rs = lobby.routes();
+      check(rs.length === 1 && rs[0].route === 'direct' && rs[0].rttMs === 50,
+        'L-7b-1 routes()=[{direct,50}] (実際=' + JSON.stringify(rs) + ')');
+
+      FakeDC.defaultPeerConnection.getStats = origGetStats;
+      lobby.destroy();
+      gl.destroy();
+    })();
+
+    // ---- L-7b-2 3秒未満は再取得しない ----
+    (function () {
+      var clk = { v: 0 };
+      var lobby = LTS.netlobby.createHostLobby({
+        maxGuests: 1, now: function () { return clk.v; }, random: function () { return 0; },
+        Peer: FakePeer, onChange: function () {}
+      });
+      pump(); pump();
+      var gl = createGuestRouteLobby(lobby, clk, 'g0');
+      waitGuestWaiting(lobby, gl, clk, 200);
+
+      var getStatsCalls = 0;
+      var pendings = [];
+      FakeDC.defaultPeerConnection.getStats = function () {
+        getStatsCalls++;
+        var p = makePending();
+        pendings.push(p);
+        return p;
+      };
+
+      lobby.heartbeat();
+      pendings[0].fireOk(directReports());
+      pump();
+      var callsAfterFirst = getStatsCalls;
+
+      clk.v = clk.v + 2000;  // 3秒未満
+      lobby.heartbeat();
+      check(getStatsCalls === callsAfterFirst, 'L-7b-2 3秒未満は getRoute 再呼出しなし (前=' + callsAfterFirst + ' 後=' + getStatsCalls + ')');
+
+      FakeDC.defaultPeerConnection.getStats = origGetStats;
+      lobby.destroy();
+      gl.destroy();
+    })();
+
+    // ---- L-7b-3 direct/relay の反映 ----
+    (function () {
+      var clk = { v: 0 };
+      var lobby = LTS.netlobby.createHostLobby({
+        maxGuests: 1, now: function () { return clk.v; }, random: function () { return 0; },
+        Peer: FakePeer, onChange: function () {}
+      });
+      pump(); pump();
+      var gl = createGuestRouteLobby(lobby, clk, 'g0');
+      waitGuestWaiting(lobby, gl, clk, 200);
+
+      var pendings = [];
+      FakeDC.defaultPeerConnection.getStats = function () {
+        var p = makePending();
+        pendings.push(p);
+        return p;
+      };
+
+      lobby.heartbeat();
+      pendings[0].fireOk(relayReports());
+      pump();
+
+      var hostSlot = lobby.roomState().slots[1];
+      check(hostSlot.route === 'relay', 'L-7b-3 host roomState スロット route=relay (実際=' + JSON.stringify(hostSlot.route) + ')');
+      var guestRoom = gl.state().room;
+      check(guestRoom !== null && guestRoom.slots.length >= 2 && guestRoom.slots[1].route === 'relay',
+        'L-7b-3 ゲスト受信 room スロット route=relay (実際=' + JSON.stringify(guestRoom && guestRoom.slots) + ')');
+
+      FakeDC.defaultPeerConnection.getStats = origGetStats;
+      lobby.destroy();
+      gl.destroy();
+    })();
+
+    // ---- L-7b-4 roomState と room 受信内容の一致 ----
+    (function () {
+      var clk = { v: 0 };
+      var lobby = LTS.netlobby.createHostLobby({
+        maxGuests: 1, now: function () { return clk.v; }, random: function () { return 0; },
+        Peer: FakePeer, onChange: function () {}
+      });
+      pump(); pump();
+      var gl = createGuestRouteLobby(lobby, clk, 'g0');
+      waitGuestWaiting(lobby, gl, clk, 200);
+
+      var pendings = [];
+      FakeDC.defaultPeerConnection.getStats = function () {
+        var p = makePending();
+        pendings.push(p);
+        return p;
+      };
+
+      lobby.heartbeat();
+      pendings[0].fireOk(directReports());
+      pump();
+
+      var hostRoute = lobby.roomState().slots[1].route;
+      var guestRoute = gl.state().room.slots[1].route;
+      check(hostRoute === 'direct' && guestRoute === 'direct' && hostRoute === guestRoute,
+        'L-7b-4 roomState と room 受信内容が一致 route=' + String(hostRoute));
+
+      FakeDC.defaultPeerConnection.getStats = origGetStats;
+      lobby.destroy();
+      gl.destroy();
+    })();
+
+    // ---- L-7b-5 未判定は route プロパティを付けない ----
+    (function () {
+      var clk = { v: 0 };
+      var lobby = LTS.netlobby.createHostLobby({
+        maxGuests: 1, now: function () { return clk.v; }, random: function () { return 0; },
+        Peer: FakePeer, onChange: function () {}
+      });
+      pump(); pump();
+      var gl = createGuestRouteLobby(lobby, clk, 'g0');
+      waitGuestWaiting(lobby, gl, clk, 200);
+
+      var pendings = [];
+      FakeDC.defaultPeerConnection.getStats = function () {
+        var p = makePending();
+        pendings.push(p);
+        return p;
+      };
+
+      lobby.heartbeat();
+      pendings[0].fireOk(nullReports());
+      pump();
+
+      var hostSlot = lobby.roomState().slots[1];
+      check(hostSlot.route === undefined && ('route' in hostSlot) === false,
+        'L-7b-5 host スロット route プロパティなし (実際=' + JSON.stringify(hostSlot) + ')');
+      var guestRoom = gl.state().room;
+      var gslot = guestRoom && guestRoom.slots[1];
+      check(gslot.route === undefined && ('route' in gslot) === false,
+        'L-7b-5 ゲスト受信 room スロット route プロパティなし (実際=' + JSON.stringify(gslot) + ')');
+
+      var rs = lobby.routes();
+      check(rs.length === 1 && rs[0].route === null && rs[0].rttMs === null,
+        'L-7b-5 routes()=[{null,null}] (実際=' + JSON.stringify(rs) + ')');
+
+      FakeDC.defaultPeerConnection.getStats = origGetStats;
+      lobby.destroy();
+      gl.destroy();
+    })();
+
+    // ---- L-7b-6 null で保持（前の route 値を保持し、rttMs だけ更新）----
+    (function () {
+      var clk = { v: 0 };
+      var lobby = LTS.netlobby.createHostLobby({
+        maxGuests: 1, now: function () { return clk.v; }, random: function () { return 0; },
+        Peer: FakePeer, onChange: function () {}
+      });
+      pump(); pump();
+      var gl = createGuestRouteLobby(lobby, clk, 'g0');
+      waitGuestWaiting(lobby, gl, clk, 200);
+
+      var pendings = [];
+      FakeDC.defaultPeerConnection.getStats = function () {
+        var p = makePending();
+        pendings.push(p);
+        return p;
+      };
+
+      lobby.heartbeat();
+      pendings[0].fireOk(directReports());
+      pump();
+      check(lobby.roomState().slots[1].route === 'direct', 'L-7b-6 1回目 route=direct');
+
+      clk.v = clk.v + 4000;  // 3秒以上経過
+      lobby.heartbeat();
+      pendings[1].fireOk(nullReports());
+      pump();
+
+      check(lobby.roomState().slots[1].route === 'direct', 'L-7b-6 null 後も route=direct を保持 (実際=' + String(lobby.roomState().slots[1].route) + ')');
+      var rs = lobby.routes();
+      check(rs.length === 1 && rs[0].route === 'direct' && rs[0].rttMs === null,
+        'L-7b-6 routes()=[{direct,null}] (実際=' + JSON.stringify(rs) + ')');
+
+      FakeDC.defaultPeerConnection.getStats = origGetStats;
+      lobby.destroy();
+      gl.destroy();
+    })();
+
+    // ---- L-7b-7 rttMs のみの変化では route 表示は変わらない（rttMs は更新）----
+    (function () {
+      var clk = { v: 0 };
+      var lobby = LTS.netlobby.createHostLobby({
+        maxGuests: 1, now: function () { return clk.v; }, random: function () { return 0; },
+        Peer: FakePeer, onChange: function () {}
+      });
+      pump(); pump();
+      var gl = createGuestRouteLobby(lobby, clk, 'g0');
+      waitGuestWaiting(lobby, gl, clk, 200);
+
+      var pendings = [];
+      FakeDC.defaultPeerConnection.getStats = function () {
+        var p = makePending();
+        pendings.push(p);
+        return p;
+      };
+
+      var direct90Reports = [
+        { type: 'transport', selectedCandidatePairId: 'p1' },
+        { id: 'p1', type: 'candidate-pair', selected: true, localCandidateId: 'a', remoteCandidateId: 'b', currentRoundTripTime: 0.09 },
+        { id: 'a', candidateType: 'host' },
+        { id: 'b', candidateType: 'srflx' }
+      ];
+
+      lobby.heartbeat();
+      pendings[0].fireOk(directReports());
+      pump();
+      check(lobby.roomState().slots[1].route === 'direct', 'L-7b-7 1回目 route=direct');
+
+      clk.v = clk.v + 4000;
+      lobby.heartbeat();
+      pendings[1].fireOk(direct90Reports);
+      pump();
+
+      check(lobby.roomState().slots[1].route === 'direct', 'L-7b-7 rttMs 変更後も route=direct (実際=' + String(lobby.roomState().slots[1].route) + ')');
+      var rs = lobby.routes();
+      check(rs.length === 1 && rs[0].route === 'direct' && rs[0].rttMs === 90,
+        'L-7b-7 routes()=[{direct,90}] (実際=' + JSON.stringify(rs) + ')');
+
+      FakeDC.defaultPeerConnection.getStats = origGetStats;
+      lobby.destroy();
+      gl.destroy();
+    })();
+
+    // ---- L-7b-8 変化なしでは再送しない ----
+    (function () {
+      var clk = { v: 0 };
+      var lobby = LTS.netlobby.createHostLobby({
+        maxGuests: 1, now: function () { return clk.v; }, random: function () { return 0; },
+        Peer: FakePeer, onChange: function () {}
+      });
+      pump(); pump();
+      var gl = createGuestRouteLobby(lobby, clk, 'g0');
+      waitGuestWaiting(lobby, gl, clk, 200);
+
+      var pendings = [];
+      FakeDC.defaultPeerConnection.getStats = function () {
+        var p = makePending();
+        pendings.push(p);
+        return p;
+      };
+
+      lobby.heartbeat();
+      pendings[0].fireOk(directReports());
+      pump();
+      check(lobby.roomState().slots[1].route === 'direct', 'L-7b-8 1回目 route=direct');
+
+      clk.v = clk.v + 4000;
+      lobby.heartbeat();
+      pendings[1].fireOk(directReports());
+      pump();
+
+      var rs = lobby.routes();
+      check(rs.length === 1 && rs[0].route === 'direct' && rs[0].rttMs === 50,
+        'L-7b-8 変化なし routes()=[{direct,50}] (実際=' + JSON.stringify(rs) + ')');
+
+      FakeDC.defaultPeerConnection.getStats = origGetStats;
+      lobby.destroy();
+      gl.destroy();
+    })();
+
+    // ---- L-7b-9 保留中は対象外（pendingMode で保留ゲストは getRoute 呼出しなし）----
+    (function () {
+      var clk = { v: 0 };
+      var lobby = LTS.netlobby.createHostLobby({
+        maxGuests: 2, now: function () { return clk.v; }, random: function () { return 0; },
+        Peer: FakePeer, pendingMode: true, onChange: function () {}
+      });
+      pump(); pump();
+      check(lobby.state().status === 'open', 'L-7b-9 host open');
+
+      var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+      var steps = stepJoinPhase(lobby, [g0], clk, 200);
+      check(g0.results.length === 1 && g0.results[0].ok === true, 'L-7b-9 g0 join 成功');
+      check(lobby.state().guests.length === 1, 'L-7b-9 受理済みゲスト 1件');
+
+      var pendConn = null;
+      LTS.peerlink.connect({
+        hostId: lobby.state().roomId,
+        Peer: FakePeer,
+        onOpen: function (conn) { pendConn = conn; },
+        onError: function () {}
+      });
+      var wait = 0;
+      while (pendConn === null && wait < 50) { pump(); wait = wait + 1; }
+
+      var getStatsCalls = 0;
+      FakeDC.defaultPeerConnection.getStats = function () {
+        getStatsCalls++;
+        return makePending();
+      };
+
+      lobby.heartbeat();
+      check(getStatsCalls === 1, 'L-7b-9 保留中ゲストは getRoute 対象外 (呼出し=' + getStatsCalls + ')');
+
+      FakeDC.defaultPeerConnection.getStats = origGetStats;
+      if (pendConn) { try { pendConn.close(); } catch (e) {} }
+      g0.conn.close();
+      pump();
+      lobby.tick();
+      pump();
+      lobby.destroy();
+    })();
+
+    // ---- L-7b-10 kick 後の遅い完了を無視 ----
+    (function () {
+      var clk = { v: 0 };
+      var lobby = LTS.netlobby.createHostLobby({
+        maxGuests: 1, now: function () { return clk.v; }, random: function () { return 0; },
+        Peer: FakePeer, onChange: function () {}
+      });
+      pump(); pump();
+      var gl = createGuestRouteLobby(lobby, clk, 'g0');
+      waitGuestWaiting(lobby, gl, clk, 200);
+
+      var pid = lobby.state().guests[0].peerId;
+
+      var pendings = [];
+      FakeDC.defaultPeerConnection.getStats = function () {
+        var p = makePending();
+        pendings.push(p);
+        return p;
+      };
+
+      lobby.heartbeat();
+      check(lobby.state().guests.length === 1, 'L-7b-10 kick 前 guests 1件');
+
+      lobby.kickGuest(pid);
+      check(lobby.state().guests.length === 0, 'L-7b-10 kick 後 guests 0件');
+
+      clk.v = clk.v + 4000;
+      lobby.heartbeat();
+
+      pendings[0].fireOk(directReports());
+      pump();
+
+      var rs = lobby.routes();
+      check(rs.length === 0, 'L-7b-10 kick 後 routes() は空 (実際=' + JSON.stringify(rs) + ')');
+
+      FakeDC.defaultPeerConnection.getStats = origGetStats;
+      gl.destroy();
+      lobby.destroy();
+    })();
+
+    // ---- L-7b-11 playing 中に取得して returnToRoom 後の room に載る ----
+    (function () {
+      LTS.rng.setSource(mulberry32(1));
+      var clk = { v: 0 };
+      var lobby = LTS.netlobby.createHostLobby({
+        maxGuests: 1, now: function () { return clk.v; }, random: function () { return 0; },
+        Peer: FakePeer, onChange: function () {}
+      });
+      pump(); pump();
+      var gl = createGuestRouteLobby(lobby, clk, 'g0');
+      waitGuestWaiting(lobby, gl, clk, 200);
+
+      var sess = lobby.start(makeSettings(3));
+      check(sess !== null, 'L-7b-11 start 成功');
+      check(lobby.state().status === 'playing', 'L-7b-11 status=playing');
+
+      var pendings = [];
+      FakeDC.defaultPeerConnection.getStats = function () {
+        var p = makePending();
+        pendings.push(p);
+        return p;
+      };
+
+      lobby.heartbeat();
+      pendings[0].fireOk(directReports());
+      pump();
+
+      check(lobby.returnToRoom(), 'L-7b-11 returnToRoom 成功');
+      pump();
+      gl.tick();
+
+      var guestRoom = gl.state().room;
+      check(guestRoom !== null && guestRoom.slots.length >= 2 && guestRoom.slots[1].route === 'direct',
+        'L-7b-11 returnToRoom 後 room スロット route=direct (実際=' + JSON.stringify(guestRoom && guestRoom.slots) + ')');
+
+      sess.destroy();
+      FakeDC.defaultPeerConnection.getStats = origGetStats;
+      lobby.destroy();
+      gl.destroy();
+    })();
+
+    // ---- L-7b-12 routes() の並びとコピー ----
+    (function () {
+      var clk = { v: 0 };
+      var lobby = LTS.netlobby.createHostLobby({
+        maxGuests: 2, now: function () { return clk.v; }, random: function () { return 0; },
+        Peer: FakePeer, onChange: function () {}
+      });
+      pump(); pump();
+      var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+      var g1 = connectGuest(lobby.state().roomId, clk, 'g1');
+      var steps = stepJoinPhase(lobby, [g0, g1], clk, 200);
+      check(lobby.state().guests.length === 2, 'L-7b-12 ゲスト 2件');
+
+      var pendings = [];
+      FakeDC.defaultPeerConnection.getStats = function () {
+        var p = makePending();
+        pendings.push(p);
+        return p;
+      };
+
+      lobby.heartbeat();
+      pendings[0].fireOk(directReports());
+      pendings[1].fireOk(relayReports());
+      pump();
+
+      var rs = lobby.routes();
+      check(rs.length === 2, 'L-7b-12 routes() 長さ=2 (実際=' + rs.length + ')');
+      check(rs[0].route === 'direct' && rs[1].route === 'relay',
+        'L-7b-12 参加順に route が並ぶ (実際=' + JSON.stringify(rs) + ')');
+
+      rs[0].route = 'relay';
+      rs.push({ route: 'direct', rttMs: 1 });
+      var rs2 = lobby.routes();
+      check(rs2.length === 2 && rs2[0].route === 'direct' && rs2[1].route === 'relay',
+        'L-7b-12 書き換え後も内部不変 (実際=' + JSON.stringify(rs2) + ')');
+
+      FakeDC.defaultPeerConnection.getStats = origGetStats;
+      g0.conn.close();
+      g1.conn.close();
+      pump();
+      lobby.tick();
+      pump();
+      lobby.destroy();
+    })();
+
+    // ---- L-7b-13 destroy 後 ----
+    (function () {
+      var clk = { v: 0 };
+      var lobby = LTS.netlobby.createHostLobby({
+        maxGuests: 1, now: function () { return clk.v; }, random: function () { return 0; },
+        Peer: FakePeer, onChange: function () {}
+      });
+      pump(); pump();
+      var gl = createGuestRouteLobby(lobby, clk, 'g0');
+      waitGuestWaiting(lobby, gl, clk, 200);
+
+      lobby.destroy();
+      check(lobby.routes().length === 0, 'L-7b-13 destroy 後 routes() は空配列 (実際=' + lobby.routes().length + ')');
+
+      gl.destroy();
+    })();
+
+  } finally {
+    FakeDC.prototype.peerConnection = origPeerConn;
+    FakeDC.defaultPeerConnection = origDefaultPeerConn;
+  }
 });
 
 console.log('検証項目数=' + checked + ' 違反=' + violations);

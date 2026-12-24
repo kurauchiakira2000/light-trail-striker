@@ -69,6 +69,10 @@ LTS.netlobby = (function () {
         var roomSeen = {};
         // 段階6-6: keepAlive を一度でも送信したゲスト/保留ピア。送信したことのないピアは生存確認の対象外にする（応答を求めていないため）。
         var keepAliveSent = {};
+        // 段階7-1b: ゲスト経路取得の前回時刻(ms)。null ＝ 未取得。
+        var lastRouteAt = null;
+        // ゲスト peerId ごとに最後に取得した経路/RTT。route は null でない値のみ更新、rttMs は毎回更新。
+        var guestRoute = {};
         var linkHandle = null;
         var peerT = null;
         var join = null;
@@ -503,6 +507,18 @@ LTS.netlobby = (function () {
             rosterLastKey = next;
             guestSlot = nextSlot;
             roomLastKey = nextKey;
+            // ゲストから外れた peerId の経路記録も削除する（残るゲストの値は保持する）
+            var nextRoute = {};
+            var k2 = 0;
+            while (k2 < newGuests.length) {
+                var pid3 = newGuests[k2].peerId;
+                var prevR = guestRoute[pid3];
+                if (prevR !== undefined) {
+                    nextRoute[pid3] = prevR;
+                }
+                k2 = k2 + 1;
+            }
+            guestRoute = nextRoute;
             // 段階6-4b: guests から消えたゲストの swappedPeers も削除する（残るゲストの値は保持する）
             var nextSwapped = {};
             var k3 = 0;
@@ -863,7 +879,12 @@ LTS.netlobby = (function () {
                     }
                 }
                 usedColors[colorIdx] = true;
-                slots.push({ name: guests[g].name, kind: 'guest', control: control, colorIdx: colorIdx, ready: ready });
+                var slot = { name: guests[g].name, kind: 'guest', control: control, colorIdx: colorIdx, ready: ready };
+                var gr = guestRoute[guests[g].peerId];
+                if (gr !== undefined && gr.route !== null) {
+                    slot.route = gr.route;
+                }
+                slots.push(slot);
                 g = g + 1;
             }
             return slots;
@@ -1365,6 +1386,7 @@ LTS.netlobby = (function () {
             delete lastAckAt[peerId];
             delete roomSeen[peerId];
             delete keepAliveSent[peerId];
+            delete guestRoute[peerId];
             // ゲストが 0 人になり確定中なら確定を解除する
             var autoUnconfirmed = (guests.length === 0 && confirmed);
             if (guests.length === 0 && confirmed) {
@@ -1926,6 +1948,56 @@ LTS.netlobby = (function () {
                         p = p + 1;
                     }
                 }
+                // 段階7-1b: 経路取得（ROUTE_UPDATE_SEC 間隔、初回は即時）。保留中は対象外。
+                // status の条件は heartbeat と同じ（playing 中も取得する）。コールバック内で destroyed / 対象外ゲストは無視する。
+                if (lastRouteAt === null || t - lastRouteAt >= C.ROUTE_UPDATE_SEC * 1000) {
+                    lastRouteAt = t;
+                    var transport = peerT; // この関数の冒頭で !peerT ガード済みのため非 null
+                    var g = 0;
+                    while (g < guests.length) {
+                        var peerId = guests[g].peerId;
+                        (function (pid2) {
+                            transport.getRoute(pid2, function (info) {
+                                if (destroyed) {
+                                    return;
+                                }
+                                var found = false;
+                                var k = 0;
+                                while (k < guests.length) {
+                                    if (guests[k].peerId === pid2) {
+                                        found = true;
+                                        break;
+                                    }
+                                    k = k + 1;
+                                }
+                                if (!found) {
+                                    return;
+                                }
+                                var prev = guestRoute[pid2];
+                                var nextRoute = (prev !== undefined) ? prev.route : null;
+                                if (info.route !== null) {
+                                    nextRoute = info.route;
+                                }
+                                var changed = false;
+                                if (prev === undefined) {
+                                    if (nextRoute !== null) {
+                                        changed = true;
+                                    }
+                                }
+                                else if (prev.route !== nextRoute) {
+                                    changed = true;
+                                }
+                                guestRoute[pid2] = { route: nextRoute, rttMs: info.rttMs };
+                                if (changed) {
+                                    sendRooms();
+                                    refreshState();
+                                    emitChange();
+                                }
+                            });
+                        })(peerId);
+                        g = g + 1;
+                    }
+                }
             },
             // TODO(type): settings は game/settings と同じ構造（netlobby では players と count のみ使用）
             start: function (settings) {
@@ -2167,6 +2239,27 @@ LTS.netlobby = (function () {
             // 段階6-10d: ホスト自身の操作タイプ/colorIdx を部屋画面から変更する。
             setHostOwn: setHostOwn,
             takeSwapped: takeSwapped,
+            // 段階7-1b: ゲスト参加順の経路情報の配列。未取得は { route: null, rttMs: null }。
+            // 返した値を書き換えても内部に影響しない。destroyed なら空配列。
+            routes: function () {
+                if (destroyed) {
+                    return [];
+                }
+                var out = [];
+                var g = 0;
+                while (g < guests.length) {
+                    var pid = guests[g].peerId;
+                    var r = guestRoute[pid];
+                    if (r === undefined) {
+                        out.push({ route: null, rttMs: null });
+                    }
+                    else {
+                        out.push({ route: r.route, rttMs: r.rttMs });
+                    }
+                    g = g + 1;
+                }
+                return out;
+            },
             // 段階6-13: 直前/現在の試合ID（launch で決定、destroy で null。returnToRoom 後は次の launch まで保持される。destroyed でも例外なし。）
             lastMatchId: function () {
                 return currentMatchId;
@@ -2228,6 +2321,7 @@ LTS.netlobby = (function () {
                 kickClose = {};
                 roomSeen = {};
                 keepAliveSent = {};
+                guestRoute = {};
                 // 段階6-5b: 準備確認もリセットする
                 readyMatchId = null;
                 // 段階6-13: 試合IDとセッション参照をリセットする
@@ -2462,7 +2556,11 @@ LTS.netlobby = (function () {
                         var si = 0;
                         while (si < msg.slots.length) {
                             var s = msg.slots[si];
-                            slotsCopy.push({ name: s.name, kind: s.kind, control: s.control, colorIdx: s.colorIdx, ready: s.ready });
+                            var slotCopy = { name: s.name, kind: s.kind, control: s.control, colorIdx: s.colorIdx, ready: s.ready };
+                            if (s.route !== undefined) {
+                                slotCopy.route = s.route;
+                            }
+                            slotsCopy.push(slotCopy);
                             si = si + 1;
                         }
                         var pendingCopy = [];
