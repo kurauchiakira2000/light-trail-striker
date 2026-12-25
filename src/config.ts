@@ -123,8 +123,8 @@ var AI_SPIRAL_RUN = 2;             // 螺旋防止: 同じ方向への旋回が�
   var SYNC_ACK_FRAME = 1;      // sync 受信後、この frame 目の tick で syncOk を返す（1〜CYCLE_FRAMES）
 
   // 通信同期設定
-  // strict: 全員の同期OKが揃うまで厳密に停止 / grace: SYNC_GRACE_CYCLES cycle 先行を許容
-  var SYNC_MODE: 'strict' | 'grace' = 'strict';
+  // grace: SYNC_GRACE_CYCLES cycle 先行を許容 / strict: 全員の同期OKが揃うまで厳密に停止
+  var SYNC_MODE: 'strict' | 'grace' = 'grace';
   var SYNC_GRACE_CYCLES = 1;   // grace モードで許容する先行 cycle 数
   var LOCAL_CLIENT_SYNC_EVERY_FRAME = true; // ホスト端末のクライアントは毎frame同期を受ける（ゲスト用は3frameごと+補間）
   var SYNC_CYCLE_TOLERANCE = 2;             // syncOk の cycle 番号が現在値からこの範囲を超えてずれたら破棄

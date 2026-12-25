@@ -399,6 +399,106 @@ function runMatchPlain(count, seed) {
   }
 }
 
+// ================= (i) grace モード: 1人無応答 → その1人だけキック =================
+{
+  const C = LTS.config;
+
+  function runGraceScenario(seed, silentGuestIdx, silentFromTick) {
+    LTS.rng.setSource(mulberry32(seed * 100 + 3));
+    const hub = LTS.transport.createLoopbackHub({ seed: 7 });
+    const count = 3;
+    const players = [];
+    for (let i = 0; i < count; i++) players.push({ name: 'CPU-' + (i + 1), colorIdx: i, control: 'arrows', isHuman: false });
+    const settings = { count, showPersonality: false, players };
+
+    const conns = [hub.connect(), hub.connect()];
+    hub.pump();
+    const peerIds = hub.host.peers();
+    ok(peerIds.length === 2, '(i) setup peerIds 2件 seed=' + seed + ' silentGuest=' + silentGuestIdx + ' (実際=' + peerIds.length + ')');
+
+    const clients = [];
+    for (let g = 0; g < 2; g++) {
+      clients.push(LTS.client.create({ transport: conns[g].transport, sendAck: true, extrapolate: false }));
+    }
+
+    const kickedPeerIds = [];
+    const host = LTS.host.create({
+      transport: hub.host,
+      settings: settings,
+      peers: [
+        { peerId: peerIds[0], yourIds: [1], syncEveryFrame: false, ackRequired: true },
+        { peerId: peerIds[1], yourIds: [2], syncEveryFrame: false, ackRequired: true },
+      ],
+      syncMode: 'grace',
+      onKick: function (peerId, ids) { kickedPeerIds.push({ peerId: peerId, ids: ids.slice() }); },
+    });
+
+    const staticPlayers = host.state.players.map(function (p) {
+      return { id: p.id, name: p.name, colorIdx: p.colorIdx, color: p.color, isHuman: p.isHuman };
+    });
+    for (let g = 0; g < 2; g++) {
+      hub.host.send(peerIds[g], { type: 'init', version: '0.0.0', players: staticPlayers, yourIds: g === 0 ? [1] : [2], showPersonality: false });
+    }
+    hub.pump();
+
+    // init を待つ
+    for (let g = 0; g < 2; g++) {
+      let waited = 0;
+      while (!clients[g].inited && waited < 100) {
+        hub.pump(); host.tick(); hub.pump(); clients[g].tick(); hub.pump(); waited++;
+      }
+      ok(clients[g].inited, '(i) ゲスト' + g + ' init 受信 seed=' + seed + ' (inited=' + clients[g].inited + ')');
+    }
+
+    // playing になるまで進める
+    let waited = 0;
+    while (host.state.phase !== 'playing' && waited < 500 && host.state.frame < MAX_FRAMES) {
+      hub.pump(); host.tick(); hub.pump();
+      for (let g = 0; g < 2; g++) { clients[g].tick(); hub.pump(); }
+      waited++;
+    }
+    ok(host.state.phase === 'playing', '(i) phase===playing seed=' + seed + ' silentGuest=' + silentGuestIdx + ' (実際=' + host.state.phase + ')');
+
+    // 進行：キックが発生するまで
+    const maxTicks = C.KICK_SEC * C.FPS * 3;
+    let ticks = 0;
+    while (ticks < maxTicks && !host.state.ended && host.state.frame < MAX_FRAMES) {
+      hub.pump();
+      host.tick();
+      hub.pump();
+      for (let g = 0; g < 2; g++) {
+        if (g === silentGuestIdx && ticks >= silentFromTick) {
+          // サイレントゲスト：tick しない（syncOk を返さない）
+        } else {
+          clients[g].tick();
+        }
+        hub.pump();
+      }
+      ticks++;
+    }
+
+    return { hub, host, clients, peerIds, kickedPeerIds, ticks };
+  }
+
+  // シナリオ1: ゲスト0 が最初から一度も syncOk を返さない → キックはゲスト0 のみ
+  {
+    const r = runGraceScenario(1, 0, 0);
+    ok(r.kickedPeerIds.length === 1, '(i) シナリオ1 kicks 1件 (実際=' + r.kickedPeerIds.length + ')');
+    ok(r.kickedPeerIds.length === 1 && r.kickedPeerIds[0].peerId === r.peerIds[0] && JSON.stringify(r.kickedPeerIds[0].ids) === JSON.stringify([1]),
+      '(i) シナリオ1 キックはゲスト0(peerId=' + r.peerIds[0] + ',ids=[1]) (実際=' + JSON.stringify(r.kickedPeerIds) + ')');
+    ok(r.host.stats.kicks === 1, '(i) シナリオ1 host.stats.kicks===1 (実際=' + r.host.stats.kicks + ')');
+  }
+
+  // シナリオ2: ゲスト1 が途中から返さなくなる → キックはゲスト1 のみ
+  {
+    const r = runGraceScenario(2, 1, 20);
+    ok(r.kickedPeerIds.length === 1, '(i) シナリオ2 kicks 1件 (実際=' + r.kickedPeerIds.length + ')');
+    ok(r.kickedPeerIds.length === 1 && r.kickedPeerIds[0].peerId === r.peerIds[1] && JSON.stringify(r.kickedPeerIds[0].ids) === JSON.stringify([2]),
+      '(i) シナリオ2 キックはゲスト1(peerId=' + r.peerIds[1] + ',ids=[2]) (実際=' + JSON.stringify(r.kickedPeerIds) + ')');
+    ok(r.host.stats.kicks === 1, '(i) シナリオ2 host.stats.kicks===1 (実際=' + r.host.stats.kicks + ')');
+  }
+}
+
 // ================= 結果 =================
 console.log('検証項目数=' + comparisons + ' 違反=' + violations);
 if (violations === 0) {
