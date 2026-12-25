@@ -146,7 +146,7 @@ LTS.client = (function () {
                 if (client.view.ended)
                     return;
                 client.frameInCycle++;
-                if (sendAck && client.linkState !== 'kicked' && client.frameInCycle >= LTS.config.CYCLE_FRAMES && client.ackedCycle !== client.cycle) {
+                if (sendAck && client.linkState !== 'kicked' && client.frameInCycle >= LTS.config.SYNC_ACK_FRAME && client.ackedCycle !== client.cycle) {
                     transport.send({ type: 'syncOk', cycle: client.cycle, input: client.heldInput, lens: client.ackLens() });
                     client.ackedCycle = client.cycle;
                     client.heldInput = 0;

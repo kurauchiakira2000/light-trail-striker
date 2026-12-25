@@ -3,7 +3,7 @@
 'use strict';
 const path = require('path');
 const OUT_DIR = path.join(__dirname, '..', 'js');
-const FILES = ['config.js', 'rules.js', 'rng.js', 'ai.js', 'game.js', 'driver.js'];
+const FILES = ['config.js', 'rules.js', 'rng.js', 'ai.js', 'game.js', 'driver.js', 'protocol.js', 'snapshot.js', 'transport.js', 'extrapolate.js', 'netutil.js', 'validate.js', 'client.js', 'host.js'];
 globalThis.window = globalThis;
 globalThis.LTS = {};
 for (const f of FILES) require(path.join(OUT_DIR, f));
@@ -273,6 +273,130 @@ function runMatchPlain(count, seed) {
     }
   }
   ok(matchOk, '(g) kickPlayer 未参照の別実装と frame/winner/crashes が一致 (count=2,4)');
+}
+
+// ================= (h) ゲスト2人 キック巻き添え防止 =================
+{
+  const C = LTS.config;
+
+  function runScenario(seed, silentGuestIdx, silentFromTick) {
+    LTS.rng.setSource(mulberry32(seed * 100 + 3));
+    const hub = LTS.transport.createLoopbackHub({ seed: 7 });
+    const count = 3;
+    const players = [];
+    for (let i = 0; i < count; i++) players.push({ name: 'CPU-' + (i + 1), colorIdx: i, control: 'arrows', isHuman: false });
+    const settings = { count, showPersonality: false, players };
+
+    const conns = [hub.connect(), hub.connect()];
+    hub.pump();
+    const peerIds = hub.host.peers();
+    ok(peerIds.length === 2, '(h) setup peerIds 2件 seed=' + seed + ' silentGuest=' + silentGuestIdx + ' (実際=' + peerIds.length + ')');
+
+    const clients = [];
+    for (let g = 0; g < 2; g++) {
+      clients.push(LTS.client.create({ transport: conns[g].transport, sendAck: true, extrapolate: false }));
+    }
+
+    const kickedPeerIds = [];
+    const host = LTS.host.create({
+      transport: hub.host,
+      settings: settings,
+      peers: [
+        { peerId: peerIds[0], yourIds: [1], syncEveryFrame: false, ackRequired: true },
+        { peerId: peerIds[1], yourIds: [2], syncEveryFrame: false, ackRequired: true },
+      ],
+      syncMode: 'strict',
+      onKick: function (peerId, ids) { kickedPeerIds.push({ peerId: peerId, ids: ids.slice() }); },
+    });
+
+    const staticPlayers = host.state.players.map(function (p) {
+      return { id: p.id, name: p.name, colorIdx: p.colorIdx, color: p.color, isHuman: p.isHuman };
+    });
+    for (let g = 0; g < 2; g++) {
+      hub.host.send(peerIds[g], { type: 'init', version: '0.0.0', players: staticPlayers, yourIds: g === 0 ? [1] : [2], showPersonality: false });
+    }
+    hub.pump();
+
+    // init を待つ
+    for (let g = 0; g < 2; g++) {
+      let waited = 0;
+      while (!clients[g].inited && waited < 100) {
+        hub.pump(); host.tick(); hub.pump(); clients[g].tick(); hub.pump(); waited++;
+      }
+      ok(clients[g].inited, '(h) ゲスト' + g + ' init 受信 seed=' + seed + ' (inited=' + clients[g].inited + ')');
+    }
+
+    // playing になるまで進める
+    let waited = 0;
+    while (host.state.phase !== 'playing' && waited < 500 && host.state.frame < MAX_FRAMES) {
+      hub.pump(); host.tick(); hub.pump();
+      for (let g = 0; g < 2; g++) { clients[g].tick(); hub.pump(); }
+      waited++;
+    }
+    ok(host.state.phase === 'playing', '(h) phase===playing seed=' + seed + ' silentGuest=' + silentGuestIdx + ' (実際=' + host.state.phase + ')');
+
+    // 進行：キックが発生するまで（最大 KICK_SEC*FPS*3 tick）
+    const maxTicks = C.KICK_SEC * C.FPS * 3;
+    let ticks = 0;
+    while (ticks < maxTicks && !host.state.ended && host.state.frame < MAX_FRAMES) {
+      hub.pump();
+      host.tick();
+      hub.pump();
+      for (let g = 0; g < 2; g++) {
+        if (g === silentGuestIdx && ticks >= silentFromTick) {
+          // サイレントゲスト：tick しない（syncOk を返さない）
+        } else {
+          clients[g].tick();
+        }
+        hub.pump();
+      }
+      ticks++;
+    }
+
+    return { hub, host, clients, peerIds, kickedPeerIds, ticks };
+  }
+
+  // シナリオ1: ゲスト0 が最初から一度も syncOk を返さない → キックはゲスト0 のみ
+  {
+    const r = runScenario(1, 0, 0);
+    ok(r.kickedPeerIds.length === 1, '(h) シナリオ1 kicks 1件 (実際=' + r.kickedPeerIds.length + ')');
+    ok(r.kickedPeerIds.length === 1 && r.kickedPeerIds[0].peerId === r.peerIds[0] && JSON.stringify(r.kickedPeerIds[0].ids) === JSON.stringify([1]),
+      '(h) シナリオ1 キックはゲスト0(peerId=' + r.peerIds[0] + ',ids=[1]) (実際=' + JSON.stringify(r.kickedPeerIds) + ')');
+    ok(r.host.stats.kicks === 1, '(h) シナリオ1 host.stats.kicks===1 (実際=' + r.host.stats.kicks + ')');
+
+    // 残りのゲスト1 がキック後も sync を受け続ける
+    const syncAppliedAfter = r.clients[1].syncApplied;
+    ok(syncAppliedAfter > 0, '(h) シナリオ1 ゲスト1 syncApplied>0 (実際=' + syncAppliedAfter + ')');
+    const client1 = r.clients[1];
+    const host1 = r.host;
+    for (let f = 0; f < 60 && !host1.state.ended; f++) {
+      r.hub.pump(); host1.tick(); r.hub.pump();
+      client1.tick(); r.hub.pump();
+    }
+    ok(client1.syncApplied > syncAppliedAfter, '(h) シナリオ1 ゲスト1 キック後も sync 適用が増える (before=' + syncAppliedAfter + ' after=' + client1.syncApplied + ')');
+    ok(client1.linkState === 'ok', '(h) シナリオ1 ゲスト1 linkState===ok (実際=' + client1.linkState + ')');
+  }
+
+  // シナリオ2: ゲスト1 が途中から返さなくなる → キックはゲスト1 のみ
+  {
+    const r = runScenario(2, 1, 20);
+    ok(r.kickedPeerIds.length === 1, '(h) シナリオ2 kicks 1件 (実際=' + r.kickedPeerIds.length + ')');
+    ok(r.kickedPeerIds.length === 1 && r.kickedPeerIds[0].peerId === r.peerIds[1] && JSON.stringify(r.kickedPeerIds[0].ids) === JSON.stringify([2]),
+      '(h) シナリオ2 キックはゲスト1(peerId=' + r.peerIds[1] + ',ids=[2]) (実際=' + JSON.stringify(r.kickedPeerIds) + ')');
+    ok(r.host.stats.kicks === 1, '(h) シナリオ2 host.stats.kicks===1 (実際=' + r.host.stats.kicks + ')');
+
+    // 残りのゲスト0 がキック後も sync を受け続ける
+    const syncAppliedAfter = r.clients[0].syncApplied;
+    ok(syncAppliedAfter > 0, '(h) シナリオ2 ゲスト0 syncApplied>0 (実際=' + syncAppliedAfter + ')');
+    const client0 = r.clients[0];
+    const host0 = r.host;
+    for (let f = 0; f < 60 && !host0.state.ended; f++) {
+      r.hub.pump(); host0.tick(); r.hub.pump();
+      client0.tick(); r.hub.pump();
+    }
+    ok(client0.syncApplied > syncAppliedAfter, '(h) シナリオ2 ゲスト0 キック後も sync 適用が増える (before=' + syncAppliedAfter + ' after=' + client0.syncApplied + ')');
+    ok(client0.linkState === 'ok', '(h) シナリオ2 ゲスト0 linkState===ok (実際=' + client0.linkState + ')');
+  }
 }
 
 // ================= 結果 =================

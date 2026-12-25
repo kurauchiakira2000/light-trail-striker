@@ -223,7 +223,7 @@ function runMatch(count, seed, mode, yourIdsList, inputSeed) {
   var ackByCycle = {};
   for (var i = 0; i < hostSyncOks.length; i++) {
     var ack = hostSyncOks[i];
-    check(ack.playFrame % 3 === 0, '(5) ack playFrame%3===0 count=' + count + ' seed=' + seed + ' mode=' + mode + ' pf=' + ack.playFrame);
+    check((ack.playFrame - 1) % LTS.config.CYCLE_FRAMES === LTS.config.SYNC_ACK_FRAME - 1, '(5) ack playFrame条件 count=' + count + ' seed=' + seed + ' mode=' + mode + ' pf=' + ack.playFrame);
     check(ack.msgCycle === ack.cycle, '(5) ack msgCycle===ack.cycle(受信時 state.cycle) count=' + count + ' seed=' + seed + ' mode=' + mode + ' ci=' + ack.clientIdx + ' msgCycle=' + ack.msgCycle + ' ack.cycle=' + ack.cycle);
     var cycKey = ack.clientIdx + '-' + ack.msgCycle;
     if (!ackByCycle[cycKey]) ackByCycle[cycKey] = 0;

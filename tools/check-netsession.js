@@ -1450,7 +1450,7 @@ countGroup('N-10 autopilot ゲスト', function () {
       f++;
     }
 
-    check(sess.host.stats.kicks === 1, 'N-10 負の対照 sendAck:false で kicks===1 (実際=' + sess.host.stats.kicks + ')');
+    check(sess.host.stats.kicks === 1, 'N-10 負の対照 sendAck:false で kicks===1 (autopilot ゲストのみキック、通常ゲストは待機中でもキックされない 実際=' + sess.host.stats.kicks + ')');
 
     sess.destroy();
   })();

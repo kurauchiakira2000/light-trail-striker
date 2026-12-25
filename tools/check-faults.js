@@ -82,7 +82,7 @@ console.log('=== (B1) 一定遅延 down ===');
 for (const count of COUNTS) {
   for (const seed of SEEDS) {
     const r = runCase('(B1)', count, seed, function(netFrame, hub, ctx) {
-      if (netFrame === 0) hub.setFault('all', 'down', { delayFrames: 2 });
+      if (netFrame === 0) hub.setFault('all', 'down', { delayFrames: 4 });
     }, undefined, 'waitOrStall');
     totalGames++;
     totalWaitFrames += r.net.waitFrames;
@@ -91,12 +91,26 @@ for (const count of COUNTS) {
 }
 console.log('(B1) 試合数=' + (COUNTS.length * SEEDS.length) + ' waitFrames合計=' + caseWaitFrames['(B1)']);
 
+// ---------- (B1a) 一定遅延 down（元の遅延値 2：待機なし）----------
+console.log('=== (B1a) 一定遅延 down（遅延2 / none） ===');
+for (const count of COUNTS) {
+  for (const seed of SEEDS) {
+    const r = runCase('(B1a)', count, seed, function(netFrame, hub, ctx) {
+      if (netFrame === 0) hub.setFault('all', 'down', { delayFrames: 2 });
+    }, undefined, 'none');
+    totalGames++;
+    totalWaitFrames += r.net.waitFrames;
+    addCaseWait('(B1a)', r);
+  }
+}
+console.log('(B1a) 試合数=' + (COUNTS.length * SEEDS.length) + ' waitFrames合計=' + caseWaitFrames['(B1a)']);
+
 // ---------- (B2) 一定遅延 up ----------
 console.log('=== (B2) 一定遅延 up ===');
 for (const count of COUNTS) {
   for (const seed of SEEDS) {
     const r = runCase('(B2)', count, seed, function(netFrame, hub, ctx) {
-      if (netFrame === 0) hub.setFault('all', 'up', { delayFrames: 3 });
+      if (netFrame === 0) hub.setFault('all', 'up', { delayFrames: 5 });
     }, undefined, 'wait');
     totalGames++;
     totalWaitFrames += r.net.waitFrames;
@@ -104,6 +118,20 @@ for (const count of COUNTS) {
   }
 }
 console.log('(B2) 試合数=' + (COUNTS.length * SEEDS.length) + ' waitFrames合計=' + caseWaitFrames['(B2)']);
+
+// ---------- (B2a) 一定遅延 up（元の遅延値 3：待機なし）----------
+console.log('=== (B2a) 一定遅延 up（遅延3 / none） ===');
+for (const count of COUNTS) {
+  for (const seed of SEEDS) {
+    const r = runCase('(B2a)', count, seed, function(netFrame, hub, ctx) {
+      if (netFrame === 0) hub.setFault('all', 'up', { delayFrames: 3 });
+    }, undefined, 'none');
+    totalGames++;
+    totalWaitFrames += r.net.waitFrames;
+    addCaseWait('(B2a)', r);
+  }
+}
+console.log('(B2a) 試合数=' + (COUNTS.length * SEEDS.length) + ' waitFrames合計=' + caseWaitFrames['(B2a)']);
 
 // ---------- (B3) 往復遅延 ----------
 console.log('=== (B3) 往復遅延 ===');

@@ -1578,6 +1578,116 @@ function makeHandSync(env) {
     ok(gChecks > 0, '(G) roomKick グループで check が呼ばれた (count=' + gChecks + ')');
   }
 }
+// ---- (H) syncOk タイミング（段階7-2a：SYNC_ACK_FRAME 対応）----
+{
+  var hChecks = 0;
+  function hCheck(cond, msg) { check(cond, msg); hChecks++; }
+
+  function makeHEnv() {
+    LTS.rng.setSource(mulberry32(777));
+    var players = [
+      { name: 'CPU-1', colorIdx: 0, control: 'arrows', isHuman: false },
+      { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+    ];
+    var settings = { count: 2, showPersonality: false, players: players };
+    var hub = LTS.transport.createLoopbackHub();
+    var conn = hub.connect();
+    var syncOkSent = [];
+    var origSend = conn.transport.send;
+    conn.transport.send = function (msg) {
+      if (msg.type === 'syncOk') { syncOkSent.push({ cycle: msg.cycle, input: msg.input }); }
+      origSend.call(conn.transport, msg);
+    };
+    var client = LTS.client.create({
+      transport: conn.transport,
+      sendAck: true,
+      extrapolate: false,
+      onEvent: function () {}
+    });
+    client.yourIds = [0];
+    var fakeNow = { v: 0 };
+    var host = LTS.host.create({
+      transport: hub.host,
+      settings: settings,
+      peers: [{ peerId: conn.peerId, yourIds: [0], syncEveryFrame: false, ackRequired: true, remoteControl: false }],
+      now: function () { return fakeNow.v; }
+    });
+    hub.pump();  // init を届ける
+    return { hub: hub, conn: conn, client: client, host: host, syncOkSent: syncOkSent, fakeNow: fakeNow };
+  }
+
+  function frameStep(env) {
+    env.hub.pump();
+    env.host.tick();
+    env.fakeNow.v = env.fakeNow.v + 33;
+    env.hub.pump();
+    env.client.tick();
+    env.hub.pump();
+  }
+
+  // (H-1) sync 受信後の1回目の tick で syncOk を1件だけ返す。受信前の tick では返さない。
+  (function () {
+    var env = makeHEnv();
+    // playing になるまで進める（countdown は sync の cycle=0 なので syncOk は送信されない）
+    var safety = 0;
+    while (env.host.state.phase !== 'playing' && safety < 500) { frameStep(env); safety++; }
+    hCheck(env.host.state.phase === 'playing', '(H-1) playing に到達');
+
+    var syncOkBefore = env.syncOkSent.length;
+    // 1 frame 進める：host が sync を送り、client が受信して次の tick で syncOk を送る
+    frameStep(env);
+    // 今回の frameStep で client.tick() が呼ばれ、syncOk が送信されるか確認
+    // （SYNC_ACK_FRAME=1 なので、sync 受信後の最初の tick で送信）
+    hCheck(env.syncOkSent.length === syncOkBefore + 1, '(H-1a) sync 受信後の1回目の tick で syncOk 1件 (前=' + syncOkBefore + ' 後=' + env.syncOkSent.length + ')');
+    hCheck(env.syncOkSent[env.syncOkSent.length - 1].cycle === env.host.state.cycle, '(H-1b) syncOk の cycle = 現在の cycle (' + env.syncOkSent[env.syncOkSent.length - 1].cycle + ' vs ' + env.host.state.cycle + ')');
+
+    // それ以降の tick（同じ cycle の継続）では syncOk は増えない（ackedCycle === cycle なので）
+    var syncOkBefore2 = env.syncOkSent.length;
+    frameStep(env);
+    frameStep(env);
+    hCheck(env.syncOkSent.length === syncOkBefore2, '(H-1c) 同じ cycle の後続 tick では syncOk 増えなし (前=' + syncOkBefore2 + ' 後=' + env.syncOkSent.length + ')');
+
+    // 同じ cycle の再送 sync を送っても増えない（ackedCycle は既に cycle と等しい）
+    var syncMsg = {
+      type: 'sync', cycle: env.host.state.cycle, frame: env.host.state.frame,
+      playFrame: env.host.state.playFrame, countFrame: env.host.state.countFrame,
+      phase: env.host.state.phase, ended: env.host.state.ended, winnerId: null,
+      full: false, players: [], events: []
+    };
+    env.hub.host.send(env.conn.peerId, syncMsg);
+    env.hub.pump();
+    env.client.tick();
+    env.hub.pump();
+    hCheck(env.syncOkSent.length === syncOkBefore2, '(H-1d) 同じ cycle の再送 sync では syncOk 増えなし (件数=' + env.syncOkSent.length + ')');
+  })();
+
+  // (H-2) 押した入力は次の syncOk に載る
+  (function () {
+    var env = makeHEnv();
+    var safety = 0;
+    while (env.host.state.phase !== 'playing' && safety < 500) { frameStep(env); safety++; }
+
+    // 1つ目の syncOk（入力なし=0）を確認
+    frameStep(env);
+    var firstSyncOk = env.syncOkSent[env.syncOkSent.length - 1];
+    hCheck(firstSyncOk.input === 0, '(H-2a) 最初の syncOk input=0 (実際=' + firstSyncOk.input + ')');
+
+    // 入力を押す（右折=1）
+    env.client.setInput(1);
+    hCheck(env.client.heldInput === 1, '(H-2b) setInput(1) 後 heldInput=1');
+
+    // 次の cycle の syncOk に入力が載る
+    // 新しい cycle が始まるまで待つ（host の playFrame が CYCLE_FRAMES の倍数になる）
+    var cyclesBefore = env.host.state.cycle;
+    while (env.host.state.cycle === cyclesBefore) { frameStep(env); }
+    var nextSyncOk = env.syncOkSent[env.syncOkSent.length - 1];
+    hCheck(nextSyncOk.cycle > cyclesBefore, '(H-2c) 新しい cycle で syncOk 送信 (cycle=' + nextSyncOk.cycle + ')');
+    hCheck(nextSyncOk.input === 1, '(H-2d) 次の syncOk に input=1 が載る (実際=' + nextSyncOk.input + ')');
+  })();
+
+  ok(hChecks > 0, '(H) syncOk タイミンググループで check が呼ばれた (count=' + hChecks + ')');
+}
+
 console.log('検証項目数=' + checks + ' 違反=' + violations);
 if (violations === 0) {
   console.log('✔ クライアント拡張OK');

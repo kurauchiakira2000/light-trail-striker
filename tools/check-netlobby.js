@@ -11849,6 +11849,79 @@ countGroup('L-7b 経路取得（段階7-1b）', function () {
   }
 });
 
+// ============================================================
+// L-7c SYNC_MODE 切り替え（段階7-2a netlobby）
+// ============================================================
+countGroup('L-7c SYNC_MODE 切り替え', function () {
+  var origSyncMode = C.SYNC_MODE;
+  var origCreateHost = LTS.netsession.createHost;
+  var captured = null;
+  LTS.netsession.createHost = function (opts) {
+    captured = { syncMode: opts.syncMode, graceCycles: opts.graceCycles };
+    return origCreateHost(opts);
+  };
+
+  try {
+    // (a) 既定は strict
+    C.SYNC_MODE = 'strict';
+    (function () {
+      var clk = { v: 0 };
+      var lobby = LTS.netlobby.createHostLobby({
+        maxGuests: 1, now: function () { return clk.v; }, random: function () { return 0; },
+        Peer: FakePeer, onChange: function () {}
+      });
+      pump(); pump();
+      check(lobby.state().status === 'open', 'L-7c(a) status=open (実際=' + lobby.state().status + ')');
+
+      var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+      var steps = stepJoinPhase(lobby, [g0], clk, 200);
+      check(g0.results.length === 1 && g0.results[0].ok === true, 'L-7c(a) ゲスト join 成功 (steps=' + steps + ')');
+
+      LTS.rng.setSource(mulberry32(1));
+      var sess = lobby.start(makeSettings(2));
+      check(sess !== null, 'L-7c(a) start 成功');
+      check(captured !== null && captured.syncMode === 'strict', 'L-7c(a) syncMode=strict (実際=' + String(captured && captured.syncMode) + ')');
+      check(captured !== null && captured.graceCycles === C.SYNC_GRACE_CYCLES, 'L-7c(a) graceCycles=' + C.SYNC_GRACE_CYCLES + ' (実際=' + String(captured && captured.graceCycles) + ')');
+
+      sess.destroy();
+      lobby.destroy();
+    })();
+
+    // (b) SYNC_MODE='grace' にして開始すると grace になる
+    C.SYNC_MODE = 'grace';
+    (function () {
+      var clk = { v: 0 };
+      var lobby = LTS.netlobby.createHostLobby({
+        maxGuests: 1, now: function () { return clk.v; }, random: function () { return 0; },
+        Peer: FakePeer, onChange: function () {}
+      });
+      pump(); pump();
+      check(lobby.state().status === 'open', 'L-7c(b) status=open (実際=' + lobby.state().status + ')');
+
+      var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+      var steps = stepJoinPhase(lobby, [g0], clk, 200);
+      check(g0.results.length === 1 && g0.results[0].ok === true, 'L-7c(b) ゲスト join 成功 (steps=' + steps + ')');
+
+      LTS.rng.setSource(mulberry32(2));
+      var sess = lobby.start(makeSettings(2));
+      check(sess !== null, 'L-7c(b) start 成功');
+      check(captured !== null && captured.syncMode === 'grace', 'L-7c(b) syncMode=grace (実際=' + String(captured && captured.syncMode) + ')');
+      check(captured !== null && captured.graceCycles === C.SYNC_GRACE_CYCLES, 'L-7c(b) graceCycles=' + C.SYNC_GRACE_CYCLES + ' (実際=' + String(captured && captured.graceCycles) + ')');
+
+      sess.destroy();
+      lobby.destroy();
+    })();
+
+    // (c) 設定値を strict に戻す
+    C.SYNC_MODE = 'strict';
+    check(C.SYNC_MODE === 'strict', 'L-7c(c) SYNC_MODE 復元 strict (実際=' + C.SYNC_MODE + ')');
+
+  } finally {
+    LTS.netsession.createHost = origCreateHost;
+    C.SYNC_MODE = origSyncMode;
+  }
+});
+
 console.log('検証項目数=' + checked + ' 違反=' + violations);
 if (violations === 0) {
   console.log('✔ netlobby OK');

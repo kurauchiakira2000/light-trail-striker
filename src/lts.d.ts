@@ -113,6 +113,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     TPS_Z_SCALE: number;
     CYCLE_FRAMES: number;
     CYCLE_MAX: number;
+    SYNC_ACK_FRAME: number;
     // 通信同期設定
     SYNC_MODE: 'strict' | 'grace';
     SYNC_GRACE_CYCLES: number;

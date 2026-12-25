@@ -93,12 +93,12 @@ function nextSample(env, delta, ci) {
   var aChecks = 0;
   function aCheck(cond, msg) { check(cond, msg); aChecks++; }
   var env = createEnv([{ yourIds: [1] }], { count: 2, seed: 101 });
-  nextSample(env, 300);   // sample = 300 - 66.67 = 233.33
-  aCheck(env.host.pings()[1] === 233, '(A) pings[1] === 233（300 - 66.67 を丸め）');
+  nextSample(env, 300);   // sample = 300 - 0 = 300（SYNC_ACK_FRAME=1 で補正0ms）
+  aCheck(env.host.pings()[1] === 300, '(A) pings[1] === 300（300 - 0 を丸め）');
   aCheck(env.host.pings()[0] === -1, '(A) pings[0] === -1（ホスト自身・owner なし）');
   aCheck(env.host.stats.pingSamples === 1, '(A) pingSamples === 1');
-  nextSample(env, 100);   // sample = 33.33、移動平均 133.33
-  aCheck(env.host.pings()[1] === 133, '(A) 2サンプル目 pings[1] === 133');
+  nextSample(env, 100);   // sample = 100、移動平均 200
+  aCheck(env.host.pings()[1] === 200, '(A) 2サンプル目 pings[1] === 200');
   aCheck(env.host.stats.pingSamples === 2, '(A) pingSamples === 2');
 }
 
@@ -126,8 +126,8 @@ function nextSample(env, delta, ci) {
   var cChecks = 0;
   function cCheck(cond, msg) { check(cond, msg); cChecks++; }
   var env = createEnv([{ yourIds: [1] }], { count: 2, seed: 103 });
-  nextSample(env, 50);    // 50 - 66.67 < 0 → 0
-  cCheck(env.host.pings()[1] === 0, '(C) pings[1] === 0（補正クランプ）');
+  nextSample(env, 50);    // 50 - 0 = 50（SYNC_ACK_FRAME=1 で補正0ms、クランクされない）
+  cCheck(env.host.pings()[1] === 50, '(C) pings[1] === 50（50 - 0 = 50）');
   cCheck(env.host.stats.pingSamples === 1, '(C) pingSamples === 1');
 }
 
@@ -143,8 +143,8 @@ function nextSample(env, delta, ci) {
   var i;
   for (i = 0; i < 9; i++) { nextSample(env, 167); }  // 合計11サンプル
   dCheck(env.host.pings()[1] > 100, '(D) 11サンプル目 pings[1] > 100');
-  nextSample(env, 167);   // 合計12サンプル
-  dCheck(env.host.pings()[1] === 100, '(D) 12サンプル目 pings[1] === 100');
+  nextSample(env, 167);   // 合計12サンプル（全サンプル167、補正0ms）
+  dCheck(env.host.pings()[1] === 167, '(D) 12サンプル目 pings[1] === 167');
   dCheck(env.host.stats.pingSamples === 12, '(D) pingSamples === 12');
 }
 

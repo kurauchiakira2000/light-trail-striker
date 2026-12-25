@@ -1660,7 +1660,8 @@ LTS.netlobby = (function () {
                 onKick: onKick,
                 // 5-11g-2: 試合中のゲスト inRoom 受信で控室フラグを立てる（returnToRoom 後の即時開始で使用）
                 onInRoom: markInRoom,
-                syncMode: 'strict'
+                syncMode: C.SYNC_MODE,
+                graceCycles: C.SYNC_GRACE_CYCLES
             };
             if (pendingMode) {
                 nsOpts.keepOpen = true;

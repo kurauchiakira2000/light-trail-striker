@@ -22,8 +22,8 @@ LTS.host = (function () {
         var syncMode = opts.syncMode || C.SYNC_MODE;
         var graceCycles = opts.graceCycles !== undefined ? opts.graceCycles : C.SYNC_GRACE_CYCLES;
         var maxLag = (syncMode === 'grace') ? graceCycles : 0;
-        // ゲストは sync 受信後 (CYCLE_FRAMES-1) frame 後に syncOk を返すぶん。RTT から引く
-        var GUEST_ACK_DELAY_MS = (C.CYCLE_FRAMES - 1) * 1000 / C.FPS;
+        // ゲストは sync 受信後 (SYNC_ACK_FRAME-1) frame 後に syncOk を返すぶん。RTT から引く
+        var GUEST_ACK_DELAY_MS = (C.SYNC_ACK_FRAME - 1) * 1000 / C.FPS;
         // 静的プレイヤー情報（init で1回だけ送る）
         var staticPlayers = [];
         for (var i = 0; i < state.players.length; i++) {
@@ -327,6 +327,11 @@ LTS.host = (function () {
                     if (peer.ackRequired && !peer.kicked) {
                         if (peer.lastAckTick < 0) {
                             // playing 開始時点での初期化（それ以前の ack は待たない）
+                            peer.lastAckTick = tickCount;
+                        }
+                        else if (waitingFlag && LTS.protocol.cycleDiff(peer.lastAckCycle, state.cycle) >= 0) {
+                            // 厳密同期の待機中は現在の cycle に新しい sync が無く、返答済みのピアは返答できない。
+                            // lastAckTick を更新してキックしない（健全なゲストの巻き添えキック防止）。
                             peer.lastAckTick = tickCount;
                         }
                         else if (tickCount - peer.lastAckTick >= C.KICK_SEC * C.FPS) {
