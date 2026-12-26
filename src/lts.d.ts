@@ -26,6 +26,7 @@ interface Window {
     netutil?: Netutil;
     peertransport?: PeerTransportModule;
     peerlink?: PeerLinkModule;
+    ice?: IceModule;
     netjoin?: NetjoinModule;
     netlobby?: NetLobbyModule;
     netmux?: NetmuxModule;
@@ -163,6 +164,11 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     RESULT_AUTOCLOSE_SEC: number;                   // ゲストの結果画面を、ホストの準備確認を受けてから自動で閉じるまでの秒数(秒)
     DEBUG: { enabled: boolean; AI: boolean; TURN: boolean; TRAIL: boolean; EVAL: boolean; RENDER: boolean };
     dlog(category: string, ...args: any[]): void; // TODO(type): config.dlog の引数型
+    // 段階7-3b: ICE / TURN 認証情報（GAS から取得）
+    GAS_URL: string;
+    GAS_SHARED_KEY: string;
+    ICE_FETCH_TIMEOUT_SEC: number;
+    STUN_URL: string;
   }
 
   // rng.js: 擬似乱数ソース（game.ts / ai.ts で使用）
@@ -1092,6 +1098,19 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
     connect(opts: PeerLinkConnectOptions): PeerLinkClientHandle;
     parseRoute(reports: any[]): RouteInfo;  // 段階7-1a TODO(type): reports は RTCStatsReport[] 相当（PeerJS 型定義を持たないため any）
   }
+
+  // 段階7-3b: ICE / TURN 認証情報の取得モジュール
+  interface IceServer { urls: string | string[]; username: string; credential: string; }
+  interface IceModule {
+    // GAS から ICE サーバー情報を取得する。done は成功・失敗・タイムアウトのどれでも必ず1回だけ呼ばれる。
+    // opts で fetch / setTimeout / clearTimeout を差し替え可能（テスト用）。
+    load(done: (servers: IceServer[] | null) => void, opts?: { fetch?: typeof fetch; setTimeout?: typeof setTimeout; clearTimeout?: typeof clearTimeout }): void;
+    // 直近の load 結果（成功時のみ）を STUN_URL 1件 + TURN サーバーとして返す。毎回新しいコピー。
+    // 未取得／取得中／失敗時は STUN のみ。前回の成功分は使い回さない。
+    servers(): IceServer[];
+    // URL のクエリに relay=1 がある場合だけ true。location が無い環境では false。
+    forceRelay(search?: string): boolean;
+  }
 }
 
 // LTS 全体の値としての型（window.LTS への代入およびプロパティアクセス用）
@@ -1126,4 +1145,5 @@ declare var LTS: {
   netmux?: NetmuxModule;
   netsession?: NetsessionModule;
   match?: MatchModule;
+  ice?: IceModule;
 };

@@ -1,6 +1,6 @@
 ﻿# tools/run-checks.ps1 -- run the check scripts (parallel by default)
 # Usage (from repo root):
-#   .\tools\run-checks.ps1                      # 22 automatic checks, parallel
+#   .\tools\run-checks.ps1                      # 23 automatic checks, parallel
 #   .\tools\run-checks.ps1 -Serial              # one at a time
 #   .\tools\run-checks.ps1 -Detail              # also print the count line of every passing check
 #   .\tools\run-checks.ps1 -Only netlobby,netutil
@@ -17,7 +17,7 @@ param(
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $root = Split-Path -Parent $PSScriptRoot
 
-$auto = @('faults','host-net','input','kick','match','netguest','netguestlobby','netjoin','netlobby','netmux','netsession','netutil','peerlink','peerlink-reconnect','peertransport','roomlink','snapshot','transport','turn-invariants','validate','client-net','roomui')
+$auto = @('faults','host-net','input','kick','match','netguest','netguestlobby','netjoin','netlobby','netmux','netsession','netutil','peerlink','peerlink-reconnect','peertransport','roomlink','snapshot','transport','turn-invariants','validate','client-net','roomui','ice')
 $humanOnly = @('client','host-equiv','session')
 
 if ($Human) { $files = $humanOnly } else { $files = $auto }

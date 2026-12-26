@@ -355,7 +355,10 @@ countGroup('P-2 設定', function () {
   check(entry && entry.newPeer, 'P-2 newPeer ログが記録される');
   var po = entry ? entry.newPeer[1] : null;
   check(po && po.debug === 0, 'P-2 debug===0');
-  check(po && JSON.stringify(po.config.iceServers) === JSON.stringify([{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:global.stun.twilio.com:3478' }]), 'P-2 config.iceServers は STUN のみ');
+  // 段階7-3b: LTS.ice が無い環境では STUN のみ（Twilio 削除、固定 STUN_SERVERS は廃止）。
+  // 変更前: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:global.stun.twilio.com:3478' }]
+  // 変更後: [{ urls: C.STUN_URL }]
+  check(po && JSON.stringify(po.config.iceServers) === JSON.stringify([{ urls: C.STUN_URL }]), 'P-2 config.iceServers は STUN のみ(LTS.ice 未定義時)');
   var turnFound = false;
   if (po && po.config && po.config.iceServers) {
     var t = 0;
@@ -394,6 +397,47 @@ countGroup('P-2 設定', function () {
   var pou = entryU ? entryU.newPeer[1] : null;
   check(pou && ('host' in pou) === false, 'P-2a peerOptions.host===undefined で po に host キーが無い (実際=' + JSON.stringify(pou) + ')');
   check(pou && pou.port === 1, 'P-2a peerOptions.port===1 が反映される (実際=' + String(pou && pou.port) + ')');
+
+  // 段階7-3b: LTS.ice がある場合、servers() の結果が iceServers に反映されること、
+  // forceRelay() に応じて iceTransportPolicy='relay' が付くことを確認する。
+  var origIce = LTS.ice;
+  try {
+    LTS.ice = {
+      servers: function () {
+        return [{ urls: 'turn:mock-turn.com', username: 'mock-user', credential: 'mock-pass' }];
+      },
+      forceRelay: function () { return false; }
+    };
+    var logBeforeIce = net.log.length;
+    var hostIce = LTS.peerlink.createHost({
+      id: 'LTS-P2-ice',
+      Peer: FakePeer,
+      onOpen: function () {}
+    });
+    net.pump();
+    var entryIce = net.log[logBeforeIce];
+    var poIce = entryIce ? entryIce.newPeer[1] : null;
+    check(poIce && poIce.config && poIce.config.iceServers && poIce.config.iceServers.length === 1, 'P-2b LTS.ice.servers() が iceServers に反映される');
+    check(poIce && poIce.config.iceServers[0].urls === 'turn:mock-turn.com', 'P-2b TURN サーバーが反映される');
+    check(poIce && poIce.config.iceTransportPolicy === undefined, 'P-2b forceRelay=false なら iceTransportPolicy なし');
+
+    LTS.ice = {
+      servers: function () { return [{ urls: 'turn:mock-turn.com', username: 'mock-user', credential: 'mock-pass' }]; },
+      forceRelay: function () { return true; }
+    };
+    var logBeforeRelay = net.log.length;
+    var hostRelay = LTS.peerlink.createHost({
+      id: 'LTS-P2-relay',
+      Peer: FakePeer,
+      onOpen: function () {}
+    });
+    net.pump();
+    var entryRelay = net.log[logBeforeRelay];
+    var poRelay = entryRelay ? entryRelay.newPeer[1] : null;
+    check(poRelay && poRelay.config && poRelay.config.iceTransportPolicy === 'relay', 'P-2c forceRelay=true なら iceTransportPolicy=relay');
+  } finally {
+    LTS.ice = origIce;
+  }
 });
 
 

@@ -153,6 +153,11 @@ LTS.config = (function () {
     var ROOM_COLOR_COUNT = 6; // ネオンカラーの数
     var MATCH_ID_LEN = 16; // 試合IDの長さ(英数小文字)
     var RESULT_AUTOCLOSE_SEC = 5; // ゲストの結果画面を、ホストの準備確認を受けてから自動で閉じるまでの秒数(秒)
+    // ICE / TURN 認証情報（段階7-3b）。GAS から取得し、peerlink の RTCConfiguration に渡す。
+    var GAS_URL = 'https://script.google.com/macros/s/AKfycbx6kY_iGx9e555x426IV2MJ8E_9OZWpNdU08DwqsC4C_O8wuxj8p9vmAQlExNiGKRFb/exec';
+    var GAS_SHARED_KEY = 'LTS';
+    var ICE_FETCH_TIMEOUT_SEC = 5; // GAS 取得のタイムアウト(秒)
+    var STUN_URL = 'stun:stun.l.google.com:19302'; // STUN サーバー
     // CPU判定をセル境界frameのみで行うか（true: セル境界のみ / false: 毎frame）
     var AI_BOUNDARY_ONLY = true;
     // TPSビュー（プレイヤー後方上空から見下ろす）用定数
@@ -250,7 +255,11 @@ LTS.config = (function () {
         ROOM_COLOR_COUNT: ROOM_COLOR_COUNT,
         MATCH_ID_LEN: MATCH_ID_LEN,
         RESULT_AUTOCLOSE_SEC: RESULT_AUTOCLOSE_SEC,
-        AI_BOUNDARY_ONLY: AI_BOUNDARY_ONLY
+        AI_BOUNDARY_ONLY: AI_BOUNDARY_ONLY,
+        GAS_URL: GAS_URL,
+        GAS_SHARED_KEY: GAS_SHARED_KEY,
+        ICE_FETCH_TIMEOUT_SEC: ICE_FETCH_TIMEOUT_SEC,
+        STUN_URL: STUN_URL
     };
 })();
 //# sourceMappingURL=config.js.map

@@ -37,6 +37,8 @@ LTS.main = (function () {
     var guestCodeLockUntil = 0; // 段階6-11b-3: ルームコード入力待機の解除時刻(ms)。joinGuest の時刻比較だけで解除される
     var guestLockTimer = null; // 段階6-11b-3: 待機関連タイマー ID（disposeGuest で解放。設定は現ステップでは行わない）
     var guestWantedOwn = null; // ホストが結果画面の間は変更が無視されるため、希望値を保持して部屋復帰後に再送する
+    var iceLoading = false; // 段階7-3b: ICE / TURN 認証情報の取得中フラグ（二重押し・相互排他防止）
+    var iceGen = 0; // 段階7-3b: ICE 取得の世代番号。取り消し判定に使用する。
     // ゲスト結果画面の自動閉じタイマーを解除する。冪等（複数回呼んでも安全）。
     // カウントダウン表示を出していたとき(guestAutoCloseShown !== null)だけ ui.hideMessage() を呼ぶ。
     function clearGuestAutoClose() {
@@ -304,6 +306,33 @@ LTS.main = (function () {
             return; // 既に開設済み
         if (match !== null)
             return; // 試合中は開設しない
+        if (iceLoading)
+            return; // ICE 取得中は二重押しを無視
+        if (!LTS.ice) {
+            // LTS.ice が無い環境では ICE 取得をスキップして従来どおり開設する
+            openHostAfterIce();
+            return;
+        }
+        iceLoading = true;
+        var myIceGen = ++iceGen;
+        LTS.ui.showMessage('接続の準備をしています');
+        LTS.ice.load(function (servers) {
+            iceLoading = false;
+            LTS.ui.hideMessage();
+            if (myIceGen !== iceGen)
+                return; // 取り消し済み
+            // 開始条件を再確認
+            if (guestPanelOpen)
+                return;
+            if (hostLobby !== null)
+                return;
+            if (match !== null)
+                return;
+            openHostAfterIce();
+        });
+    }
+    // ICE 取得後（または LTS.ice 未定義時）にホストロビーを開設する。openHost のガード済み前提。
+    function openHostAfterIce() {
         var lobby = LTS.netlobby.createHostLobby({
             maxGuests: 5,
             // ホスト1人分のスロット（name / control / colorIdx）。getSettings().players[0] は PlayerRowData で
@@ -556,6 +585,12 @@ LTS.main = (function () {
     }
     // ホスト側ロビーを破棄してパネルを閉じる。冪等。
     function disposeHost() {
+        // ICE 取得中の場合は取り消す（hostLobby===null の早期 return より前で行う）
+        if (iceLoading) {
+            iceLoading = false;
+            iceGen++;
+            LTS.ui.hideMessage();
+        }
         if (hostLobby === null)
             return;
         if (hostLobbyTimer !== null) {
@@ -618,6 +653,30 @@ LTS.main = (function () {
             guestLobby.destroy(); // failed / closed のロビーを破棄してからやり直す
             guestLobby = null;
         }
+        if (iceLoading)
+            return; // ICE 取得中は二重押しを無視
+        if (!LTS.ice) {
+            joinGuestAfterIce(roomCode, name, control);
+            return;
+        }
+        iceLoading = true;
+        var myIceGen = ++iceGen;
+        LTS.ui.showMessage('接続の準備をしています');
+        LTS.ice.load(function (servers) {
+            iceLoading = false;
+            LTS.ui.hideMessage();
+            if (myIceGen !== iceGen)
+                return; // 取り消し済み
+            // 条件を再確認
+            if (!guestPanelOpen)
+                return;
+            if (match !== null)
+                return;
+            joinGuestAfterIce(roomCode, name, control);
+        });
+    }
+    // ICE 取得後（または LTS.ice 未定義時）にゲスト参加を開始する。
+    function joinGuestAfterIce(roomCode, name, control) {
         guestControl = control;
         guestTaken = false;
         guestInitialControlSent = false; // 参加成立後に guestLobby.setOwn({control: guestControl}) を1回送るフラグ
@@ -908,6 +967,12 @@ LTS.main = (function () {
     }
     // ゲスト側ロビーを破棄してパネルを閉じる。冪等。
     function disposeGuest() {
+        // ICE 取得中の場合は取り消す
+        if (iceLoading) {
+            iceLoading = false;
+            iceGen++;
+            LTS.ui.hideMessage();
+        }
         clearGuestAutoClose(); // ゲストロビー破棄時に結果画面タイマーも解除（冪等）
         if (guestLobby !== null) {
             guestLobby.destroy();

@@ -7,12 +7,6 @@ window.LTS = window.LTS || {};
 LTS.peerlink = (function () {
   'use strict';
 
-  // PeerJS の既定 ICE サーバーには TURN が含まれるため、STUN だけに明示的に上書きする。
-  var STUN_SERVERS = [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:global.stun.twilio.com:3478' }
-  ];
-
   // PeerJS のコンストラクタを解決する。opts.Peer → window.Peer → window.peerjs.Peer の順。
   // PeerJS の型定義は持たないため any（外部ライブラリ）。
   function findPeerCtor(peerCtor: any): any {  // TODO(type): PeerJS のコンストラクタ型は外部のため any
@@ -29,9 +23,19 @@ LTS.peerlink = (function () {
   }
 
   // Peer() に渡すオプションを作る。peerOptions からシグナリングサーバー設定のみコピーし、
-  // config は常に STUN のみに上書きする（TURN を使わない）。
+  // config.iceServers は LTS.ice.servers() から取得する（LTS.ice が無い場合は STUN のみ）。
+  // LTS.ice.forceRelay() が true のとき iceTransportPolicy='relay' を付ける。
   function makePeerOptions(opts: LTS.PeerLinkHostOptions | LTS.PeerLinkConnectOptions): any {  // TODO(type): PeerJS のオプション型は外部のため any
-    var po: any = { debug: 0, config: { iceServers: STUN_SERVERS } };
+    var po: any = { debug: 0 };
+    var C = LTS.config;
+    if (LTS.ice) {
+      po.config = { iceServers: LTS.ice.servers() };
+      if (LTS.ice.forceRelay()) {
+        po.config.iceTransportPolicy = 'relay';
+      }
+    } else {
+      po.config = { iceServers: [{ urls: C.STUN_URL }] };
+    }
     if (opts && opts.peerOptions) {
       var o = opts.peerOptions;
       // PeerJS はオプションを既定値にスプレッドで重ねるため、undefined を渡すと既定値が消える。
