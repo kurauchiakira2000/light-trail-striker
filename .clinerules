@@ -4,7 +4,7 @@
 - ソースは src/*.ts（編集対象）。js/*.js は tsc の生成物なので直接編集しない
 - 型定義は src/lts.d.ts に集約する（LTS.Player / LTS.GameState / LTS.Config など）
 - index.html は <script src="js/xxx.js"> の読み込み順に依存する
-（config → rules → rng → audio → input → ai → game → driver → protocol → netutil → validate → snapshot → transport → peertransport → netmux → extrapolate → client → host → roomlink → session → netjoin → netsession → (lib/peerjs.min.js) → peerlink → netlobby → render → ui → roomui → match → main）。順序を変える変更・スクリプト追加は事前に相談する。index.html は Cline に編集させず、人が手で編集する（?v= の更新も同様）
+（config → rules → rng → audio → input → ai → game → driver → protocol → netutil → validate → snapshot → transport → peertransport → netmux → extrapolate → client → host → roomlink → session → netjoin → netsession → (lib/peerjs.min.js) → ice → peerlink → netlobby → render → ui → roomui → match → main）。順序を変える変更・スクリプト追加は事前に相談する。index.html は Cline に編集させず、人が手で編集する（?v= の更新も同様）
 
 ## 言語・方式
 - グローバル名前空間 window.LTS に登録する IIFE 方式を維持する。import / export は使わない（トップレベルに書かない）
@@ -92,9 +92,9 @@
   - check-roomui.js: src/roomui.ts buildView の契約テスト(純関数のみ。create は呼ばない)
 
 ## 実行ルール(全段階共通)
-- 自動チェック（22 本）: faults, host-net, input, kick, match, netguest, netguestlobby, netjoin, netlobby, netmux, netsession, netutil, peerlink, peerlink-reconnect, peertransport, roomlink, snapshot, transport, turn-invariants, validate, client-net, roomui。変更に関係するものは、Cline が `node tools\check-xxx.js` で実行してよい。
+- 自動チェック（23 本）: faults, host-net, input, kick, match, netguest, netguestlobby, netjoin, netlobby, netmux, netsession, netutil, peerlink, peerlink-reconnect, peertransport, roomlink, snapshot, transport, turn-invariants, validate, client-net, roomui, ice。変更に関係するものは、Cline が `node tools\check-xxx.js` で実行してよい。
 - 人間専用（3 本）: check-client.js, check-host-equiv.js, check-session.js。時間がかかるため、Cline は実行しない。client・host・session・netsession・validate・snapshot などに影響する変更をした場合は、報告に「人間専用チェックの実行が必要」と書く。
-- `tools\run-checks.ps1` は、人が使う一括実行ツール。`.\tools\run-checks.ps1` で自動チェック 22 本を並列実行し、全件成功なら最後に `DONE (N sec) checks=22 NG=0` と出る。`-Human` で人間専用 3 本、`-Only 名前,名前` で一部、`-Serial` で 1 本ずつ、`-Detail` で全件の件数も表示する。人の依頼なしに、このファイルを編集しない。
+- `tools\run-checks.ps1` は、人が使う一括実行ツール。`.\tools\run-checks.ps1` で自動チェック 23 本を並列実行し、全件成功なら最後に `DONE (N sec) checks=23 NG=0` と出る。`-Human` で人間専用 3 本、`-Only 名前,名前` で一部、`-Serial` で 1 本ずつ、`-Detail` で全件の件数も表示する。人の依頼なしに、このファイルを編集しない。
 
 ## 段階5の作業ルール
 - Git: Cline は git add / commit / tag / stash / checkout / restore をしない（コミットは人が行う）。読み取りは `git --no-pager` を使う。
@@ -120,3 +120,7 @@
 - Cline は index.html / .clinerules / tools/run-checks.ps1 を編集しない。?v= の更新と run-checks.ps1 の $auto/$humanOnly の変更は人が行う。新しい check を追加するときは、報告に「run-checks.ps1 の $auto への追加が必要」と書く。
 - 「実機確認が必要か」「人間専用チェックが必要か」の判断は、Cline の報告に書いてあっても、人とアシスタントが決める。判断に迷う変更は、必要である側に倒して報告する。
 - 通信経路(ICE サーバー、TURN、経路表示)に関わる変更は、必ず「実機確認が必要」と書く。
+- 段階7で追加された check: check-ice.js(src/ice.ts の契約テスト。偽の fetch とタイマー。実際の GAS へは接続しない)。
+- TURN の username / credential、API キーは、ソース・ログ・テストに書かない。テストは偽の値だけを使う。
+- 同期モードの既定は grace(猶予1cycle)。strict の確認はテストで syncMode を明示する。
+- peerlink.ts のエラー type を変える場合は、check-netlobby と check-netguestlobby も実行する。
