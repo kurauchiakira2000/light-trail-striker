@@ -568,17 +568,25 @@ LTS.ui = (function () {
         switch (code) {
             case 'invalid-room': return '部屋コードが正しくありません';
             case 'invalid-name': return '名前が使えません（空白は不可。全角は6文字まで）';
-            case 'connect-timeout': return '接続がタイムアウトしました。もう一度お試しください。同じネットワークの端末同士の場合は、ブラウザの「付近のデバイス」の許可を確認してください';
             case 'host-lost': return 'ホストとの接続が失われました';
             case 'join-failed': return '参加に失敗しました';
             case 'version': return 'ゲームのバージョンが違います';
             case 'full': return '部屋が満席です';
             case 'started': return 'すでに試合が始まっています';
             case 'closed': return '部屋は閉じています';
-            case 'timeout': return '参加の応答がありませんでした';
             case 'peer-unavailable': return '部屋が見つかりません。コードを確認してください';
-            case 'disconnected': return '通信が切断されました';
-            case 'network': return 'ネットワークエラーが発生しました';
+            // 段階7-3c: 接続失敗系はすべて「接続できません」（host-lost は参加成立後の切断なので除く）
+            case 'connect-failed':
+            case 'timeout':
+            case 'network':
+            case 'server-error':
+            case 'socket-error':
+            case 'socket-closed':
+            case 'disconnected':
+            case 'webrtc':
+                return '接続できません';
+            case 'connect-timeout':
+                return '接続できません(同じネットワークの端末同士の場合は、ブラウザの「付近のデバイス」の許可を確認してください)';
             default: return '通信エラーが発生しました（「' + code + '」）';
         }
     }

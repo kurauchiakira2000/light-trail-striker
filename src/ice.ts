@@ -14,6 +14,10 @@ LTS.ice = (function () {
   var state = 'idle';
   var servers: LTS.IceServer[] | null = null;
   var generation = 0; // load の世代番号。古い呼び出しの応答で上書きされないようにする。
+  // 現在進行中の load のキャンセル用。新しい load が始まると、古いものの done を null で1回だけ呼ぶ。
+  var currentDone: ((servers: LTS.IceServer[] | null) => void) | null = null;
+  var currentCalled = false; // 現在の load の done が呼ばれたか
+  var currentTimerId: any = null; // 現在の load のタイマー ID
 
   function isTurnUrl(u: string): boolean {
     return u.indexOf('turn:') === 0 || u.indexOf('turns:') === 0;
@@ -82,18 +86,37 @@ LTS.ice = (function () {
         return;
       }
 
+      // 段階7-3c: 先行する load があれば、その done を null で1回だけ呼ぶ。
+      // state と servers は古い呼び出しで変更しない（finish の gen ガードで保護）。
+      if (currentDone !== null && !currentCalled) {
+        currentCalled = true;
+        if (currentTimerId !== null) { clearTimeoutFn(currentTimerId); currentTimerId = null; }
+        try { currentDone(null); } catch (e) {}
+      }
+      currentDone = null;
+      currentCalled = false;
+      currentTimerId = null;
+
+      // 開始時に loading に移行し、servers は null にする（取得中は STUN のみ）
+      state = 'loading';
+      servers = null;
+
       var gen = ++generation;
       var timerId: any = null;
       var called = false;
+      currentDone = done;
 
       function finish(serversResult: LTS.IceServer[] | null): void {
         if (called) return;
         called = true;
+        if (gen !== generation) return; // 古い呼び出し：state/servers/currentDone を変更しない
+        currentCalled = true;
+        currentDone = null;
+        currentTimerId = null;
         if (timerId !== null) {
           clearTimeoutFn(timerId);
           timerId = null;
         }
-        if (gen !== generation) return; // 古い呼び出しの応答で値を上書きしない
         try {
           done(serversResult);
         } catch (e) {
@@ -105,10 +128,12 @@ LTS.ice = (function () {
       var timeoutMs = (C && typeof C.ICE_FETCH_TIMEOUT_SEC === 'number' ? C.ICE_FETCH_TIMEOUT_SEC : 5) * 1000;
       timerId = setTimeoutFn(function () {
         if (called) return;
+        if (gen !== generation) return; // 古い呼び出しのタイマーは state/servers を変更しない
         state = 'fail';
         servers = null;
         finish(null);
       }, timeoutMs);
+      currentTimerId = timerId;
 
       var url = C.GAS_URL + '?key=' + C.GAS_SHARED_KEY + '&action=ice';
 

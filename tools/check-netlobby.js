@@ -789,7 +789,7 @@ countGroup('L-6 開始条件', function () {
     // guests は 1 件のまま（新しいゲストは受理されない）
     check(lobby.state().guests.length === 1, 'L-6d lock 後 guests は 1 件のまま (実際=' + lobby.state().guests.length + ')');
     check(gNewConn === null, 'L-6d 新規接続 onOpen 未呼出 (gNewConn===' + String(gNewConn === null) + ')');
-    check(gNewErr !== null && gNewErr.type === 'closed', 'L-6d 新規接続 onError type=closed (実際=' + JSON.stringify(gNewErr) + ')');
+    check(gNewErr !== null && gNewErr.type === 'connect-failed', 'L-6d 新規接続 onError type=connect-failed (実際=' + JSON.stringify(gNewErr) + ')');
 
     lobby.destroy();
   })();
@@ -2430,7 +2430,7 @@ countGroup('T-2 期限の境界', function () {
   var wait = 0;
   while (gNewConn === null && gNewErr === null && wait < 50) { pump(); wait = wait + 1; }
   check(gNewConn === null, 'T-2 新規接続 onOpen 未呼出 (gNewConn===' + String(gNewConn === null) + ')');
-  check(gNewErr !== null && gNewErr.type === 'closed', 'T-2 新規接続 onError type=closed (実際=' + JSON.stringify(gNewErr) + ')');
+  check(gNewErr !== null && gNewErr.type === 'connect-failed', 'T-2 新規接続 onError type=connect-failed (実際=' + JSON.stringify(gNewErr) + ')');
   if (sess) { sess.destroy(); }
   lobby.destroy();
 });
@@ -7998,7 +7998,7 @@ countGroup('PL-5 pendingMode 未指定: start 後は従来どおり新規接続�
   var wait = 0;
   while (gNewConn === null && gNewErr === null && wait < 50) { pump(); wait = wait + 1; }
   check(gNewConn === null, 'PL-5 新規接続 onOpen 未呼出 (gNewConn===' + String(gNewConn === null) + ')');
-  check(gNewErr !== null && gNewErr.type === 'closed', 'PL-5 新規接続 onError type=closed (実際=' + JSON.stringify(gNewErr) + ')');
+  check(gNewErr !== null && gNewErr.type === 'connect-failed', 'PL-5 新規接続 onError type=connect-failed (実際=' + JSON.stringify(gNewErr) + ')');
   check(lobby.state().guests.length === 1, 'PL-5 guests は 1 件のまま (実際=' + lobby.state().guests.length + '件)');
 
   try { g0.conn.close(); } catch (e) {}

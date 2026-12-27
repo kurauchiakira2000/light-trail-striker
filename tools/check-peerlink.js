@@ -501,7 +501,7 @@ countGroup('P-4 開く前は渡さない', function () {
     var guest4c = LTS.peerlink.connect({ hostId: 'LTS-P4c', Peer: FakePeer, onOpen: function () { g4cOnOpen++; }, onError: function (e) { g4cErr.push(e); } });
     net.pump();
     check(g4cOnOpen === 0, 'P-4c onConnection 未登録時 ゲスト onOpen 未呼出（実際=' + g4cOnOpen + '回）');
-    check(g4cErr.length === 1 && g4cErr[0].type === 'closed', 'P-4c ゲスト onError type=closed 1回（実際=' + JSON.stringify(g4cErr) + '）');
+    check(g4cErr.length === 1 && g4cErr[0].type === 'connect-failed', 'P-4c ゲスト onError type=connect-failed 1回（実際=' + JSON.stringify(g4cErr) + '）');
   })();
 });
 
@@ -599,7 +599,7 @@ countGroup('P-7 open 前の切断', function () {
   // ここで host を destroy（ゲストの dc open より前）
   host.destroy();
   net.pump();   // 残りの open はスキップされ、ゲスト dc に close が配信される
-  check(guestErr.length === 1 && guestErr[0].type === 'closed', 'P-7 ゲスト onError type=closed 1回 (実際=' + JSON.stringify(guestErr) + ')');
+  check(guestErr.length === 1 && guestErr[0].type === 'connect-failed', 'P-7 ゲスト onError type=connect-failed 1回 (実際=' + JSON.stringify(guestErr) + ')');
   check(guestOpenCalled === 0, 'P-7 ゲスト onOpen 未呼出');
   check(hostErr.length === 0, 'P-7 ホスト onError 未呼出 (destroy 前後)');
 });

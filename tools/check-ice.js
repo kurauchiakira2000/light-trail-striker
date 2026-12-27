@@ -303,23 +303,32 @@ countGroup('G5 重ねたload', function () {
   var fetchFn = makeFakeFetch();
   var doneCalls = [];
   LTS.ice.load(function (servers) { doneCalls.push(servers); }, { fetch: fetchFn, setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout });
+  // ロード中は STUN のみ
+  check(LTS.ice.servers().length === 1, 'G5-0 ロード中servers()はSTUNのみ');
+  check(LTS.ice.servers()[0].urls === C.STUN_URL, 'G5-0b ロード中servers()[0]はSTUN_URL');
   LTS.ice.load(function (servers) { doneCalls.push(servers); }, { fetch: fetchFn, setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout });
   check(fetchCallCount === 2, 'G5-1 fetchが2回呼ばれる');
 
-  // 1回目の古い応答→ 世代が古いため無視
+  // 2回目のload開始時点で1回目のdoneがnullで1回呼ばれる
+  check(doneCalls.length === 1, 'G5-2 古い呼び出しのdoneがnullで1回呼ばれる (実際=' + doneCalls.length + '回)');
+  check(doneCalls[0] === null, 'G5-3 古いdoneの引数はnull');
+
+  // 1回目の古い応答→ 世代が古いため無視（done追加なし、state/servers変更なし）
   resolveFetch(makeResponse(true, { ok: true, iceServers: [{ urls: 'turn:old.com', username: 'u', credential: 'p' }] }));
-  check(doneCalls.length === 0, 'G5-2 古い呼び出しの応答は無視');
+  check(doneCalls.length === 1, 'G5-4 古い呼び出しの応答は無視 (done追加なし)');
+  var allMid = LTS.ice.servers();
+  check(allMid.length === 1, 'G5-5 古い応答後もservers()はSTUNのみ(取得中)');
 
   // 2回目の応答→ 適用
   resolveFetch(makeResponse(true, { ok: true, iceServers: [{ urls: 'turn:new.com', username: 'u', credential: 'p' }] }));
-  check(doneCalls.length === 1, 'G5-3 新しい呼び出しの応答は適用');
-  check(doneCalls[0][0].urls[0] === 'turn:new.com', 'G5-4 新しいサーバーが採用される');
+  check(doneCalls.length === 2, 'G5-6 新しい呼び出しのdoneは1回');
+  check(doneCalls[1][0].urls[0] === 'turn:new.com', 'G5-7 新しいサーバーが採用される');
   var all = LTS.ice.servers();
-  check(all.length === 2 && all[1].urls[0] === 'turn:new.com', 'G5-5 servers()は新しい方');
+  check(all.length === 2 && all[1].urls[0] === 'turn:new.com', 'G5-8 servers()は新しい方');
 
   // 古い応答を再度送っても無視（キューは空なので何もしない）
   resolveFetch(makeResponse(true, { ok: true, iceServers: [{ urls: 'turn:stale.com', username: 'u', credential: 'p' }] }));
-  check(doneCalls.length === 1, 'G5-6 キュー空時は追加されない');
+  check(doneCalls.length === 2, 'G5-9 キュー空時は追加されない');
 });
 
 countGroup('G6 doneは1回だけ', function () {
@@ -398,6 +407,33 @@ countGroup('G10 forceRelay', function () {
   check(LTS.ice.forceRelay('?') === false, 'G10-5 空クエリならfalse');
   check(LTS.ice.forceRelay('') === false, 'G10-6 空文字列ならfalse');
   check(LTS.ice.forceRelay(undefined) === false, 'G10-7 locationなし環境ではfalse');
+});
+
+countGroup('G11 再load中はSTUNのみ', function () {
+  var timers = makeFakeTimers();
+  var fetchFn = makeFakeFetch();
+
+  var doneCalls = [];
+  LTS.ice.load(function (servers) { doneCalls.push(servers); }, { fetch: fetchFn, setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout });
+  resolveFetch(makeResponse(true, { ok: true, iceServers: [{ urls: 'turn:x', username: 'u', credential: 'p' }] }));
+  check(doneCalls.length === 1, 'G11-1 1回目のdoneが1回');
+  var afterFirst = LTS.ice.servers();
+  check(afterFirst.length === 2, 'G11-2 1回成功後はSTUN+TURN (実際=' + afterFirst.length + '件)');
+
+  // もう一度loadを呼ぶ → 応答が届く前はSTUNのみ
+  doneCalls = [];
+  LTS.ice.load(function (servers) { doneCalls.push(servers); }, { fetch: fetchFn, setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout });
+  check(fetchCallCount === 2, 'G11-3 fetchが2回呼ばれる');
+  var duringReload = LTS.ice.servers();
+  check(duringReload.length === 1, 'G11-4 再load中はSTUNのみ (実際=' + duringReload.length + '件)');
+  check(duringReload[0].urls === C.STUN_URL, 'G11-5 STUN_URLである');
+
+  // 2回目の応答→ 適用
+  resolveFetch(makeResponse(true, { ok: true, iceServers: [{ urls: 'turn:y', username: 'u', credential: 'p' }] }));
+  check(doneCalls.length === 1, 'G11-6 2回目のdoneが1回');
+  var afterSecond = LTS.ice.servers();
+  check(afterSecond.length === 2, 'G11-7 2回成功後はSTUN+TURN');
+  check(afterSecond[1].urls[0] === 'turn:y', 'G11-8 新しいTURNが採用される');
 });
 
 console.log('検証項目数=' + checked + ' 違反=' + violations);

@@ -394,7 +394,7 @@ countGroup('GL-3 接続の失敗', function () {
     gl1.lobby.destroy();
   })();
 
-  // (d) ホストが start した後（lock 後）の新規ゲスト → 'failed' / 'closed'
+  // (d) ホストが start した後（lock 後）の新規ゲスト → 'failed' / 'connect-failed'
   (function () {
     var clk3 = { v: 0 };
     var hostLobby = LTS.netlobby.createHostLobby({
@@ -428,7 +428,7 @@ countGroup('GL-3 接続の失敗', function () {
     }
     var sNew = glNew.lobby.state();
     check(sNew.status === 'failed', 'GL-3d 新規ゲスト status=failed (実際=' + sNew.status + ' waited=' + waited + ')');
-    check(sNew.error === 'closed', 'GL-3d エラー=closed (実際=' + String(sNew.error) + ')');
+    check(sNew.error === 'connect-failed', 'GL-3d エラー=connect-failed (実際=' + String(sNew.error) + ')');
     var gp = latestGuestPeer();
     check(gp !== undefined, 'GL-3d ゲストピア 特定');
     check(gp !== undefined && gp.destroyed === true, 'GL-3d glNew Peer destroyed===true (destroyed=' + String(gp && gp.destroyed) + ')');

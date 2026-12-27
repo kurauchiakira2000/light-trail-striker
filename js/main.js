@@ -317,10 +317,10 @@ LTS.main = (function () {
         var myIceGen = ++iceGen;
         LTS.ui.showMessage('接続の準備をしています');
         LTS.ice.load(function (servers) {
+            if (myIceGen !== iceGen)
+                return; // 取り消し済み：iceLoading も表示も変えずに戻る
             iceLoading = false;
             LTS.ui.hideMessage();
-            if (myIceGen !== iceGen)
-                return; // 取り消し済み
             // 開始条件を再確認
             if (guestPanelOpen)
                 return;
@@ -627,6 +627,8 @@ LTS.main = (function () {
             return; // 試合中は参加しない
         if (guestPanelOpen)
             return; // パネルが既に開いている場合は何もしない
+        if (iceLoading)
+            return; // ICE 取得中は二重押しを無視
         LTS.ui.showGuestPanel();
         guestPanelOpen = true;
     }
@@ -663,10 +665,10 @@ LTS.main = (function () {
         var myIceGen = ++iceGen;
         LTS.ui.showMessage('接続の準備をしています');
         LTS.ice.load(function (servers) {
+            if (myIceGen !== iceGen)
+                return; // 取り消し済み：iceLoading も表示も変えずに戻る
             iceLoading = false;
             LTS.ui.hideMessage();
-            if (myIceGen !== iceGen)
-                return; // 取り消し済み
             // 条件を再確認
             if (!guestPanelOpen)
                 return;
@@ -815,11 +817,16 @@ LTS.main = (function () {
                 guestKickedExit = true;
             }
             else {
+                // 段階7-3c: 接続失敗系は「接続できません」ダイアログを1回出す。ルームコードの失敗回数には数えない。
+                var connectFailed = ['connect-failed', 'connect-timeout', 'timeout', 'network', 'server-error', 'socket-error', 'socket-closed', 'disconnected', 'webrtc'];
                 // 段階6-11b-3: 拒否理由に応じたダイアログを1回だけ出す（status==='failed' かつ kicked でない場合のみ。guestRejectShown===true のときは2回目以降は出さない）
                 if (s.status === 'failed' && guestRejectShown === false) {
                     var err = s.error;
                     var msg = null;
-                    if (err === 'full') {
+                    if (err !== null && connectFailed.indexOf(err) >= 0) {
+                        msg = '接続できません';
+                    }
+                    else if (err === 'full') {
                         msg = 'ルームは満席です。';
                     }
                     else if (err === 'peer-unavailable' || err === 'closed') {
@@ -840,9 +847,13 @@ LTS.main = (function () {
                         guestRejectShown = true;
                     }
                 }
-                // 段階6-11b-3: ルームコード失敗カウント。コード自体の誤り('peer-unavailable' / 'closed' / 'invalid-room')だけをカウントし、
+                // 段階6-11b-3: ルームコード失敗カウント。接続失敗系は数えない（増やさず戻さず）。
+                // コード自体の誤り('peer-unavailable' / 'closed' / 'invalid-room')だけをカウントし、
                 // その他の失敗（満席・バージョン違い・重複名など）では 0 に戻す。
-                if (s.error === 'peer-unavailable' || s.error === 'closed' || s.error === 'invalid-room') {
+                if (s.error !== null && connectFailed.indexOf(s.error) >= 0) {
+                    // 数えない
+                }
+                else if (s.error === 'peer-unavailable' || s.error === 'closed' || s.error === 'invalid-room') {
                     guestCodeFails = guestCodeFails + 1;
                 }
                 else {

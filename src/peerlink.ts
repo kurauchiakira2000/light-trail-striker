@@ -311,14 +311,14 @@ LTS.peerlink = (function () {
           try { opts.onOpen(w); } catch (e) {}
         }
       });
-      // open 前の close/error は 'closed' として onError に変換（1回だけ）。open 後は wrapConn の close コールバックで通知される。
+      // open 前の close/error は 'connect-failed' として onError に変換（1回だけ）。open 後は wrapConn の close コールバックで通知される。
       dc.on('close', function () {
         if (destroyed) { return; }
         if (opened) { return; }
         if (errored) { return; }
         errored = true;
         if (opts.onError) {
-          try { opts.onError({ type: 'closed', message: '接続が開く前に閉じた' }); } catch (e) {}
+          try { opts.onError({ type: 'connect-failed', message: '接続が開く前に閉じた' }); } catch (e) {}
         }
       });
       dc.on('error', function () {
@@ -327,7 +327,7 @@ LTS.peerlink = (function () {
         if (errored) { return; }
         errored = true;
         if (opts.onError) {
-          try { opts.onError({ type: 'closed', message: '接続が開く前に閉じた' }); } catch (e) {}
+          try { opts.onError({ type: 'connect-failed', message: '接続が開く前に閉じた' }); } catch (e) {}
         }
       });
     });
