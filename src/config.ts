@@ -182,6 +182,12 @@ var AI_SPIRAL_RUN = 2;             // 螺旋防止: 同じ方向への旋回が�
   var ICE_FETCH_TIMEOUT_SEC = 5;                    // GAS 取得のタイムアウト(秒)
   var STUN_URL = 'stun:stun.l.google.com:19302';    // STUN サーバー
 
+  // API 呼び出し層（段階7-B2）。GAS(users.gs) の API を呼び出す共通の層。
+  var API_TOTAL_TIMEOUT_SEC = 30;                   // 呼び出し開始からの全体タイムアウト(秒)。addResult は適用しない
+  var API_ATTEMPT_TIMEOUT_SEC = 10;                 // 1回の試行のタイムアウト(秒)。全体の残り時間とminをとる
+  var API_RETRY_INTERVAL_SEC = 2;                   // 再試行前の待機間隔(秒)
+  var API_ADD_RESULT_MAX_RETRIES = 3;               // addResult の再試行最大回数（初回＋この回数まで送信）
+
   // CPU判定をセル境界frameのみで行うか（true: セル境界のみ / false: 毎frame）
   var AI_BOUNDARY_ONLY = true;
 
@@ -286,6 +292,10 @@ var AI_SPIRAL_RUN = 2;             // 螺旋防止: 同じ方向への旋回が�
     GAS_URL: GAS_URL,
     GAS_SHARED_KEY: GAS_SHARED_KEY,
     ICE_FETCH_TIMEOUT_SEC: ICE_FETCH_TIMEOUT_SEC,
-    STUN_URL: STUN_URL
+    STUN_URL: STUN_URL,
+    API_TOTAL_TIMEOUT_SEC: API_TOTAL_TIMEOUT_SEC,
+    API_ATTEMPT_TIMEOUT_SEC: API_ATTEMPT_TIMEOUT_SEC,
+    API_RETRY_INTERVAL_SEC: API_RETRY_INTERVAL_SEC,
+    API_ADD_RESULT_MAX_RETRIES: API_ADD_RESULT_MAX_RETRIES
   };
 })();

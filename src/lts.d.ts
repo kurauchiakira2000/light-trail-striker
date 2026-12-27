@@ -27,6 +27,7 @@ interface Window {
     peertransport?: PeerTransportModule;
     peerlink?: PeerLinkModule;
     ice?: IceModule;
+    api?: ApiModule;
     netjoin?: NetjoinModule;
     netlobby?: NetLobbyModule;
     netmux?: NetmuxModule;
@@ -169,6 +170,11 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     GAS_SHARED_KEY: string;
     ICE_FETCH_TIMEOUT_SEC: number;
     STUN_URL: string;
+    // 段階7-B2: API 呼び出し層
+    API_TOTAL_TIMEOUT_SEC: number;      // 呼び出し開始からの全体タイムアウト(秒)。addResult は適用しない
+    API_ATTEMPT_TIMEOUT_SEC: number;    // 1回の試行のタイムアウト(秒)。全体の残り時間とminをとる
+    API_RETRY_INTERVAL_SEC: number;     // 再試行前の待機間隔(秒)
+    API_ADD_RESULT_MAX_RETRIES: number; // addResult の再試行最大回数（初回＋この回数まで送信）
   }
 
   // rng.js: 擬似乱数ソース（game.ts / ai.ts で使用）
@@ -1111,6 +1117,27 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
     // URL のクエリに relay=1 がある場合だけ true。location が無い環境では false。
     forceRelay(search?: string): boolean;
   }
+
+  // 段階7-B2: API 呼び出し層（src/api.ts）
+  // done の引数となる結果型
+  interface ApiResultOk { ok: true; data: any; }
+  interface ApiResultRejected { ok: false; reason: 'rejected'; error: string; }
+  interface ApiResultUnavailable { ok: false; reason: 'unavailable'; }
+  interface ApiResultCancelled { ok: false; reason: 'cancelled'; }
+  type ApiResult = ApiResultOk | ApiResultRejected | ApiResultUnavailable | ApiResultCancelled;
+  interface ApiCallHandle { cancel(): void; }
+  interface ApiModule {
+    // GAS(users.gs) の API を呼び出す。
+    // done は成功・失敗・取り消しのどれでも必ず1回だけ呼ばれる。done の例外は握りつぶす。
+    // call は例外を投げない。複数の call は互いに独立。
+    // opts で fetch / setTimeout / clearTimeout / now を差し替え可能（テスト用）。
+    call(action: string, params: any, done: (result: ApiResult) => void, opts?: {
+      fetch?: typeof fetch;
+      setTimeout?: typeof setTimeout;
+      clearTimeout?: typeof clearTimeout;
+      now?: () => number;
+    }): ApiCallHandle;
+  }
 }
 
 // LTS 全体の値としての型（window.LTS への代入およびプロパティアクセス用）
@@ -1146,4 +1173,5 @@ declare var LTS: {
   netsession?: NetsessionModule;
   match?: MatchModule;
   ice?: IceModule;
+  api?: ApiModule;
 };

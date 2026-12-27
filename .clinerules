@@ -4,7 +4,7 @@
 - ソースは src/*.ts（編集対象）。js/*.js は tsc の生成物なので直接編集しない
 - 型定義は src/lts.d.ts に集約する（LTS.Player / LTS.GameState / LTS.Config など）
 - index.html は <script src="js/xxx.js"> の読み込み順に依存する
-（config → rules → rng → audio → input → ai → game → driver → protocol → netutil → validate → snapshot → transport → peertransport → netmux → extrapolate → client → host → roomlink → session → netjoin → netsession → (lib/peerjs.min.js) → ice → peerlink → netlobby → render → ui → roomui → match → main）。順序を変える変更・スクリプト追加は事前に相談する。index.html は Cline に編集させず、人が手で編集する（?v= の更新も同様）
+（config → rules → rng → audio → input → ai → game → driver → protocol → netutil → validate → snapshot → transport → peertransport → netmux → extrapolate → client → host → roomlink → session → netjoin → netsession → (lib/peerjs.min.js) → ice → api → peerlink → netlobby → render → ui → roomui → match → main）。順序を変える変更・スクリプト追加は事前に相談する。index.html は Cline に編集させず、人が手で編集する（?v= の更新も同様）
 
 ## 言語・方式
 - グローバル名前空間 window.LTS に登録する IIFE 方式を維持する。import / export は使わない（トップレベルに書かない）
@@ -92,9 +92,9 @@
   - check-roomui.js: src/roomui.ts buildView の契約テスト(純関数のみ。create は呼ばない)
 
 ## 実行ルール(全段階共通)
-- 自動チェック（24 本）: faults, host-net, input, kick, match, netguest, netguestlobby, netjoin, netlobby, netmux, netsession, netutil, peerlink, peerlink-reconnect, peertransport, roomlink, snapshot, transport, turn-invariants, validate, client-net, roomui, ice, gas-users。変更に関係するものは、Cline が `node tools\check-xxx.js` で実行してよい。
+- 自動チェック（25 本）: faults, host-net, input, kick, match, netguest, netguestlobby, netjoin, netlobby, netmux, netsession, netutil, peerlink, peerlink-reconnect, peertransport, roomlink, snapshot, transport, turn-invariants, validate, client-net, roomui, ice, gas-users, api。変更に関係するものは、Cline が `node tools\check-xxx.js` で実行してよい。
 - 人間専用（3 本）: check-client.js, check-host-equiv.js, check-session.js。時間がかかるため、Cline は実行しない。client・host・session・netsession・validate・snapshot などに影響する変更をした場合は、報告に「人間専用チェックの実行が必要」と書く。
-- `tools\run-checks.ps1` は、人が使う一括実行ツール。`.\tools\run-checks.ps1` で自動チェック 24 本を並列実行し、全件成功なら最後に `DONE (N sec) checks=24 NG=0` と出る。`-Human` で人間専用 3 本、`-Only 名前,名前` で一部、`-Serial` で 1 本ずつ、`-Detail` で全件の件数も表示する。人の依頼なしに、このファイルを編集しない。
+- `tools\run-checks.ps1` は、人が使う一括実行ツール。`.\tools\run-checks.ps1` で自動チェック 25 本を並列実行し、全件成功なら最後に `DONE (N sec) checks=25 NG=0` と出る。`-Human` で人間専用 3 本、`-Only 名前,名前` で一部、`-Serial` で 1 本ずつ、`-Detail` で全件の件数も表示する。人の依頼なしに、このファイルを編集しない。
 
 ## 段階5の作業ルール
 - Git: Cline は git add / commit / tag / stash / checkout / restore をしない（コミットは人が行う）。読み取りは `git --no-pager` を使う。
@@ -126,3 +126,5 @@
 - peerlink.ts のエラー type を変える場合は、check-netlobby と check-netguestlobby も実行する。
 - 段階7-B1で追加された check: check-gas-users.js(gas/users.gs の契約テスト。偽の GAS サービスを使い、実際の GAS へは接続しない)。gas/ を変えたら実行する。
 - gas/ のコードに秘密の値(特別パスワード、API キー)を書かない。
+- 段階7-B2で追加された check: check-api.js(src/api.ts の契約テスト。偽の fetch・タイマー・時計。実際の GAS へは接続しない)。
+- GAS の users API は LTS.api.call 経由で呼ぶ。パスワードや送信本文をログに出さない。
