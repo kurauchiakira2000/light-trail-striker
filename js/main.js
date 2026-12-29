@@ -39,6 +39,8 @@ LTS.main = (function () {
     var guestWantedOwn = null; // ホストが結果画面の間は変更が無視されるため、希望値を保持して部屋復帰後に再送する
     var iceLoading = false; // 段階7-3b: ICE / TURN 認証情報の取得中フラグ（二重押し・相互排他防止）
     var iceGen = 0; // 段階7-3b: ICE 取得の世代番号。取り消し判定に使用する。
+    var usersStore = null; // 段階7-B3c: ユーザー管理画面のストア。boot で1回だけ作成。
+    var usersUi = null; // 段階7-B3c: ユーザー管理画面のコンポーネント。boot で1回だけ作成。
     // ゲスト結果画面の自動閉じタイマーを解除する。冪等（複数回呼んでも安全）。
     // カウントダウン表示を出していたとき(guestAutoCloseShown !== null)だけ ui.hideMessage() を呼ぶ。
     function clearGuestAutoClose() {
@@ -1252,10 +1254,47 @@ LTS.main = (function () {
             last = now;
         }
     }
+    // 段階7-B3c: ユーザー管理画面から控室へ戻る。
+    function onGoLobby() {
+        if (usersUi !== null)
+            usersUi.hide();
+        LTS.ui.showLobby();
+    }
+    // 段階7-B3c: ユーザー管理画面を開く。試合中は何もしない。ホスト/ゲストのパネルと取得中の ICE を片付けてから表示する。
+    function openUsers() {
+        if (match !== null)
+            return;
+        disposeHost();
+        disposeGuest();
+        LTS.ui.hideMessage();
+        var lobbyEl = document.getElementById('lobby');
+        if (lobbyEl)
+            lobbyEl.classList.add('hidden');
+        if (usersUi !== null)
+            usersUi.show();
+    }
     /* ---------------- 起動 ---------------- */
     function boot() {
         LTS.input.init();
         LTS.ui.init({ onStart: startGame, onHostOpen: openHost, onHostStart: startHostMatch, onHostClose: closeHost, onGuestOpen: openGuest, onGuestJoin: joinGuest, onGuestClose: closeGuest });
+        // 段階7-B3c: ユーザー管理画面と控室の接続。LTS.users / LTS.usersui が無い場合は何もしない（従来どおり控室を表示）。
+        if (LTS.users && LTS.usersui) {
+            usersStore = LTS.users.create({ maxJoined: LTS.users.detectMaxJoined() });
+            usersUi = LTS.usersui.create({
+                store: usersStore,
+                showDialog: LTS.ui.showDialog,
+                onGoLobby: onGoLobby
+            });
+            var adminBtn = document.getElementById('userAdminBtn');
+            if (adminBtn) {
+                adminBtn.addEventListener('click', function () { openUsers(); });
+            }
+            var lobbyEl = document.getElementById('lobby');
+            if (lobbyEl)
+                lobbyEl.classList.add('hidden');
+            if (usersUi !== null)
+                usersUi.show();
+        }
         window.addEventListener('resize', function () { layout(); });
         window.addEventListener('orientationchange', function () { setTimeout(layout, 100); });
         requestAnimationFrame(loop);
