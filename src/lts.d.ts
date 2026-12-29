@@ -28,6 +28,7 @@ interface Window {
     peerlink?: PeerLinkModule;
     ice?: IceModule;
     api?: ApiModule;
+    users?: UsersModule;
     netjoin?: NetjoinModule;
     netlobby?: NetLobbyModule;
     netmux?: NetmuxModule;
@@ -1138,6 +1139,43 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
       now?: () => number;
     }): ApiCallHandle;
   }
+
+  // 段階7-B3a: ユーザー管理（src/users.ts、未使用・挙動不変）
+  interface UserEntry { name: string; guest: boolean; games: number; wins: number; }
+  interface UsersState {
+    mode: 'loading' | 'online' | 'offline';
+    names: string[];
+    joined: UserEntry[];
+    busy: boolean;
+    maxJoined: number;
+  }
+  interface UsersResultOk { ok: true; }
+  interface UsersResultErr { ok: false; code: string; }
+  type UsersResult = UsersResultOk | UsersResultErr;
+  interface UsersCreateOptions {
+    maxJoined: number;
+    api?: ApiModule;
+    random?: () => number;
+  }
+  interface UsersStore {
+    state(): UsersState;
+    filterNames(text: string): string[];
+    loadList(done: (result: UsersResult) => void): void;
+    login(name: string, password: string, done: (result: UsersResult) => void): void;
+    register(name: string, password: string, confirm: string, done: (result: UsersResult) => void): void;
+    changePassword(name: string, password: string, newPassword: string, confirm: string, done: (result: UsersResult) => void): void;
+    remove(name: string, password: string, done: (result: UsersResult) => void): void;
+    addGuest(): UsersResult;
+    leave(name: string): UsersResult;
+    cancel(): void;
+    destroy(): void;
+  }
+  interface UsersDetectEnv { userAgent: string; finePointer: boolean; }
+  interface UsersModule {
+    detectMaxJoined(env?: UsersDetectEnv): number;
+    errorText(code: string): string;
+    create(opts: UsersCreateOptions): UsersStore;
+  }
 }
 
 // LTS 全体の値としての型（window.LTS への代入およびプロパティアクセス用）
@@ -1174,4 +1212,5 @@ declare var LTS: {
   match?: MatchModule;
   ice?: IceModule;
   api?: ApiModule;
+  users?: UsersModule;
 };

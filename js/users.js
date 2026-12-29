@@ -1,0 +1,565 @@
+"use strict";
+/* ============================================================
+ * users.ts - ユーザー管理の状態管理（段階7-B3a）
+ * LTS.users を公開する。ユーザー管理画面で使う状態と操作をまとめる。
+ * 現時点ではどこからも呼ばない（未使用・挙動不変）。画面は作らない。
+ * 依存: LTS.config, LTS.netutil, LTS.api。DOM、localStorage、console は使わない。
+ * パスワードを状態に保存しない。
+ * ============================================================ */
+window.LTS = window.LTS || {};
+LTS.users = (function () {
+    'use strict';
+    var LTS = window.LTS;
+    var config = LTS.config;
+    var netutil = LTS.netutil;
+    var RE_RESERVED_NAME = /^ゲスト[0-9]+$|^cpu-[1-6]$/;
+    var RE_NEW_PASSWORD = /^[\x21-\x7E]{4,64}$/;
+    function isReservedNameKey(nameKey) {
+        return RE_RESERVED_NAME.test(nameKey);
+    }
+    function isZeroOrMoreInt(v) {
+        return typeof v === 'number' && isFinite(v) && Math.floor(v) === v && v >= 0;
+    }
+    // サーバの error から users 側のコードへ変換。
+    // name_taken, not_found, auth_failed, bad_name, bad_password はそのまま、それ以外は server。
+    function serverErrorCode(error) {
+        if (error === 'name_taken' || error === 'not_found' || error === 'auth_failed' ||
+            error === 'bad_name' || error === 'bad_password') {
+            return error;
+        }
+        return 'server';
+    }
+    function removeNameByNameKey(list, name) {
+        var nk = netutil.nameKey(name);
+        for (var i = list.length - 1; i >= 0; i = i - 1) {
+            if (netutil.nameKey(list[i]) === nk) {
+                list.splice(i, 1);
+            }
+        }
+    }
+    // requestId 生成: ^[A-Za-z0-9_-]{1,64}$
+    function makeRequestId(random) {
+        var chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-';
+        var n = 16 + Math.floor(random() * 16); // 16〜31文字
+        var s = '';
+        for (var i = 0; i < n; i = i + 1) {
+            s = s + chars.charAt(Math.floor(random() * chars.length));
+        }
+        return s;
+    }
+    // ---------------- LTS.users.detectMaxJoined ----------------
+    // userAgent がスマホ系に一致せず finePointer が true なら ROOM_MAX_PLAYERS、それ以外は 1。
+    // env 省略時は navigator.userAgent と window.matchMedia('(pointer: fine)')。取得できない場合は 1。
+    function detectMaxJoined(env) {
+        var ua = null;
+        var fine = false;
+        if (env !== undefined) {
+            ua = env.userAgent;
+            fine = !!env.finePointer;
+        }
+        else {
+            var nav = typeof navigator !== 'undefined' ? navigator : undefined;
+            ua = nav && typeof nav.userAgent === 'string' ? nav.userAgent : null;
+            var mm = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(pointer: fine)') : undefined;
+            fine = mm ? !!mm.matches : false;
+        }
+        if (typeof ua !== 'string' || ua.match(/Android|iPhone|iPad|iPod|Mobile/i)) {
+            return 1;
+        }
+        if (fine === true && config && typeof config.ROOM_MAX_PLAYERS === 'number') {
+            return config.ROOM_MAX_PLAYERS;
+        }
+        return 1;
+    }
+    // ---------------- LTS.users.errorText ----------------
+    function errorText(code) {
+        switch (code) {
+            case 'busy': return '通信中です。しばらく待ってからもう一度お試しください。';
+            case 'not_ready': return 'まだ準備ができていません。一覧の読み込みを待ってからお試しください。';
+            case 'offline': return 'オフラインです。サーバーとの通信ができません。';
+            case 'destroyed': return 'この画面は閉じられました。';
+            case 'full': return '定員に達しているため参加できません。';
+            case 'already_joined': return 'この名前はすでに参加しています。';
+            case 'joined': return '参加中のため削除できません。先に参加を取り消してください。';
+            case 'not_joined': return 'この名前は参加していません。';
+            case 'bad_name': return '使用できない名前です。';
+            case 'bad_password': return 'パスワードは半角英数記号の4〜64文字にしてください。';
+            case 'mismatch': return 'パスワードが一致しません。';
+            case 'name_taken': return 'この名前はすでに登録されています。';
+            case 'not_found': return '登録されていない名前です。';
+            case 'auth_failed': return 'パスワードが間違っています。';
+            case 'unavailable': return 'サーバーが一時的に利用できません。';
+            case 'cancelled': return '通信が取り消されました。';
+            case 'server': return 'サーバーエラーが発生しました。';
+            default: return '不明なエラーです。';
+        }
+    }
+    // ---------------- LTS.users.create ----------------
+    function create(opts) {
+        var maxJoined = opts.maxJoined;
+        var api = opts.api || LTS.api;
+        var random = opts.random || function () { return Math.random(); };
+        var mode = 'loading';
+        var names = [];
+        var joined = [];
+        var busy = false;
+        var destroyed = false;
+        var pendingHandle = null;
+        var pendingDone = null;
+        var pendingGen = 0;
+        // 通信ごとの世代番号。応答が古い世代・destroy後・非busyなら無視する。
+        var generation = 0;
+        // register の結果が unavailable/cancelled だったとき、同じ nameKey の次の register で再利用する requestId の予約
+        var reservedRequest = null;
+        // done を必ず1回だけ呼ぶ（destroy 後は呼ばない）。done の例外は握りつぶす。
+        // busy は done 呼び出し前に戻すので、api.call が done を同期で呼んでも busy は残らない。
+        function finish(result) {
+            if (destroyed)
+                return;
+            busy = false;
+            pendingHandle = null;
+            pendingGen = 0;
+            var done = pendingDone;
+            pendingDone = null;
+            if (done) {
+                try {
+                    done(result);
+                }
+                catch (e) { /* done の例外は握りつぶす */ }
+            }
+        }
+        function fail(code, done) {
+            if (!done)
+                return;
+            var d = done;
+            try {
+                d({ ok: false, code: code });
+            }
+            catch (e) { /* 握りつぶす */ }
+        }
+        // loadList 用の前処理。loadList は loading でも実行可能（初回読み込み）。
+        // destroyed なら done を呼ばず即座に終了（後始末は destroy 側で行う）。
+        function beginLoadList(done) {
+            if (destroyed)
+                return null;
+            if (busy)
+                return 'busy';
+            if (mode === 'offline')
+                return 'offline';
+            return null;
+        }
+        // 通信を開始する共通の前処理（login/register/changePassword/remove 用）。loading 中は not_ready。
+        function begin(done) {
+            if (destroyed)
+                return null;
+            if (busy)
+                return 'busy';
+            if (mode === 'loading')
+                return 'not_ready';
+            if (mode === 'offline')
+                return 'offline';
+            return null;
+        }
+        // api.call をラップ。pendingHandle/pendingDone を記録し、応答は onResult で処理する。
+        function callApi(action, params, onResult, done) {
+            if (!api) {
+                fail('unavailable', done);
+                return;
+            }
+            var gen = ++generation;
+            busy = true;
+            pendingDone = done;
+            pendingGen = gen;
+            var handle = api.call(action, params, function (result) {
+                // 古い世代、destroy 後、busy でない時に届いた応答は無視する
+                if (destroyed || !busy || gen !== generation)
+                    return;
+                onResult(result);
+            }, {});
+            // api.call から戻った時点で世代が同じで busy の場合だけ pendingHandle へ代入する
+            if (!destroyed && busy && gen === generation) {
+                pendingHandle = handle;
+            }
+        }
+        // ---------------- loadList ----------------
+        function loadList(done) {
+            if (destroyed)
+                return;
+            var code = beginLoadList(done);
+            if (code) {
+                fail(code, done);
+                return;
+            }
+            callApi('list', {}, function (result) {
+                if (result.ok) {
+                    var data = result.data;
+                    var users = data && data.users;
+                    if (!Array.isArray(users)) {
+                        // 応答の形が不正。初期の loading なら offline へ。
+                        if (mode === 'loading')
+                            mode = 'offline';
+                        finish({ ok: false, code: 'server' });
+                        return;
+                    }
+                    var next = [];
+                    for (var i = 0; i < users.length; i = i + 1) {
+                        var nm = users[i];
+                        if (typeof nm === 'string' && netutil.checkName(nm).ok) {
+                            next.push(nm);
+                        }
+                    }
+                    names = next;
+                    if (mode === 'loading')
+                        mode = 'online';
+                    finish({ ok: true });
+                }
+                else {
+                    var c;
+                    if (result.reason === 'unavailable')
+                        c = 'unavailable';
+                    else if (result.reason === 'cancelled')
+                        c = 'cancelled';
+                    else
+                        c = 'server';
+                    // 初回の loadList 失敗なら offline。オンライン後の失敗は mode/names を変えない。
+                    // cancelled なら mode は変えない。
+                    if (result.reason !== 'cancelled' && mode === 'loading')
+                        mode = 'offline';
+                    finish({ ok: false, code: c });
+                }
+            }, done);
+        }
+        // ---------------- login ----------------
+        function login(name, password, done) {
+            if (destroyed)
+                return;
+            var code = begin(done);
+            if (code) {
+                fail(code, done);
+                return;
+            }
+            if (typeof password !== 'string' || password.length < 1 || password.length > 64) {
+                fail('auth_failed', done);
+                return;
+            }
+            var nameKey = netutil.nameKey(name);
+            for (var i = 0; i < joined.length; i = i + 1) {
+                if (netutil.nameKey(joined[i].name) === nameKey) {
+                    fail('already_joined', done);
+                    return;
+                }
+            }
+            if (joined.length >= maxJoined) {
+                fail('full', done);
+                return;
+            }
+            callApi('login', { name: name, password: password }, function (result) {
+                if (result.ok) {
+                    var data = result.data;
+                    var nm = data && data.name;
+                    var games = data && data.games;
+                    var wins = data && data.wins;
+                    // name(checkName 可)、games/wins(0 以上の整数) が不正なら server
+                    if (typeof nm !== 'string' || !netutil.checkName(nm).ok ||
+                        !isZeroOrMoreInt(games) || !isZeroOrMoreInt(wins)) {
+                        finish({ ok: false, code: 'server' });
+                        return;
+                    }
+                    // 応答を受けた時点でも already_joined / full をもう一度確認
+                    var nk = netutil.nameKey(nm);
+                    for (var i = 0; i < joined.length; i = i + 1) {
+                        if (netutil.nameKey(joined[i].name) === nk) {
+                            finish({ ok: false, code: 'already_joined' });
+                            return;
+                        }
+                    }
+                    if (joined.length >= maxJoined) {
+                        finish({ ok: false, code: 'full' });
+                        return;
+                    }
+                    joined.push({ name: nm, guest: false, games: games, wins: wins });
+                    finish({ ok: true });
+                }
+                else {
+                    var c;
+                    if (result.reason === 'unavailable')
+                        c = 'unavailable';
+                    else if (result.reason === 'cancelled')
+                        c = 'cancelled';
+                    else {
+                        c = serverErrorCode(result.error);
+                        if (c === 'not_found')
+                            removeNameByNameKey(names, name);
+                    }
+                    finish({ ok: false, code: c });
+                }
+            }, done);
+        }
+        // ---------------- register ----------------
+        function register(name, password, confirm, done) {
+            if (destroyed)
+                return;
+            var code = begin(done);
+            if (code) {
+                fail(code, done);
+                return;
+            }
+            // name: checkName が不可、または nameKey が ^ゲスト[0-9]+$ か ^cpu-[1-6]$ なら bad_name
+            if (!netutil.checkName(name).ok || isReservedNameKey(netutil.nameKey(name))) {
+                fail('bad_name', done);
+                return;
+            }
+            // 新しいパスワード: ^[\x21-\x7E]{4,64}$ でなければ bad_password。confirm と違えば mismatch。
+            if (!RE_NEW_PASSWORD.test(password)) {
+                fail('bad_password', done);
+                return;
+            }
+            if (password !== confirm) {
+                fail('mismatch', done);
+                return;
+            }
+            var nk = netutil.nameKey(name);
+            var reqId;
+            if (reservedRequest && reservedRequest.nameKey === nk) {
+                reqId = reservedRequest.requestId; // 予約済みの requestId を再利用
+            }
+            else {
+                reqId = makeRequestId(random);
+                reservedRequest = { nameKey: nk, requestId: reqId };
+            }
+            callApi('register', { name: name, password: password, requestId: reqId }, function (result) {
+                if (result.ok) {
+                    // 同じ nameKey を取り除いてから names へ追加する
+                    removeNameByNameKey(names, name);
+                    names.push(name);
+                    reservedRequest = null;
+                    finish({ ok: true });
+                }
+                else {
+                    var c;
+                    if (result.reason === 'unavailable')
+                        c = 'unavailable';
+                    else if (result.reason === 'cancelled')
+                        c = 'cancelled';
+                    else {
+                        c = serverErrorCode(result.error);
+                        reservedRequest = null; // それ以外の結果なら予約を捨てる
+                    }
+                    // unavailable/cancelled なら予約はそのまま（同じ nameKey の次の register で再利用）
+                    finish({ ok: false, code: c });
+                }
+            }, done);
+        }
+        // ---------------- changePassword ----------------
+        function changePassword(name, password, newPassword, confirm, done) {
+            if (destroyed)
+                return;
+            var code = begin(done);
+            if (code) {
+                fail(code, done);
+                return;
+            }
+            // 現在のパスワード: 1〜64 文字でなければ auth_failed
+            if (typeof password !== 'string' || password.length < 1 || password.length > 64) {
+                fail('auth_failed', done);
+                return;
+            }
+            if (!RE_NEW_PASSWORD.test(newPassword)) {
+                fail('bad_password', done);
+                return;
+            }
+            if (newPassword !== confirm) {
+                fail('mismatch', done);
+                return;
+            }
+            callApi('changePassword', { name: name, password: password, newPassword: newPassword }, function (result) {
+                if (result.ok) {
+                    finish({ ok: true });
+                }
+                else {
+                    var c;
+                    if (result.reason === 'unavailable')
+                        c = 'unavailable';
+                    else if (result.reason === 'cancelled')
+                        c = 'cancelled';
+                    else {
+                        c = serverErrorCode(result.error);
+                        if (c === 'not_found')
+                            removeNameByNameKey(names, name);
+                    }
+                    finish({ ok: false, code: c });
+                }
+            }, done);
+        }
+        // ---------------- remove ----------------
+        function remove(name, password, done) {
+            if (destroyed)
+                return;
+            var code = begin(done);
+            if (code) {
+                fail(code, done);
+                return;
+            }
+            if (typeof password !== 'string' || password.length < 1 || password.length > 64) {
+                fail('auth_failed', done);
+                return;
+            }
+            // 参加中なら joined
+            var nk = netutil.nameKey(name);
+            var inJoined = false;
+            for (var i = 0; i < joined.length; i = i + 1) {
+                if (netutil.nameKey(joined[i].name) === nk) {
+                    inJoined = true;
+                    break;
+                }
+            }
+            if (inJoined) {
+                fail('joined', done);
+                return;
+            }
+            callApi('delete', { name: name, password: password }, function (result) {
+                if (result.ok) {
+                    removeNameByNameKey(names, name);
+                    finish({ ok: true });
+                }
+                else {
+                    var c;
+                    if (result.reason === 'unavailable')
+                        c = 'unavailable';
+                    else if (result.reason === 'cancelled')
+                        c = 'cancelled';
+                    else {
+                        c = serverErrorCode(result.error);
+                        if (c === 'not_found')
+                            removeNameByNameKey(names, name);
+                    }
+                    finish({ ok: false, code: c });
+                }
+            }, done);
+        }
+        // ---------------- addGuest ----------------
+        // 「ゲストN」の N は、joined で使われていない最小の番号。
+        // 通信中やオフラインでも使える。
+        function addGuest() {
+            if (destroyed)
+                return { ok: false, code: 'destroyed' };
+            var used = {};
+            for (var i = 0; i < joined.length; i = i + 1) {
+                used[joined[i].name] = true;
+            }
+            var n = 1;
+            while (used['ゲスト' + n]) {
+                n = n + 1;
+            }
+            if (joined.length >= maxJoined) {
+                return { ok: false, code: 'full' };
+            }
+            joined.push({ name: 'ゲスト' + n, guest: true, games: 0, wins: 0 });
+            return { ok: true };
+        }
+        // ---------------- leave ----------------
+        // 通信中やオフラインでも使える。
+        function leave(name) {
+            if (destroyed)
+                return { ok: false, code: 'destroyed' };
+            var nk = netutil.nameKey(name);
+            var idx = -1;
+            for (var i = 0; i < joined.length; i = i + 1) {
+                if (netutil.nameKey(joined[i].name) === nk) {
+                    idx = i;
+                    break;
+                }
+            }
+            if (idx < 0)
+                return { ok: false, code: 'not_joined' };
+            joined.splice(idx, 1);
+            return { ok: true };
+        }
+        // ---------------- cancel ----------------
+        // 実行中の通信を取り消す。その done は cancelled。
+        function cancel() {
+            if (!busy || !pendingHandle)
+                return;
+            var gen = pendingGen;
+            if (pendingHandle.cancel)
+                pendingHandle.cancel();
+            // 後も同じ世代で busy なら、cancelled で finish する
+            if (!destroyed && busy && gen === generation) {
+                var done = pendingDone;
+                busy = false;
+                pendingHandle = null;
+                pendingGen = 0;
+                pendingDone = null;
+                if (done) {
+                    try {
+                        done({ ok: false, code: 'cancelled' });
+                    }
+                    catch (e) { /* 握りつぶす */ }
+                }
+            }
+        }
+        // ---------------- destroy ----------------
+        // 取り消して、以後の操作は destroyed を返す。destroy 後は done を呼ばない。
+        function destroy() {
+            destroyed = true;
+            if (busy && pendingHandle) {
+                if (pendingHandle.cancel)
+                    pendingHandle.cancel();
+                busy = false;
+                pendingHandle = null;
+                pendingGen = 0;
+                pendingDone = null;
+            }
+        }
+        // ---------------- state ----------------
+        // 毎回コピーを返す。ゲストの games と wins は 0。
+        function state() {
+            var copy = [];
+            for (var i = 0; i < joined.length; i = i + 1) {
+                var e = joined[i];
+                copy.push({ name: e.name, guest: e.guest, games: e.games, wins: e.wins });
+            }
+            return {
+                mode: mode,
+                names: names.slice(),
+                joined: copy,
+                busy: busy,
+                maxJoined: maxJoined
+            };
+        }
+        // ---------------- filterNames ----------------
+        // netutil.nameKey 同士の部分一致。空文字は全件。
+        function filterNames(text) {
+            if (text === '')
+                return names.slice();
+            var key = netutil.nameKey(text);
+            var out = [];
+            for (var i = 0; i < names.length; i = i + 1) {
+                if (netutil.nameKey(names[i]).indexOf(key) >= 0) {
+                    out.push(names[i]);
+                }
+            }
+            return out;
+        }
+        var store = {
+            state: state,
+            filterNames: filterNames,
+            loadList: loadList,
+            login: login,
+            register: register,
+            changePassword: changePassword,
+            remove: remove,
+            addGuest: addGuest,
+            leave: leave,
+            cancel: cancel,
+            destroy: destroy
+        };
+        return store;
+    }
+    return {
+        detectMaxJoined: detectMaxJoined,
+        errorText: errorText,
+        create: create
+    };
+})();
+//# sourceMappingURL=users.js.map
