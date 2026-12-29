@@ -511,3 +511,201 @@ select:focus, input[type="text"]:focus { border-color: var(--neon-cyan); box-sha
   width: auto;
   min-width: 110px;
 }
+
+/* ---------------- ユーザー管理画面（段階7-B3b：未使用・挙動不変） ---------------- */
+#users {
+  overflow: auto;
+  padding-bottom: 40px;
+}
+.users-error {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border-radius: 4px;
+  font-size: 13px;
+  color: #ffe0e0;
+  background: rgba(255, 0, 85, 0.92);  /* 不透明：スクロール時に背後を透かさない */
+  border: 1px solid rgba(255, 0, 85, 0.35);
+  display: none;
+}
+.users-error:not(:empty) {
+  display: block;
+}
+.users-wrap {
+  width: 360px;
+  max-width: 92%;
+  margin: 40px auto 0;
+  padding: 16px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.users-title {
+  margin: 0 0 12px;
+  font-size: 18px;
+  color: #ffffff;
+  text-align: center;
+}
+.users-message {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-radius: 4px;
+  font-size: 13px;
+  color: #cfeaff;
+  background: rgba(0, 153, 255, 0.15);
+  border: 1px solid rgba(0, 153, 255, 0.35);
+  text-align: center;
+}
+.users-message:empty {
+  display: none;
+}
+.users-section {
+  margin-bottom: 14px;
+}
+.users-section-title {
+  margin: 0 0 6px;
+  font-size: 14px;
+  font-weight: bold;
+  color: #ffffff;
+}
+.users-label {
+  display: block;
+  font-size: 13px;
+  color: #9fd0f5;
+  margin: 8px 0 4px;
+}
+.users-input,
+.users-pass,
+.users-filter {
+  width: 100%;
+  background: #06111d;
+  border: 1px solid var(--line);
+  color: var(--text);
+  padding: 7px 9px;
+  border-radius: 4px;
+  font-size: 14px;
+  outline: none;
+  box-sizing: border-box;
+}
+.users-btn {
+  padding: 8px 12px;
+  font-size: 14px;
+  letter-spacing: 0.05em;
+}
+.users-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: #06111d;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.users-list li {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.users-list li:last-child {
+  border-bottom: none;
+}
+.users-list li.selected {
+  background: rgba(0, 153, 255, 0.15);
+}
+.users-list li .users-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.users-chip {
+  font-size: 11px;
+  color: #4CAF50;
+  margin-right: 8px;
+  white-space: nowrap;
+}
+.users-rows-wrap {
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: #06111d;
+  max-height: 260px;
+  overflow-y: auto;
+  margin-bottom: 10px;
+}
+.users-rows-wrap .users-list {
+  max-height: none;
+  border: none;
+  background: transparent;
+}
+.users-rows-wrap .users-list li {
+  border-bottom: 1px solid var(--line);
+}
+.users-selected {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.users-selected.hidden {
+  display: none;
+}
+.users-selected-name {
+  display: block;
+  font-size: 13px;
+  color: #ffffff;
+  margin-bottom: 6px;
+  word-break: break-all;
+}
+.users-selected .users-btn {
+  width: 100%;
+  margin-top: 8px;
+}
+.users-btn-row {
+  display: flex;
+  gap: 8px;
+  margin: 8px 0 0;
+  flex-wrap: wrap;
+}
+.users-btn-row .neon-btn {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+}
+.users-bottom {
+  display: flex;
+  gap: 8px;
+  margin-top: 14px;
+  flex-wrap: wrap;
+}
+.users-bottom .neon-btn {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+}
+.users-bottom .users-btn {
+  flex: 1 1 90px;
+}
+.users-panel {
+  width: 100%;
+}
+.users-panel.hidden {
+  display: none !important;
+}
+
+/* スマホ幅：はみ出し防止 */
+@media (max-width: 720px) {
+  .users-wrap {
+    width: auto;
+    max-width: 94%;
+    margin: 20px auto 0;
+    padding: 12px;
+  }
+}

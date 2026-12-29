@@ -29,6 +29,7 @@ interface Window {
     ice?: IceModule;
     api?: ApiModule;
     users?: UsersModule;
+    usersui?: UsersUiModule;
     netjoin?: NetjoinModule;
     netlobby?: NetLobbyModule;
     netmux?: NetmuxModule;
@@ -1140,6 +1141,35 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
     }): ApiCallHandle;
   }
 
+  // ユーザー管理画面（段階7-B3b：未使用・挙動不変。src/usersui.ts の buildView が返す純粋な表示モデル）
+  interface UsersUiRow { name: string; joined: boolean; selected: boolean; }
+  interface UsersUiJoinedRow { name: string; guest: boolean; }
+  interface UsersUiEnabled {
+    list: boolean; filter: boolean; newUser: boolean; join: boolean;
+    changePassword: boolean; remove: boolean; guest: boolean; goLobby: boolean; submit: boolean;
+  }
+  interface UsersUiViewInput {
+    state: UsersState;
+    filtered: string[];
+    selected: string | null;
+    screen: 'main' | 'register' | 'password';
+  }
+  interface UsersUiView {
+    rows: UsersUiRow[];
+    joinedRows: UsersUiJoinedRow[];   // 参加順のコピー
+    selected: string | null;          // state.names にない場合は null
+    screen: 'main' | 'register' | 'password';  // password で selected が null なら main に置換
+    message: string;                  // mode/busy による文言（優先順: offline > loading > busy）
+    enabled: UsersUiEnabled;
+  }
+  interface UsersUiOptions {
+    store: UsersStore;
+    showDialog(opts: { message: string; buttons: { label: string; primary?: boolean }[]; onChoose: (index: number) => void }): void;
+    onGoLobby(): void;
+  }
+  interface UsersUi { show(): void; hide(): void; destroy(): void; }
+  interface UsersUiModule { buildView(input: UsersUiViewInput): UsersUiView; create(opts: UsersUiOptions): UsersUi; }
+
   // 段階7-B3a: ユーザー管理（src/users.ts、未使用・挙動不変）
   interface UserEntry { name: string; guest: boolean; games: number; wins: number; }
   interface UsersState {
@@ -1213,4 +1243,5 @@ declare var LTS: {
   ice?: IceModule;
   api?: ApiModule;
   users?: UsersModule;
+  usersui?: UsersUiModule;
 };
