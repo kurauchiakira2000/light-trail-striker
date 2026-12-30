@@ -103,7 +103,7 @@ select:focus, input[type="text"]:focus { border-color: var(--neon-cyan); box-sha
 
 .player-row {
   display: grid;
-  grid-template-columns: 84px minmax(120px, 1.2fr) minmax(150px, 1.4fr) 110px 110px 84px;
+  grid-template-columns: 84px minmax(120px, 1.2fr) minmax(150px, 1.4fr) 110px 84px;
   gap: 10px;
   align-items: center;
   background: var(--panel);
@@ -318,6 +318,13 @@ select:focus, input[type="text"]:focus { border-color: var(--neon-cyan); box-sha
   .host-code { width: 140px; font-size: 16px; }
   /* ゲスト控室パネル：はみ出し防止 */
   .guest-panel { padding: 14px 12px 12px; margin-top: 16px; }
+}
+
+/* 幅 721px 以上：プレイヤー行は 5 列（スロット名 / 名前 / 操作タイプ / ネオンカラー / 勝利数） */
+@media (min-width: 721px) {
+  .player-row {
+    grid-template-columns: 84px minmax(120px, 1.2fr) minmax(150px, 1.4fr) 110px 84px;
+  }
 }
 
 /* ---------------- 部屋画面（段階6-9a：未使用・挙動不変） ---------------- */

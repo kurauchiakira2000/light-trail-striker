@@ -11,6 +11,8 @@ LTS.ui = (function () {
     var STORE_KEY = 'lts_wins_v1';
     var els;
     var rowData = []; // スロット毎の設定（人数変更時も保持）
+    var joinedNames = []; // setJoined で設定された参加者名（参加順）。初期は空。
+    var controlByName = Object.create(null); // 参加ユーザーの操作タイプを名前キーで保持（順番が変わっても引き継ぐ）
     var onStartCb = null;
     var onHostOpenCb = null; // #onlineHostBtn クリック
     var onHostStartCb = null; // #hostStartBtn クリック
@@ -82,28 +84,78 @@ LTS.ui = (function () {
         }
         // 各行の勝利数も更新
         Array.prototype.forEach.call(document.querySelectorAll('.player-row'), function (row) {
-            var nameInput = row.querySelector('.row-name');
-            if (!nameInput)
+            var nameEl = row.querySelector('.row-name');
+            if (!nameEl)
                 return;
             var b = row.querySelector('.row-wins b');
             if (b)
-                b.textContent = (w[nameInput.value] || 0);
+                b.textContent = String(w[nameEl.textContent] || 0);
         });
     }
     /* ---------------- プレイヤー行の生成 ---------------- */
-    function defaultData(i) {
-        var isTouch = LTS.input.isTouch;
+    // スロット i の行データを新規作成する。joinedNames に基づき、参加ユーザー行 or CPU 行を返す。
+    // 既存の rowData[i]（色など）は保持せず、ここで初めて作る場合だけ呼ばれる。
+    function makeRowData(i) {
+        if (i < joinedNames.length) {
+            var name = joinedNames[i];
+            // 操作タイプは buildRows で resolveControls により一括割り当て済み。未設定なら CONTROLS 先頭(防御的)。
+            var control = controlByName[name];
+            if (typeof control !== 'string')
+                control = C.CONTROLS[0].id;
+            return {
+                name: name,
+                isHuman: control !== 'cpu',
+                control: control,
+                colorIdx: i % C.NEON.length,
+                joined: true
+            };
+        }
+        // CPU 行
         return {
-            name: (i === 0 ? 'プレイヤー1' : 'CPU' + i),
-            isHuman: i === 0,
-            control: (i === 0 && isTouch) ? 'touch' : C.CONTROLS[i % 6].id,
-            colorIdx: i % C.NEON.length
+            name: 'CPU-' + (i - joinedNames.length + 1),
+            isHuman: false,
+            control: 'cpu',
+            colorIdx: i % C.NEON.length,
+            joined: false
         };
+    }
+    // 参加者の名前一覧を設定し、プレイヤー行を作り直す。初期値は空。
+    // 参加人数の選択肢：minCount 未満は disabled。現在値が下回る場合は minCount にする。
+    function setJoined(names) {
+        joinedNames = names.slice();
+        var min = (typeof LTS.users === 'object' && LTS.users !== null) ? LTS.users.minCount(joinedNames.length) : 2;
+        var opts = els.count.options;
+        var i = 0;
+        while (i < opts.length) {
+            var v = parseInt(opts[i].value, 10);
+            opts[i].disabled = v < min;
+            i = i + 1;
+        }
+        var cur = parseInt(els.count.value, 10);
+        if (cur < min) {
+            els.count.value = String(min);
+            cur = min;
+        }
+        buildRows(cur);
     }
     function controlOptions(selected) {
         return C.CONTROLS.map(function (c) {
             return '<option value="' + c.id + '"' + (c.id === selected ? ' selected' : '') + '>' + c.label + '</option>';
         }).join('');
+    }
+    // 操作タイプの option 文字列（CONTROLS 全件＋「自動操縦(CPU)」）。参加ユーザー行用。
+    // disabled[id] === true かつ id !== selected の option は disabled にする('cpu' は常に選べる)。
+    function controlOptionsCpu(selected, disabled) {
+        var s = '';
+        var c = 0;
+        while (c < C.CONTROLS.length) {
+            var id = C.CONTROLS[c].id;
+            var dis = (disabled[id] && id !== selected) ? ' disabled' : '';
+            s = s + '<option value="' + id + '"' + (id === selected ? ' selected' : '') + dis + '>' + escapeHtml(C.CONTROLS[c].label) + '</option>';
+            c = c + 1;
+        }
+        s = s + '<option value="cpu"' + (selected === 'cpu' ? ' selected' : '') + '>自動操縦(CPU)</option>';
+        return s;
     }
     function colorOptions(selected) {
         return C.NEON.map(function (hex, i) {
@@ -121,45 +173,146 @@ LTS.ui = (function () {
         return 'プレイヤー' + (i + 1);
     }
     function buildRows(count) {
+        // 参加者の操作タイプを重複なく割り当て直し、controlByName に書き戻す(joinedNames の参加順)。
+        // LTS.users が未公開のときは何もしない(controlByName の既存値を使う)。
+        if (LTS.users && typeof LTS.users.resolveControls === 'function') {
+            var preferred = [];
+            var j = 0;
+            while (j < joinedNames.length) {
+                preferred.push(controlByName[joinedNames[j]] || null);
+                j = j + 1;
+            }
+            var resolved = LTS.users.resolveControls(preferred, !!LTS.input && LTS.input.isTouch);
+            j = 0;
+            while (j < resolved.length) {
+                controlByName[joinedNames[j]] = resolved[j];
+                j = j + 1;
+            }
+        }
         els.rows.innerHTML = '';
         for (var i = 0; i < count; i++) {
-            if (!rowData[i])
-                rowData[i] = defaultData(i);
-            var d = rowData[i];
+            var d = makeRowData(i);
+            if (rowData[i]) {
+                d.colorIdx = rowData[i].colorIdx; // 前の rowData[i] の色インデックスだけ引き継ぐ
+            }
+            rowData[i] = d;
             var row = document.createElement('div');
             row.className = 'player-row';
             row.style.setProperty('--row-color', C.NEON[d.colorIdx]);
-            row.innerHTML =
-                '<span class="slot-label">' + slotLabel(i) + '</span>' +
-                    '<input type="text" class="row-name" maxlength="12" value="' + escapeHtml(d.name) + '">' +
-                    '<select class="row-control">' + controlOptions(d.control) + '</select>' +
-                    '<select class="row-color">' + colorOptions(d.colorIdx) + '</select>' +
-                    '<select class="row-type">' +
-                    '<option value="human"' + (d.isHuman ? ' selected' : '') + '>人間</option>' +
-                    '<option value="cpu"' + (!d.isHuman ? ' selected' : '') + '>CPU</option>' +
-                    '</select>' +
-                    '<span class="row-wins">勝利 <b>0</b></span>';
+            // スロット名
+            var slotEl = document.createElement('span');
+            slotEl.className = 'slot-label';
+            slotEl.textContent = slotLabel(i);
+            row.appendChild(slotEl);
+            // 名前（span、textContent。外部由来の文字列なので innerHTML は使わない）
+            var nameEl = document.createElement('span');
+            nameEl.className = 'row-name';
+            nameEl.textContent = d.name;
+            row.appendChild(nameEl);
+            // 操作タイプ：参加ユーザーは CONTROLS 全件＋「自動操縦(CPU)」の選択、CPU 行は「CPU」表示のみ
+            if (d.joined) {
+                var ctrlEl = document.createElement('select');
+                ctrlEl.className = 'row-control';
+                // 他の参加ユーザー行が使っている操作は disabled にする('cpu' は常に選べ、現在値は disabled にしない)
+                var disabled = {};
+                var jj = 0;
+                while (jj < joinedNames.length) {
+                    if (jj !== i) {
+                        var c = controlByName[joinedNames[jj]];
+                        if (typeof c === 'string' && c !== 'cpu')
+                            disabled[c] = true;
+                    }
+                    jj = jj + 1;
+                }
+                ctrlEl.innerHTML = controlOptionsCpu(d.control, disabled); // option の中身は config の定数のみ
+                ctrlEl.value = d.control;
+                row.appendChild(ctrlEl);
+            }
+            else {
+                var cpuEl = document.createElement('span');
+                cpuEl.className = 'row-cpu-label';
+                cpuEl.textContent = 'CPU';
+                row.appendChild(cpuEl);
+            }
+            // ネオンカラー
+            var colorEl = document.createElement('select');
+            colorEl.className = 'row-color';
+            colorEl.innerHTML = colorOptions(d.colorIdx);
+            row.appendChild(colorEl);
+            // 勝利数
+            var winsEl = document.createElement('span');
+            winsEl.className = 'row-wins';
+            winsEl.textContent = '勝利 ';
+            var b = document.createElement('b');
+            b.textContent = '0';
+            winsEl.appendChild(b);
+            row.appendChild(winsEl);
             els.rows.appendChild(row);
             bindRow(row, i);
         }
         refreshWins();
     }
+    // 全参加ユーザー行の select の disabled を現在の選択状態に合わせて更新する(行は作り直さない)。
+    // 他の参加ユーザー行が使っている操作は disabled にする('cpu' は常に選べ、現在値は disabled にしない)。
+    function refreshControlDisabled() {
+        var rows = document.querySelectorAll('.player-row');
+        var n = rows.length;
+        var vals = [];
+        var r = 0;
+        while (r < n) {
+            var ctrl0 = rows[r].querySelector('.row-control');
+            vals.push(ctrl0 ? ctrl0.value : '');
+            r = r + 1;
+        }
+        r = 0;
+        while (r < n) {
+            var row = rows[r];
+            var ctrl = row.querySelector('.row-control');
+            if (!ctrl) {
+                r = r + 1;
+                continue;
+            }
+            var sel = ctrl.value;
+            var opts = ctrl.options;
+            var o = 0;
+            while (o < opts.length) {
+                var opt = opts[o];
+                var v = opt.value;
+                var dis = false;
+                if (v !== 'cpu' && v !== sel) {
+                    var j = 0;
+                    while (j < n) {
+                        if (j !== r && vals[j] === v) {
+                            dis = true;
+                            break;
+                        }
+                        j = j + 1;
+                    }
+                }
+                opt.disabled = dis;
+                o = o + 1;
+            }
+            r = r + 1;
+        }
+    }
     function bindRow(row, i) {
         var nameEl = row.querySelector('.row-name');
         var ctrlEl = row.querySelector('.row-control');
         var colorEl = row.querySelector('.row-color');
-        var typeEl = row.querySelector('.row-type');
-        nameEl.addEventListener('input', function () {
-            var v = nameEl.value;
-            rowData[i].name = v;
-            // 空の入力もそのまま不正扱い（既定名への置き換えは行わない）。空文字は checkName が 'empty' で不正とするので赤になる。
-            nameEl.style.borderColor = nameProblem(v) ? '#ff4d6d' : '';
-            var w = getWins();
-            var b = row.querySelector('.row-wins b');
-            if (b)
-                b.textContent = String(w[nameEl.value] || 0);
-        });
-        ctrlEl.addEventListener('change', function () { rowData[i].control = ctrlEl.value; });
+        // 参加ユーザーの操作タイプ変更：名前をキーにメモリ（controlByName）へ保持する
+        if (ctrlEl) {
+            ctrlEl.addEventListener('change', function (e) {
+                var target = e.target;
+                var v = target.value;
+                rowData[i].control = v;
+                rowData[i].isHuman = v !== 'cpu';
+                if (rowData[i].joined) {
+                    controlByName[rowData[i].name] = v;
+                }
+                // 操作を変更したら、全部の行の disabled を更新する(行は作り直さない)
+                refreshControlDisabled();
+            });
+        }
         colorEl.addEventListener('change', function () {
             var newIdx = parseInt(colorEl.value, 10);
             var oldIdx = rowData[i].colorIdx;
@@ -179,37 +332,20 @@ LTS.ui = (function () {
             rowData[i].colorIdx = newIdx;
             row.style.setProperty('--row-color', C.NEON[newIdx]);
         });
-        typeEl.addEventListener('change', function () {
-            var wasHuman = rowData[i].isHuman;
-            rowData[i].isHuman = typeEl.value === 'human';
-            if (wasHuman !== rowData[i].isHuman) {
-                // 既定名のときだけ種別に合わせて付け替える
-                var cur = rowData[i].name;
-                var defHuman = 'プレイヤー' + (i + 1), defCpu = 'CPU' + i;
-                if (cur === defHuman || cur === defCpu) {
-                    var nn = rowData[i].isHuman ? defHuman : defCpu;
-                    rowData[i].name = nn;
-                    nameEl.value = nn;
-                    nameEl.style.borderColor = '';
-                    var w = getWins();
-                    var b = row.querySelector('.row-wins b');
-                    if (b)
-                        b.textContent = String(w[nn] || 0);
-                }
-            }
-        });
     }
     /* ---------------- 設定の収集 ---------------- */
     function getSettings() {
         var count = parseInt(els.count.value, 10);
         var players = [];
         for (var i = 0; i < count; i++) {
-            var d = rowData[i] || defaultData(i);
+            var d = rowData[i] || makeRowData(i);
             players.push({
-                name: d.name || ('プレイヤー' + (i + 1)),
+                name: d.name,
                 colorIdx: d.colorIdx,
                 control: d.control,
-                isHuman: d.isHuman
+                // 操作が cpu 以外なら isHuman:true、cpu（CPU 行含む）なら isHuman:false、control:'cpu'
+                isHuman: d.control !== 'cpu',
+                joined: d.joined
             });
         }
         return {
@@ -217,34 +353,6 @@ LTS.ui = (function () {
             showPersonality: els.showPersonality.checked,
             players: players
         };
-    }
-    // 名前が不正か。LTS.netutil が未定義のときは問題なし(false)を返す。
-    function nameProblem(name) {
-        var nu = LTS.netutil;
-        if (typeof nu === 'undefined')
-            return false;
-        return nu.checkName(name).ok === false;
-    }
-    // 画面の入力内容(rowData)から、先頭で name が不正な行の添字を返す。なければ -1。
-    // getSettings().players は既定名に置き換えるため使わず、rowData の d.name（空文字もそのまま）を渡す。
-    function firstInvalidRow() {
-        var count = parseInt(els.count.value, 10);
-        var i = 0;
-        while (i < count) {
-            var d = rowData[i] || defaultData(i);
-            if (nameProblem(d.name))
-                return i;
-            i = i + 1;
-        }
-        return -1;
-    }
-    // 開始時の名前不正メッセージ。空の名前は「空です」文言、それ以外は従来の文言。
-    function invalidNameMessage(idx) {
-        var d = rowData[idx] || defaultData(idx);
-        if (d.name === '') {
-            return slotLabel(idx) + ' の名前が空です。名前を入力してください';
-        }
-        return slotLabel(idx) + ' の名前が使えません（空白は不可。全角は6文字まで）';
     }
     /* ---------------- 画面切り替え ---------------- */
     function showLobby() {
@@ -314,11 +422,6 @@ LTS.ui = (function () {
             buildRows(parseInt(els.count.value, 10));
         });
         els.startBtn.addEventListener('click', function () {
-            var idx = firstInvalidRow();
-            if (idx !== -1) {
-                showMessage(invalidNameMessage(idx));
-                return;
-            }
             if (onStartCb)
                 onStartCb(getSettings());
         });
@@ -336,11 +439,6 @@ LTS.ui = (function () {
                 onHostOpenCb();
         });
         els.hostStartBtn.addEventListener('click', function () {
-            var idx = firstInvalidRow();
-            if (idx !== -1) {
-                showMessage(invalidNameMessage(idx));
-                return;
-            }
             if (onHostStartCb)
                 onHostStartCb(getSettings());
         });
@@ -826,6 +924,7 @@ LTS.ui = (function () {
         showResult: showResult,
         hideResult: hideResult,
         recordWin: recordWin,
+        setJoined: setJoined,
         showVanishNotice: showVanishNotice,
         showLinkNotice: showLinkNotice,
         hideLinkNotice: hideLinkNotice,

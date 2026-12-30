@@ -384,6 +384,8 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     clearNotices(): void;
     showMessage(text: string): void;
     hideMessage(): void;
+    // 段階7-B5: 参加者の名前一覧を受け取り、プレイヤー行を作り直す。初期値は空。
+    setJoined(names: string[]): void;
     // ホスト控室パネル（段階5-10b-3-3c：UI 表示のみ。ロジックは持たない）
     showHostPanel(): void;
     hideHostPanel(): void;
@@ -409,12 +411,19 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     getGuestLobby(): LTS.NetGuestLobby | null;  // デバッグ・手動確認用。ゲスト側ロビー（未参加時は null）
   }
 
-  // ui.js rowData: スロット毎のプレイヤー設定
+  // ui.js rowData: スロット毎のプレイヤー設定（段階7-B5: joined は参加ユーザー行かどうか）
   interface PlayerRowData {
     name: string;
     isHuman: boolean;
     control: string;
     colorIdx: number;
+    joined: boolean;
+  }
+
+  // 段階7-B5: assignSlots の1スロット分
+  interface SlotEntry {
+    name: string;
+    joined: boolean;
   }
 
   interface Player {
@@ -1207,6 +1216,13 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
     detectMaxJoined(env?: UsersDetectEnv): number;
     errorText(code: string): string;
     create(opts: UsersCreateOptions): UsersStore;
+    // 段階7-B5: 参加人数の下限（2 と joinedCount の大きい方。ROOM_MAX_PLAYERS を超えない）
+    minCount(joinedCount: number): number;
+    // 段階7-B5: 参加者名からスロット配列を作る（入力は書き換えない）
+    assignSlots(joinedNames: string[], count: number): SlotEntry[];
+    // 段階7-B5: 操作タイプの重複を避けて割り当てる(純関数)。preferred は参加順の記憶(なければ null)、
+    // isTouch で端末判定する。同じ長さの配列を返し、入力は書き換えない。
+    resolveControls(preferred: (string | null)[], isTouch: boolean): string[];
   }
 }
 

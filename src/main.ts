@@ -396,11 +396,21 @@ LTS.main = (function () {
         // requestReadyStart で準備確認つき開始を予約する（5-11d-3 の流れ）。
         var settings: { count: number; showPersonality: boolean; players: LTS.PlayerRowData[] } = LTS.ui.getSettings();
         var settingsCopy: { count: number; showPersonality: boolean; players: LTS.PlayerRowData[] } = JSON.parse(JSON.stringify(settings));
-        settingsCopy.players[0].isHuman = true;
+        var control = hostLobby.roomState().slots[0].control;
+        settingsCopy.players[0].control = control;
+        settingsCopy.players[0].isHuman = control !== 'cpu';
+        // players[1] 以降は CPU 行（ネット対戦のゲスト枠は netlobby.launch で上書きする）
+        for (var k = 1; k < settingsCopy.players.length; k++) {
+          if (settingsCopy.players[k]) {
+            settingsCopy.players[k].name = 'CPU-' + k;
+            settingsCopy.players[k].isHuman = false;
+            settingsCopy.players[k].control = 'cpu';
+          }
+        }
         // ホストを CPU にしているときは player 0 に入力を貼らず観戦表示にする（playerIds:[0] は残す。
         // launch 側で players[0].isHuman=false に上書きされ、host の AI が操作する）。
         var humanControls: { [playerId: number]: string } =
-          hostLobby !== null && hostLobby.roomState().slots[0].control === 'cpu' ? {} : { 0: settingsCopy.players[0].control };
+          settingsCopy.players[0].isHuman ? { 0: settingsCopy.players[0].control } : {};
         var d: MatchDisplay = {
           playerIds: [0],
           humanControls: humanControls,
@@ -1159,6 +1169,17 @@ LTS.main = (function () {
   // 段階7-B3c: ユーザー管理画面から控室へ戻る。
   function onGoLobby(): void {
     if (usersUi !== null) usersUi.hide();
+    // 参加者（ユーザー管理画面で参加したユーザー）の名前一覧を控室に反映する
+    var names: string[] = [];
+    if (usersStore !== null) {
+      var st = usersStore.state();
+      var j = 0;
+      while (j < st.joined.length) {
+        names.push(st.joined[j].name);
+        j = j + 1;
+      }
+    }
+    LTS.ui.setJoined(names);
     LTS.ui.showLobby();
   }
 

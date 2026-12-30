@@ -77,6 +77,96 @@ LTS.users = (function () {
     return 1;
   }
 
+  // ---------------- LTS.users.minCount ----------------
+  // 参加人数の下限：2 と joinedCount の大きい方。ROOM_MAX_PLAYERS を超えない。
+  function minCount(joinedCount: number): number {
+    var c = Math.max(2, joinedCount);
+    if (c > config.ROOM_MAX_PLAYERS) c = config.ROOM_MAX_PLAYERS;
+    return c;
+  }
+
+  // ---------------- LTS.users.assignSlots ----------------
+  // joinedNames（参加順）から長さ count の {name, joined} 配列を作る。
+  // count は minCount(joinedNames.length) 以上 ROOM_MAX_PLAYERS 以下に丸める。
+  // 先頭から joinedNames を入れて joined:true、残りは CPU-1, CPU-2… で joined:false。
+  // 入力の joinedNames は書き換えない。
+  function assignSlots(joinedNames: string[], count: number): LTS.SlotEntry[] {
+    var c = count;
+    var min = minCount(joinedNames.length);
+    if (c < min) c = min;
+    if (c > config.ROOM_MAX_PLAYERS) c = config.ROOM_MAX_PLAYERS;
+    var out: LTS.SlotEntry[] = [];
+    var i = 0;
+    while (i < c) {
+      if (i < joinedNames.length) {
+        out.push({ name: joinedNames[i], joined: true });
+      } else {
+        out.push({ name: 'CPU-' + (i - joinedNames.length + 1), joined: false });
+      }
+      i = i + 1;
+    }
+    return out;
+  }
+
+  // ---------------- LTS.users.resolveControls ----------------
+  // preferred: 参加順の記憶する操作タイプ(なければ null)。同じ長さの配列を返し、入力は書き換えない。
+  // 'cpu' はそのまま(何人でも可)。1巡目で config.CONTROLS の id であり、前の人が使っていないものをそのまま採用し、
+  // 2巡目で残り(null / 重複 / 不明な id) に順に割り当てる。isTouch で添字 0 かつ touch が未使用なら touch、
+  // それ以外は CONTROLS の順で最初の未使用。
+  // 2巡に分けるのは、新しい人が後ろの人の記憶している操作を奪わないため。
+  function resolveControls(preferred: (string | null)[], isTouch: boolean): string[] {
+    var n = preferred.length;
+    var out: string[] = [];
+    var assigned: boolean[] = [];
+    var i = 0;
+    while (i < n) { out.push(''); assigned.push(false); i = i + 1; }
+    var used: { [id: string]: boolean } = {};
+    // 1巡目: 記憶のある操作をそのまま採用('cpu' は何人でも可)
+    i = 0;
+    while (i < n) {
+      var p = preferred[i];
+      var cid: string | null = null;
+      var k = 0;
+      while (k < config.CONTROLS.length) {
+        if (config.CONTROLS[k].id === p) { cid = p; break; }
+        k = k + 1;
+      }
+      if (p === 'cpu') {
+        out[i] = 'cpu';
+        assigned[i] = true;
+        used['cpu'] = true;
+      } else if (cid && !used[cid]) {
+        out[i] = cid;
+        assigned[i] = true;
+        used[cid] = true;
+      }
+      i = i + 1;
+    }
+    // 2巡目: 残りに順に割り当てる
+    i = 0;
+    while (i < n) {
+      if (assigned[i]) { i = i + 1; continue; }
+      if (isTouch && i === 0 && !used['touch']) {
+        out[i] = 'touch';
+        used['touch'] = true;
+      } else {
+        var k2 = 0;
+        while (k2 < config.CONTROLS.length) {
+          var cid2 = config.CONTROLS[k2].id;
+          if (!used[cid2]) {
+            out[i] = cid2;
+            used[cid2] = true;
+            break;
+          }
+          k2 = k2 + 1;
+        }
+      }
+      assigned[i] = true;
+      i = i + 1;
+    }
+    return out;
+  }
+
   // ---------------- LTS.users.errorText ----------------
   function errorText(code: string): string {
     switch (code) {
@@ -516,7 +606,10 @@ LTS.users = (function () {
   return {
     detectMaxJoined: detectMaxJoined,
     errorText: errorText,
-    create: create
+    create: create,
+    minCount: minCount,
+    assignSlots: assignSlots,
+    resolveControls: resolveControls
   };
 })();
 

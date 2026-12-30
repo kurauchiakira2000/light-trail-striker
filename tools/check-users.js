@@ -42,6 +42,7 @@ check(typeof users === 'object' && users !== null, 'LTS.users が公開されて
 check(typeof users.detectMaxJoined === 'function', 'detectMaxJoined は関数');
 check(typeof users.errorText === 'function', 'errorText は関数');
 check(typeof users.create === 'function', 'create は関数');
+check(typeof users.resolveControls === 'function', 'resolveControls は関数');
 
 // ---------------- detectMaxJoined ----------------
 countGroup('detectMaxJoined', function () {
@@ -995,6 +996,156 @@ countGroup('done の結果', function () {
     x.api.resolve({ ok: true, data: { name: 'ゲスト1', games: 0, wins: 0 } });
   });
 });
+// ---------------- minCount / assignSlots (段階7-B5) ----------------
+countGroup('minCount / assignSlots', function () {
+  // minCount: 2 と joinedCount の大きい方。ROOM_MAX_PLAYERS を超えない。
+  check(users.minCount(0) === 2, 'minCount(0)=2');
+  check(users.minCount(1) === 2, 'minCount(1)=2');
+  check(users.minCount(2) === 2, 'minCount(2)=2');
+  check(users.minCount(6) === 6, 'minCount(6)=6');
+  check(users.minCount(7) === C.ROOM_MAX_PLAYERS, 'minCount(7)=ROOM_MAX_PLAYERS');
+  check(users.minCount(100) === C.ROOM_MAX_PLAYERS, 'minCount(100)=ROOM_MAX_PLAYERS');
+
+  // assignSlots: 参加0、1、2、6人。count が下限未満と上限超。入力を書き換えない。
+  var base = ['Alice', 'Bob'];
+  var baseCopy = base.slice();
+
+  // 参加0人: count=0 → minCount(0)=2 → CPU-1, CPU-2
+  var a = users.assignSlots([], 0);
+  check(a.length === 2, 'assignSlots([], 0) 長さ=2');
+  check(a[0].name === 'CPU-1' && a[0].joined === false, 'assignSlots([], 0)[0] CPU-1 未参加');
+  check(a[1].name === 'CPU-2' && a[1].joined === false, 'assignSlots([], 0)[1] CPU-2 未参加');
+
+  // 参加1人: count=1 → minCount(1)=2 → Alice, CPU-1
+  var b = users.assignSlots(['Alice'], 1);
+  check(b.length === 2, 'assignSlots([Alice], 1) 長さ=2');
+  check(b[0].name === 'Alice' && b[0].joined === true, 'assignSlots([Alice], 1)[0] Alice 参加');
+  check(b[1].name === 'CPU-1' && b[1].joined === false, 'assignSlots([Alice], 1)[1] CPU-1 未参加');
+
+  // 参加2人: count=2 → Alice, Bob
+  var c = users.assignSlots(['Alice', 'Bob'], 2);
+  check(c.length === 2 && c[0].name === 'Alice' && c[0].joined === true && c[1].name === 'Bob' && c[1].joined === true, 'assignSlots(2人, 2) 全員参加');
+
+  // 参加6人: count=6 → 全員 joined で順序通り
+  var six = ['A', 'B', 'C', 'D', 'E', 'F'];
+  var d = users.assignSlots(six, 6);
+  check(d.length === 6, 'assignSlots(6人, 6) 長さ=6');
+  var allJoined = true;
+  var k = 0;
+  while (k < 6) {
+    if (!d[k].joined || d[k].name !== six[k]) allJoined = false;
+    k = k + 1;
+  }
+  check(allJoined, 'assignSlots(6人, 6) 全員 joined で順序通り');
+
+  // count が下限未満（参加3人で count=1 → minCount=3 に丸め上げ）
+  var e = users.assignSlots(['A', 'B', 'C'], 1);
+  check(e.length === 3, 'assignSlots(3人, 1) 長さ=3');
+  check(e[0].name === 'A' && e[1].name === 'B' && e[2].name === 'C' && e[2].joined === true, 'assignSlots(3人, 1) 全員 joined');
+
+  // count が上限超（count=10 → ROOM_MAX_PLAYERS=6 に丸め下げ）
+  var f = users.assignSlots(['A', 'B'], 10);
+  check(f.length === 6, 'assignSlots(2人, 10) 長さ=6');
+  check(f[0].name === 'A' && f[1].name === 'B' && f[2].name === 'CPU-1' && f[2].joined === false, 'assignSlots(2人, 10) 内容');
+
+  // 入力を書き換えない
+  check(JSON.stringify(base) === JSON.stringify(['Alice', 'Bob']), 'assignSlots 入力書き換えなし');
+  check(JSON.stringify(six) === JSON.stringify(['A', 'B', 'C', 'D', 'E', 'F']), 'assignSlots 入力書き換えなし(6人)');
+});
+
+// ---------------- resolveControls (段階7-B5) ----------------
+countGroup('resolveControls', function () {
+  var rc = users.resolveControls;
+  var ids = [];
+  var ci = 0;
+  while (ci < C.CONTROLS.length) { ids.push(C.CONTROLS[ci].id); ci = ci + 1; } // arrows, wasd, numpad, ijkl, gamepad, mouse, touch
+
+  function allIds(arr) {
+    var k = 0;
+    while (k < arr.length) { check(arr[k] === 'cpu' || ids.indexOf(arr[k]) >= 0, 'CONTROLS の id または cpu (' + arr[k] + ')'); k = k + 1; }
+  }
+  function uniqCount(arr) {
+    var u = {};
+    var k = 0;
+    while (k < arr.length) { u[arr[k]] = true; k = k + 1; }
+    return Object.keys(u).length;
+  }
+
+  // 全員 null → 同じ長さ、入力書き換えなし、6人全員違う値(cpu なし)
+  {
+    var preferred = [null, null, null, null, null, null];
+    var before = JSON.stringify(preferred);
+    var out = rc(preferred, false);
+    check(out.length === 6, '全員 null → 長さ=6');
+    check(JSON.stringify(preferred) === before, '全員 null → 入力書き換えなし');
+    check(out.indexOf('cpu') < 0, '全員 null → cpu なし');
+    allIds(out);
+    check(uniqCount(out) === 6, '全員 null → 6人全員違う値');
+  }
+
+  // 6人で全員違う値(既に違う記憶を持つ → そのまま採用)
+  {
+    var out = rc(['arrows', 'wasd', 'numpad', 'ijkl', 'gamepad', 'mouse'], false);
+    check(JSON.stringify(out) === JSON.stringify(['arrows', 'wasd', 'numpad', 'ijkl', 'gamepad', 'mouse']), '違う記憶 → そのまま採用');
+  }
+
+  // 記憶の重複
+  {
+    var out = rc(['arrows', 'arrows', null, null, null, null], false);
+    check(out[0] === 'arrows', '重複 → 1人目そのまま');
+    check(out[1] !== 'arrows', '重複 → 2人目は arrows 以外');
+    allIds(out);
+    check(uniqCount(out) === 6, '重複 → 6人全員違う値');
+  }
+
+  // 新しい人(前)と記憶のある人(後ろ): 前は後ろの記憶を奪わない
+  {
+    var out = rc([null, 'arrows', null, null, null, null], false);
+    check(out[0] !== 'arrows', '前(新しい人)は後ろの記憶(arrows)を奪わない');
+    check(out[1] === 'arrows', '後ろの記憶はそのまま');
+  }
+
+  // 'cpu' が複数
+  {
+    var out = rc(['cpu', 'cpu', null, null, null, null], false);
+    check(out[0] === 'cpu' && out[1] === 'cpu', 'cpu は複数可');
+    check(out[2] !== 'cpu', '3人目は cpu 以外');
+    allIds(out);
+    var nonCpu = [];
+    var k = 0;
+    while (k < out.length) { if (out[k] !== 'cpu') nonCpu.push(out[k]); k = k + 1; }
+    check(uniqCount(nonCpu) === nonCpu.length, 'cpu 複数 → cpu 以外は全員違う値');
+  }
+
+  // 不明な id
+  {
+    var out = rc(['hoge', 'fuga', null, null, null, null], false);
+    check(out[0] !== 'hoge' && ids.indexOf(out[0]) >= 0, '不明な id は 2巡目で割り当て(1人目)');
+    check(out[1] !== 'fuga' && ids.indexOf(out[1]) >= 0, '不明な id は 2巡目で割り当て(2人目)');
+    check(uniqCount(out) === 6, '不明な id → 6人全員違う値');
+  }
+
+  // isTouch の1人目: touch 未使用なら touch
+  {
+    var out = rc([null, null, null, null, null, null], true);
+    check(out[0] === 'touch', 'isTouch 1人目 → touch');
+    allIds(out);
+    check(uniqCount(out) === 6, 'isTouch 1人目 touch → 6人全員違う値');
+  }
+
+  // touch が後ろの人の記憶にある場合: 1人目は touch を奪わない
+  {
+    var out = rc([null, 'touch', null, null, null, null], true);
+    check(out[0] !== 'touch', 'touch は後ろの記憶 → 1人目は奪わない');
+    check(out[1] === 'touch', '後ろの touch はそのまま');
+    allIds(out);
+    check(uniqCount(out) === 6, 'touch 後ろ記憶 → 6人全員違う値');
+  }
+
+  // 長さ0
+  check(JSON.stringify(rc([], false)) === '[]', '長さ0 → 空配列');
+});
+
 // ---------------- まとめ ----------------
 console.log('検証項目数=' + checked + ' 違反=' + violations);
 if (violations > 0) {
