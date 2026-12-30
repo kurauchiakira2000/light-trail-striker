@@ -277,8 +277,8 @@ LTS.usersui = (function () {
         bottom.className = 'users-bottom';
         btnNewUser = document.createElement('button');
         btnNewUser.type = 'button';
-        btnNewUser.className = 'users-btn neon-btn';
-        btnNewUser.textContent = '新規ユーザー';
+        btnNewUser.className = 'users-btn neon-btn users-newuser';
+        btnNewUser.textContent = '新規\nユーザー';
         bottom.appendChild(btnNewUser);
         btnGuest = document.createElement('button');
         btnGuest.type = 'button';
@@ -412,6 +412,12 @@ LTS.usersui = (function () {
         if (destroyed || !el)
             return;
         var state = storeRef.state();
+        // mode が前回通知した値から変わったら onModeChange を呼ぶ（非表示中の render でも呼ぶ）
+        if (state.mode !== notifiedMode) {
+            notifiedMode = state.mode;
+            if (onModeChangeRef)
+                onModeChangeRef(state.mode);
+        }
         var filterText = filterInput ? filterInput.value : '';
         var filtered = storeRef.filterNames(filterText);
         var view = buildView({ state: state, filtered: filtered, selected: currentSelected, screen: currentScreen });
@@ -523,20 +529,55 @@ LTS.usersui = (function () {
     var storeRef;
     var showDialogRef;
     var onGoLobbyRef;
+    var onQuitRef;
+    var onModeChangeRef;
+    var notifiedMode = null;
+    // サーバー利用不可の共通ダイアログ。リトライで同じ操作を再実行、キャンセルで onQuit を呼ぶ。
+    function showUnavailableDialog(retry) {
+        var active = document.activeElement;
+        if (active instanceof HTMLElement)
+            active.blur();
+        showDialogRef({
+            message: 'サーバーに接続できません。',
+            buttons: [{ label: 'リトライ', primary: true }, { label: 'キャンセル' }],
+            onChoose: function (index) {
+                if (destroyed)
+                    return;
+                if (index === 0) {
+                    retry();
+                }
+                else {
+                    if (onQuitRef)
+                        onQuitRef();
+                }
+            }
+        });
+    }
     function doJoin() {
         if (currentSelected === null || !selPassInput)
             return;
         clearError(); // 次の操作でエラー表示を消す
-        var password = selPassInput.value;
+        var name = currentSelected;
+        var password = selPassInput.value; // ダイアログが閉じるまでの間だけ保持
         selPassInput.value = ''; // 操作の実行直後に空にする（変数に保持し続けない）
-        storeRef.login(currentSelected, password, function (r) {
-            if (destroyed)
-                return;
-            render();
-            if (!r.ok)
-                showError(r.code);
-        });
-        render(); // 通信を始めた直後に再描画（busy 反映）
+        var attempt = function () {
+            storeRef.login(name, password, function (r) {
+                if (destroyed)
+                    return;
+                render();
+                if (r.ok)
+                    return;
+                var st = storeRef.state();
+                if (r.code === 'unavailable' && st.mode !== 'offline') {
+                    showUnavailableDialog(function () { attempt(); });
+                }
+                else {
+                    showError(r.code);
+                }
+            });
+            render(); // 通信を始めた直後に再描画（busy 反映）
+        };
+        attempt();
     }
     function doRegister() {
         if (!regNameInput || !regPassInput || !regConfirmInput)
@@ -548,20 +589,29 @@ LTS.usersui = (function () {
         // ユーザー名欄は空にしない（登録成功時と「新規ユーザー」で開く時に空にする）
         regPassInput.value = '';
         regConfirmInput.value = '';
-        storeRef.register(name, pass, confirm, function (r) {
-            if (destroyed)
-                return;
+        var attempt = function () {
+            storeRef.register(name, pass, confirm, function (r) {
+                if (destroyed)
+                    return;
+                render();
+                if (r.ok) {
+                    if (regNameInput)
+                        regNameInput.value = ''; // 登録成功時にユーザー名を空にする
+                    showScreen('main');
+                }
+                else {
+                    var st = storeRef.state();
+                    if (r.code === 'unavailable' && st.mode !== 'offline') {
+                        showUnavailableDialog(function () { attempt(); });
+                    }
+                    else {
+                        showError(r.code);
+                    }
+                }
+            });
             render();
-            if (r.ok) {
-                if (regNameInput)
-                    regNameInput.value = ''; // 登録成功時にユーザー名を空にする
-                showScreen('main');
-            }
-            else {
-                showError(r.code);
-            }
-        });
-        render();
+        };
+        attempt();
     }
     function doChangePassword() {
         if (currentSelected === null || !curPassInput || !newPassInput || !newConfirmInput)
@@ -574,33 +624,62 @@ LTS.usersui = (function () {
         curPassInput.value = '';
         newPassInput.value = '';
         newConfirmInput.value = '';
-        storeRef.changePassword(name, cur, npw, conf, function (r) {
-            if (destroyed)
-                return;
+        var attempt = function () {
+            storeRef.changePassword(name, cur, npw, conf, function (r) {
+                if (destroyed)
+                    return;
+                render();
+                if (r.ok) {
+                    showScreen('main');
+                    if (messageEl)
+                        messageEl.textContent = 'パスワードを変更しました';
+                }
+                else {
+                    var st = storeRef.state();
+                    if (r.code === 'unavailable' && st.mode !== 'offline') {
+                        showUnavailableDialog(function () { attempt(); });
+                    }
+                    else {
+                        showError(r.code);
+                    }
+                }
+            });
             render();
-            if (r.ok) {
-                showScreen('main');
-                if (messageEl)
-                    messageEl.textContent = 'パスワードを変更しました';
-            }
-            else {
-                showError(r.code);
-            }
-        });
-        render();
+        };
+        attempt();
     }
     function doRemove() {
         if (currentSelected === null || !selPassInput)
             return;
         clearError();
         var name = currentSelected;
-        var password = selPassInput.value;
+        var password = selPassInput.value; // ダイアログが閉じるまでの間だけ保持
         selPassInput.value = '';
         if (password.length < 1) {
             // パスワード欄が空: 送信せず auth_failed の文言を表示
             showError('auth_failed');
             return;
         }
+        var attempt = function () {
+            storeRef.remove(name, password, function (r) {
+                if (destroyed)
+                    return;
+                render();
+                if (r.ok)
+                    return;
+                var st = storeRef.state();
+                if (r.code === 'unavailable' && st.mode !== 'offline') {
+                    showUnavailableDialog(function () { attempt(); });
+                }
+                else if (r.code === 'not_found') {
+                    // 削除できたものとして扱い、エラーは表示しない
+                }
+                else {
+                    showError(r.code);
+                }
+            });
+            render(); // 通信を始めた直後に再描画
+        };
         showDialogRef({
             message: name + 'を削除しますか？戦績も消去されます。',
             buttons: [{ label: 'はい', primary: true }, { label: 'いいえ' }],
@@ -609,14 +688,7 @@ LTS.usersui = (function () {
                     return;
                 if (index === 0) {
                     // はいの場合だけ削除を実行（パスワードは確認中のみ保持）
-                    storeRef.remove(name, password, function (r) {
-                        if (destroyed)
-                            return;
-                        render();
-                        if (!r.ok)
-                            showError(r.code);
-                    });
-                    render(); // 通信を始めた直後に再描画
+                    attempt();
                 }
             }
         });
@@ -672,8 +744,16 @@ LTS.usersui = (function () {
             btnGuest.addEventListener('click', function () { if (destroyed)
                 return; doGuest(); });
         if (btnGoLobby)
-            btnGoLobby.addEventListener('click', function () { if (destroyed)
-                return; onGoLobbyRef(); });
+            btnGoLobby.addEventListener('click', function () {
+                if (destroyed)
+                    return;
+                var st = storeRef.state();
+                if (st.busy === true && st.mode === 'online') {
+                    storeRef.cancel(); // オンラインで通信中なら取り消してから控室へ
+                }
+                // mode が loading のときは取り消さない
+                onGoLobbyRef();
+            });
         // Enter で実行（main はパスワード欄で参加、他の画面は実行ボタン。変換中は無視）
         el.addEventListener('keydown', function (ev) {
             if (destroyed)
@@ -709,6 +789,9 @@ LTS.usersui = (function () {
         storeRef = opts.store;
         showDialogRef = opts.showDialog;
         onGoLobbyRef = opts.onGoLobby;
+        onQuitRef = opts.onQuit;
+        onModeChangeRef = opts.onModeChange;
+        notifiedMode = null; // 再作成時は最初の render で mode を通知し直す
         destroyed = false;
         currentSelected = null;
         currentScreen = 'main';
@@ -732,17 +815,21 @@ LTS.usersui = (function () {
             render();
             var st = storeRef.state();
             if (st.busy !== true && (st.mode === 'loading' || st.mode === 'online')) {
-                storeRef.loadList(function (r) {
+                var onLoadListDone = function (r) {
                     if (destroyed)
                         return;
                     render();
                     if (!r.ok) {
                         var st2 = storeRef.state();
-                        if (st2.mode !== 'offline' && r.code !== 'cancelled') {
+                        if (r.code === 'unavailable' && st2.mode !== 'offline') {
+                            showUnavailableDialog(function () { storeRef.loadList(onLoadListDone); });
+                        }
+                        else if (st2.mode !== 'offline' && r.code !== 'cancelled') {
                             showError(r.code);
                         }
                     }
-                });
+                };
+                storeRef.loadList(onLoadListDone);
                 render(); // 通信を始めた直後に再描画（busy 反映）
             }
         }

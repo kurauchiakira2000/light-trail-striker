@@ -41,6 +41,7 @@ LTS.main = (function () {
     var iceGen = 0; // 段階7-3b: ICE 取得の世代番号。取り消し判定に使用する。
     var usersStore = null; // 段階7-B3c: ユーザー管理画面のストア。boot で1回だけ作成。
     var usersUi = null; // 段階7-B3c: ユーザー管理画面のコンポーネント。boot で1回だけ作成。
+    var usersMode = 'loading'; // 段階7-B4: usersui から onModeChange で通知されるモード
     // ゲスト結果画面の自動閉じタイマーを解除する。冪等（複数回呼んでも安全）。
     // カウントダウン表示を出していたとき(guestAutoCloseShown !== null)だけ ui.hideMessage() を呼ぶ。
     function clearGuestAutoClose() {
@@ -296,12 +297,26 @@ LTS.main = (function () {
             readyRemainingSec: null
         };
     }
+    // 段階7-B4: usersui のモード変更通知。offline ならオンライン対戦ボタンを無効にする。
+    function onModeChange(mode) {
+        usersMode = mode;
+        if (mode === 'offline') {
+            var hostBtn = document.getElementById('onlineHostBtn');
+            var guestBtn = document.getElementById('onlineGuestBtn');
+            if (hostBtn)
+                hostBtn.disabled = true;
+            if (guestBtn)
+                guestBtn.disabled = true;
+        }
+    }
     /* ---------------- ホスト（部屋を開く） ---------------- */
     // ホスト側ロビー。開設中〜試合開始まで保持し、disposeHost / closeHost で破棄する。
     // 宣言はファイル先頭（var hostLobby）にあるため、ここでは代入のみ行う。
     // 控室から「オンライン対戦を開く」が押された時。二重開設・試合中は無視。
     // ゲストパネルが開いている場合も開設しない（ゲスト参加と排他）。
     function openHost() {
+        if (usersMode === 'offline')
+            return; // オフラインは何もしない
         if (guestPanelOpen)
             return; // ゲストパネル開中は開設しない
         if (hostLobby !== null)
@@ -623,6 +638,8 @@ LTS.main = (function () {
     // 「オンライン対戦に参加する」が押された時。ホスト開設中・試合中・パネル開中は無視。
     // パネルだけ開き、部屋コード・名前は入力後に joinGuest で必要になるため、ここではロビーを作らない。
     function openGuest() {
+        if (usersMode === 'offline')
+            return; // オフラインは何もしない
         if (hostLobby !== null)
             return; // ホスト用ロビーが開いている場合は参加しない
         if (match !== null)
@@ -1260,8 +1277,35 @@ LTS.main = (function () {
             usersUi.hide();
         LTS.ui.showLobby();
     }
+    // 段階7-B4: 終了処理。ホスト/ゲストを破棄し、ユーザー画面を閉じて破棄し、#app を隠して終了メッセージを出す。冪等。
+    function onQuit() {
+        disposeHost();
+        disposeGuest();
+        LTS.ui.hideMessage();
+        if (usersUi !== null) {
+            usersUi.hide();
+            usersUi.destroy();
+            usersUi = null;
+        }
+        if (usersStore !== null) {
+            usersStore.destroy();
+            usersStore = null;
+        }
+        var app = document.getElementById('app');
+        if (app)
+            app.classList.add('hidden');
+        if (!document.querySelector('.users-quit')) {
+            var div = document.createElement('div');
+            div.className = 'users-quit';
+            div.textContent = '終了しました。再読み込みしてください';
+            document.body.appendChild(div);
+        }
+    }
     // 段階7-B3c: ユーザー管理画面を開く。試合中は何もしない。ホスト/ゲストのパネルと取得中の ICE を片付けてから表示する。
+    // 終了後（usersUi === null）は何もしない。
     function openUsers() {
+        if (usersUi === null)
+            return;
         if (match !== null)
             return;
         disposeHost();
@@ -1283,7 +1327,9 @@ LTS.main = (function () {
             usersUi = LTS.usersui.create({
                 store: usersStore,
                 showDialog: LTS.ui.showDialog,
-                onGoLobby: onGoLobby
+                onGoLobby: onGoLobby,
+                onQuit: onQuit,
+                onModeChange: onModeChange
             });
             var adminBtn = document.getElementById('userAdminBtn');
             if (adminBtn) {

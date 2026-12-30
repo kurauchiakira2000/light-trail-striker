@@ -709,3 +709,22 @@ select:focus, input[type="text"]:focus { border-color: var(--neon-cyan); box-sha
     padding: 12px;
   }
 }
+
+/* 新規ユーザーボタン："新規\nユーザー" の2行表示 */
+.users-newuser {
+  white-space: pre-line;
+}
+
+/* 終了画面：画面全体・中央寄せ・不透明な背景 */
+.users-quit {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.92);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  font-size: 18px;
+  color: var(--text);
+  z-index: 60;
+}

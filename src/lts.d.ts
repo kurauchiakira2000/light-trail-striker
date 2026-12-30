@@ -1166,6 +1166,8 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
     store: UsersStore;
     showDialog(opts: { message: string; buttons: { label: string; primary?: boolean }[]; onChoose: (index: number) => void }): void;
     onGoLobby(): void;
+    onQuit(): void;
+    onModeChange?(mode: 'loading' | 'online' | 'offline'): void;
   }
   interface UsersUi { show(): void; hide(): void; destroy(): void; }
   interface UsersUiModule { buildView(input: UsersUiViewInput): UsersUiView; create(opts: UsersUiOptions): UsersUi; }
