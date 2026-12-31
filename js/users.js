@@ -197,6 +197,11 @@ LTS.users = (function () {
             default: return '不明なエラーです。';
         }
     }
+    // ゲスト参加に使う名前。joinedNames がちょうど1人のときだけその名前、それ以外は null。
+    // 純関数（入力は書き換えない）。
+    function guestJoinName(joinedNames) {
+        return joinedNames.length === 1 ? joinedNames[0] : null;
+    }
     // ---------------- LTS.users.create ----------------
     function create(opts) {
         var maxJoined = opts.maxJoined;
@@ -665,7 +670,8 @@ LTS.users = (function () {
         create: create,
         minCount: minCount,
         assignSlots: assignSlots,
-        resolveControls: resolveControls
+        resolveControls: resolveControls,
+        guestJoinName: guestJoinName
     };
 })();
 //# sourceMappingURL=users.js.map

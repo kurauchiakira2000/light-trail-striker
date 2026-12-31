@@ -596,6 +596,29 @@ LTS.main = (function () {
 
   /* ---------------- ゲスト参加 ---------------- */
 
+  // 段階7-B7: 「参加」中の名前を1つ返す。usersStore が無い場合や参加者がちょうど1人でない場合は null。
+  function guestJoinNameNow(): string | null {
+    if (usersStore === null) return null;
+    if (typeof LTS.users !== 'object' || LTS.users === null) return null;
+    var st = usersStore.state();
+    var names: string[] = [];
+    var i = 0;
+    while (i < st.joined.length) {
+      names.push(st.joined[i].name);
+      i = i + 1;
+    }
+    return LTS.users.guestJoinName(names);
+  }
+
+  // 段階7-B7: 参加ユーザーが1人でないときのダイアログ
+  function showGuestOneUserDialog(): void {
+    LTS.ui.showDialog({
+      message: 'ゲストとして参加するには、参加ユーザーを1人にしてください。',
+      buttons: [{ label: 'OK', primary: true }],
+      onChoose: function () {}
+    });
+  }
+
   // 「オンライン対戦に参加する」が押された時。ホスト開設中・試合中・パネル開中は無視。
   // パネルだけ開き、部屋コード・名前は入力後に joinGuest で必要になるため、ここではロビーを作らない。
   function openGuest(): void {
@@ -604,6 +627,13 @@ LTS.main = (function () {
     if (match !== null) return;          // 試合中は参加しない
     if (guestPanelOpen) return;          // パネルが既に開いている場合は何もしない
     if (iceLoading) return;              // ICE 取得中は二重押しを無視
+    if (usersStore === null) return;      // 段階7-B7: ユーザー管理が読み込まれていない場合は参加しない
+    var name: string | null = guestJoinNameNow(); // 段階7-B7: 「参加」中の名前を取得
+    if (name === null) {                 // 段階7-B7: 参加者が1人でない場合はダイアログを出して開かない
+      showGuestOneUserDialog();
+      return;
+    }
+    LTS.ui.setGuestName(name);           // ゲスト名を表示（span）
     LTS.ui.showGuestPanel();
     guestPanelOpen = true;
   }
@@ -611,7 +641,7 @@ LTS.main = (function () {
   // ゲストパネルの「参加」から呼ばれる。パネル閉中・試合中は無視。
   // 既に connecting / joining / waiting / playing のロビーを持つ場合は二重参加防止で何もしない。
   // failed / closed のロビーは破棄してからやり直す（パネルは閉じない）。
-  function joinGuest(roomCode: string, name: string, control: string): void {
+  function joinGuest(roomCode: string, control: string): void {
     if (!guestPanelOpen) return;         // パネルが閉じていれば参加しない
     // 段階6-11b-3: ルームコード連続失敗による入力待機中は参加を受け付けない（ロビーは作らない）
     if (performance.now() < guestCodeLockUntil) {
@@ -620,6 +650,14 @@ LTS.main = (function () {
       return;
     }
     if (match !== null) return;          // 試合中は参加しない
+    if (usersStore === null) return;      // 段階7-B7: ユーザー管理が読み込まれていない場合は参加しない
+    var name: string | null = guestJoinNameNow(); // 段階7-B7: 「参加」中の名前を取得
+    if (name === null) {                 // 段階7-B7: 参加者が1人でない場合はダイアログを出して何もしない
+      showGuestOneUserDialog();
+      return;
+    }
+    // name はここでは string であることが保証される
+    var nameStr: string = name;   // 明示的な型変換で TypeScript に narrow
     guestRejectShown = false;            // 段階6-11b-3: 新しい参加試行なので拒否ダイアログ表示フラグを戻す
     if (guestLobby !== null) {
       var st: LTS.NetGuestLobbyState = guestLobby.state();
@@ -631,7 +669,7 @@ LTS.main = (function () {
     }
     if (iceLoading) return;              // ICE 取得中は二重押しを無視
     if (!LTS.ice) {
-      joinGuestAfterIce(roomCode, name, control);
+      joinGuestAfterIce(roomCode, nameStr, control);
       return;
     }
     iceLoading = true;
@@ -644,7 +682,7 @@ LTS.main = (function () {
       // 条件を再確認
       if (!guestPanelOpen) return;
       if (match !== null) return;
-      joinGuestAfterIce(roomCode, name, control);
+      joinGuestAfterIce(roomCode, nameStr, control);
     });
   }
 

@@ -1146,6 +1146,19 @@ countGroup('resolveControls', function () {
   check(JSON.stringify(rc([], false)) === '[]', '長さ0 → 空配列');
 });
 
+// ---------------- guestJoinName (段階7-B7) ----------------
+countGroup('guestJoinName', function () {
+  check(typeof users.guestJoinName === 'function', 'guestJoinName は関数');
+  check(users.guestJoinName([]) === null, '0人 → null');
+  check(users.guestJoinName(['Alice']) === 'Alice', '1人 → その名前');
+  check(users.guestJoinName(['Alice', 'Bob']) === null, '2人 → null');
+  check(users.guestJoinName(['Alice', 'Bob', 'Carol']) === null, '3人 → null');
+  // 入力を書き換えない
+  var input = ['Alice', 'Bob'];
+  users.guestJoinName(input);
+  check(JSON.stringify(input) === JSON.stringify(['Alice', 'Bob']), 'guestJoinName 入力書き換えなし');
+});
+
 // ---------------- まとめ ----------------
 console.log('検証項目数=' + checked + ' 違反=' + violations);
 if (violations > 0) {

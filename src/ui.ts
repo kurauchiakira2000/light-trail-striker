@@ -39,7 +39,7 @@ LTS.ui = (function () {
     onlineGuestBtn: HTMLButtonElement;
     guestPanel: HTMLElement;
     guestRoomCode: HTMLInputElement;
-    guestName: HTMLInputElement;
+    guestName: HTMLElement;
     guestControl: HTMLSelectElement;
     guestStatus: HTMLElement;
     guestError: HTMLElement;
@@ -55,7 +55,7 @@ LTS.ui = (function () {
   var onHostStartCb: ((settings: any) => void) | null = null;  // #hostStartBtn クリック
   var onHostCloseCb: (() => void) | null = null;   // #hostCloseBtn クリック
   var onGuestOpenCb: (() => void) | null = null;      // #onlineGuestBtn クリック
-  var onGuestJoinCb: ((roomCode: string, name: string, control: string) => void) | null = null;  // #guestJoinBtn クリック
+  var onGuestJoinCb: ((roomCode: string, control: string) => void) | null = null;  // #guestJoinBtn クリック
   var onGuestCloseCb: (() => void) | null = null;     // #guestCloseBtn クリック
 
   /* ---------------- 通知表示（消失通知 / リンク通知：遅延DOM生成）--------------- */
@@ -411,7 +411,7 @@ LTS.ui = (function () {
   }
 
   /* ---------------- 初期化 ---------------- */
-  function init(opts: { onStart: (settings: any) => void; onHostOpen?: () => void; onHostStart?: (settings: any) => void; onHostClose?: () => void; onGuestOpen?: () => void; onGuestJoin?: (roomCode: string, name: string, control: string) => void; onGuestClose?: () => void }): void {
+  function init(opts: { onStart: (settings: any) => void; onHostOpen?: () => void; onHostStart?: (settings: any) => void; onHostClose?: () => void; onGuestOpen?: () => void; onGuestJoin?: (roomCode: string, control: string) => void; onGuestClose?: () => void }): void {
     onStartCb = opts.onStart;
     onHostOpenCb = opts.onHostOpen || null;
     onHostStartCb = opts.onHostStart || null;
@@ -447,7 +447,7 @@ LTS.ui = (function () {
       onlineGuestBtn: document.getElementById('onlineGuestBtn') as HTMLButtonElement,  // index.html に存在
       guestPanel: document.getElementById('guestPanel')!,  // index.html に存在
       guestRoomCode: document.getElementById('guestRoomCode') as HTMLInputElement,  // index.html に存在
-      guestName: document.getElementById('guestName') as HTMLInputElement,  // index.html に存在
+      guestName: document.getElementById('guestName') as HTMLElement,  // index.html に存在
       guestControl: document.getElementById('guestControl') as HTMLSelectElement,  // index.html に存在
       guestStatus: document.getElementById('guestStatus')!,  // index.html に存在
       guestError: document.getElementById('guestError')!,  // index.html に存在
@@ -483,7 +483,7 @@ LTS.ui = (function () {
       if (onGuestOpenCb) onGuestOpenCb();
     });
     els.guestJoinBtn.addEventListener('click', function () {
-      if (onGuestJoinCb) onGuestJoinCb(els.guestRoomCode.value, els.guestName.value, els.guestControl.value);
+      if (onGuestJoinCb) onGuestJoinCb(els.guestRoomCode.value, els.guestControl.value);
     });
     els.guestCloseBtn.addEventListener('click', function () {
       if (onGuestCloseCb) onGuestCloseCb();
@@ -846,7 +846,6 @@ LTS.ui = (function () {
     els.rows.classList.add('hidden');
     // 入力欄と参加ボタンを有効にし、ステータス・エラーを空にする（待機状態）。値は残す。
     els.guestRoomCode.disabled = false;
-    els.guestName.disabled = false;
     els.guestControl.disabled = false;
     els.guestJoinBtn.disabled = false;
     els.guestStatus.textContent = '';
@@ -870,7 +869,6 @@ LTS.ui = (function () {
     els.guestError.textContent = '';
     // 入力欄と参加ボタンを有効に戻す。値は残してよい。
     els.guestRoomCode.disabled = false;
-    els.guestName.disabled = false;
     els.guestControl.disabled = false;
     els.guestJoinBtn.disabled = false;
   }
@@ -939,7 +937,6 @@ LTS.ui = (function () {
     // connecting/joining/waiting/playing は disabled、failed/closed は有効（失敗後に入力し直して再挑戦できる）
     var disabled = (state.status === 'connecting' || state.status === 'joining' || state.status === 'waiting' || state.status === 'playing');
     els.guestRoomCode.disabled = disabled;
-    els.guestName.disabled = disabled;
     els.guestControl.disabled = disabled;
     els.guestJoinBtn.disabled = disabled;
 
@@ -957,6 +954,11 @@ LTS.ui = (function () {
     } else {
       guestPingBox.style.display = 'none';
     }
+  }
+
+  // 段階7-B7: ゲスト名（#guestName は span）を textContent に設定する
+  function setGuestName(name: string): void {
+    els.guestName.textContent = name;
   }
 
   return {
@@ -985,6 +987,7 @@ LTS.ui = (function () {
     showGuestPanel: showGuestPanel,
     hideGuestPanel: hideGuestPanel,
     updateGuestPanel: updateGuestPanel,
+    setGuestName: setGuestName,
     /* ダイアログ（段階6-9a） */
     showDialog: showDialog,
     closeDialog: closeDialog

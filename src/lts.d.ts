@@ -369,7 +369,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
 
   // ui.js: 控室（ロビー）/ 結果画面 / 戦績管理
   interface UI {
-    init(opts: { onStart: (settings: any) => void; onHostOpen?: () => void; onHostStart?: (settings: any) => void; onHostClose?: () => void; onGuestOpen?: () => void; onGuestJoin?: (roomCode: string, name: string, control: string) => void; onGuestClose?: () => void }): void;
+    init(opts: { onStart: (settings: any) => void; onHostOpen?: () => void; onHostStart?: (settings: any) => void; onHostClose?: () => void; onGuestOpen?: () => void; onGuestJoin?: (roomCode: string, control: string) => void; onGuestClose?: () => void }): void;
     getSettings(): { count: number; showPersonality: boolean; players: PlayerRowData[] };
     showLobby(): void;
     showStage(): void;
@@ -395,6 +395,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     showGuestPanel(): void;
     hideGuestPanel(): void;
     updateGuestPanel(state: LTS.NetGuestLobbyState): void;
+    setGuestName(name: string): void;
     // ダイアログ（段階6-9a。汎用のモーダルダイアログ。ロジックは持たない）
     showDialog(opts: { message: string; buttons: { label: string; primary?: boolean }[]; onChoose: (index: number) => void }): void;
     closeDialog(): void;
@@ -1223,6 +1224,8 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
     // 段階7-B5: 操作タイプの重複を避けて割り当てる(純関数)。preferred は参加順の記憶(なければ null)、
     // isTouch で端末判定する。同じ長さの配列を返し、入力は書き換えない。
     resolveControls(preferred: (string | null)[], isTouch: boolean): string[];
+    // 段階7-B7: ゲスト参加に使う名前（joinedNames がちょうど1人のときだけその名前、それ以外は null）
+    guestJoinName(joinedNames: string[]): string | null;
   }
 }
 
