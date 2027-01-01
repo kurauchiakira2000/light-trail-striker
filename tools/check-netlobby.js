@@ -11362,6 +11362,112 @@ countGroup('MR-10 2戦目の launch で lastMatchId() が変更される', funct
   lobby.destroy();
 });
 
+countGroup('MR-11 ゲストが自動操縦(control=cpu) は counted=false', function () {
+  LTS.rng.setSource(mulberry32(1));
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 1,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  var steps = stepJoinPhase(lobby, [g0], clk, 200);
+  check(g0.results.length === 1 && g0.results[0].ok === true, 'MR-11 ゲスト join 成功');
+  check(lobby.state().guests.length === 1, 'MR-11 guests 1件');
+  check(lobby.confirm() === true, 'MR-11 confirm → true');
+  check(g0.session.sendRoomSet({ control: 'cpu' }) === true, 'MR-11 ゲスト sendRoomSet(cpu) → true');
+  pump(); lobby.tick(); pump(); clk.v = clk.v + 33;
+  check(lobby.roomState().slots[1].control === 'cpu', 'MR-11 スロット control===cpu (実際=' + String(lobby.roomState().slots[1].control) + ')');
+  var settings = { count: 2, showPersonality: false, players: [
+    { name: 'ホスト', colorIdx: 0, control: 'arrows', isHuman: true },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false }
+  ]};
+  var sess = lobby.start(settings);
+  check(sess !== null, 'MR-11 start 非 null');
+  if (sess !== null) {
+    check(sess.state.players[1].isHuman === false, 'MR-11 players[1].isHuman===false (自動操縦)');
+    var r = tickToEnded(sess, [g0], clk, 30000);
+    check(r.ended, 'MR-11 試合終了 (loops=' + r.loops + ')');
+    var record = lobby.buildLastMatchRecord();
+    check(record !== null, 'MR-11 record 非 null');
+    if (record !== null) {
+      check(record.entries[0].counted === true, 'MR-11 ホスト counted=true');
+      check(record.entries[1].counted === false, 'MR-11 自動操縦ゲスト counted=false');
+    }
+    sess.destroy();
+  }
+  lobby.destroy();
+});
+
+countGroup('MR-12 準備確認の期限切れでキックされたゲストは counted=false', function () {
+  LTS.rng.setSource(mulberry32(2));
+  var clk = { v: 0 };
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 3,
+    now: function () { return clk.v; },
+    random: lobbyRandom,
+    Peer: FakePeer,
+    onChange: function () {}
+  });
+  pump(); pump();
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  var g1 = connectGuest(lobby.state().roomId, clk, 'g1');
+  var steps = stepJoinPhase(lobby, [g0, g1], clk, 200);
+  check(g0.results.length === 1 && g0.results[0].ok === true, 'MR-12 ゲスト0 join 成功');
+  check(g1.results.length === 1 && g1.results[0].ok === true, 'MR-12 ゲスト1 join 成功');
+  check(lobby.state().guests.length === 2, 'MR-12 guests 2件');
+  check(lobby.confirm() === true, 'MR-12 confirm → true');
+  var settings = { count: 3, showPersonality: false, players: [
+    { name: 'ホスト', colorIdx: 0, control: 'arrows', isHuman: true },
+    { name: 'CPU-2', colorIdx: 1, control: 'arrows', isHuman: false },
+    { name: 'CPU-3', colorIdx: 2, control: 'arrows', isHuman: false }
+  ]};
+  check(lobby.requestReadyStart(settings) === true, 'MR-12 requestReadyStart → true');
+  check(lobby.state().status === 'starting', 'MR-12 status=starting');
+  pump();  // readyCheck をゲストに届ける
+  var readyMid = lobby.readyState().matchId;
+  check(typeof readyMid === 'string' && readyMid.length > 0, 'MR-12 readyState().matchId 非空');
+  check(g0.session.notifyReady(readyMid) === true, 'MR-12 g0 notifyReady 成功');
+  pump();
+  // 期限到達まで進める（g1 は ready を送らない）
+  var started = false;
+  var loops = 0;
+  var lastStatus = null;
+  while (loops < 1000 && !started) {
+    pump();
+    lobby.tick();
+    lobby.heartbeat();  // main.ts の loop と同じく keepAlive を送り、ゲストの link を維持する
+    if (g0.session) { g0.session.tick(); }
+    if (g1.session) { g1.session.tick(); }
+    pump();
+    clk.v = clk.v + 33;
+    lastStatus = lobby.state().status;
+    if (lobby.state().status === 'playing') { started = true; }
+    loops = loops + 1;
+  }
+  check(started, 'MR-12 試合開始 (loops=' + loops + ' lastStatus=' + String(lastStatus) + ')');
+  var sess = lobby.takeSession();
+  check(sess !== null, 'MR-12 takeSession() 非 null');
+  if (sess !== null) {
+    check(sess.state.players[2].kicked === true, 'MR-12 g1(players[2]) kicked===true');
+    check(sess.state.players[1].kicked !== true, 'MR-12 g0(players[1]) kicked!==true');
+    var r = tickToEnded(sess, [g0, g1], clk, 30000);
+    check(r.ended, 'MR-12 試合終了 (loops=' + r.loops + ')');
+    check(sess.state.aborted !== true, 'MR-12 aborted ではない');
+    var record = lobby.buildLastMatchRecord();
+    check(record !== null, 'MR-12 record 非 null');
+    if (record !== null) {
+      check(record.entries[1].counted === true, 'MR-12 ready したゲスト counted=true');
+      check(record.entries[2].counted === false, 'MR-12 期限切れでキックされたゲスト counted=false');
+    }
+    sess.destroy();
+  }
+  lobby.destroy();
+});
+
 // ============================================================
 // L-7b 経路取得（段階7-1b）
 // ============================================================

@@ -197,6 +197,55 @@ function guestJoinName(joinedNames: string[]): string | null {
   return joinedNames.length === 1 ? joinedNames[0] : null;
 }
 
+  // ---------------- LTS.users.localRecordInput（段階7-B6a） ----------------
+  // ローカル試合の GameState から戦績記録の入力(MatchRecordInput)を作る。
+  // 各項目の作り方は netlobby.ts の buildLastMatchRecord と同じ。
+  // state.ended が true でなければ null。入力の state は書き換えない。
+  function localRecordInput(matchId: string, state: LTS.GameState): LTS.MatchRecordInput | null {
+    if (!state || state.ended !== true) return null;
+    var players: LTS.Player[] = state.players;
+    var inputs: LTS.MatchRecordPlayerInput[] = [];
+    var i = 0;
+    while (i < players.length) {
+      var p = players[i];
+      inputs.push({
+        id: p.id,
+        name: p.name,
+        isHuman: p.isHuman === true,
+        isGuestAccount: /^ゲスト[0-9]+$/.test(p.name),
+        kicked: p.kicked === true
+      });
+      i = i + 1;
+    }
+    return {
+      matchId: matchId,
+      aborted: state.aborted === true,
+      winnerId: state.winner ? state.winner.id : null,
+      players: inputs
+    };
+  }
+
+  // ---------------- LTS.users.resultParams（段階7-B6a） ----------------
+  // MatchRecord から addResult の { matchId, players: [{ name, win }] } を作る。
+  // players は counted が true の人だけ(win は won)。
+  // record が null、recordable が false、matchId が空、対象が0人の場合は null。
+  // 入力の record は書き換えない。
+  function resultParams(record: LTS.MatchRecord | null): LTS.AddResultParams | null {
+    if (!record) return null;
+    if (record.recordable !== true) return null;
+    if (typeof record.matchId !== 'string' || record.matchId.length === 0) return null;
+    var players: { name: string; win: boolean }[] = [];
+    var i = 0;
+    while (i < record.entries.length) {
+      var e = record.entries[i];
+      if (e.counted === true) {
+        players.push({ name: e.name, win: e.won === true });
+      }
+      i = i + 1;
+    }
+    if (players.length === 0) return null;
+    return { matchId: record.matchId, players: players };
+  }
 
   // ---------------- LTS.users.create ----------------
   function create(opts: LTS.UsersCreateOptions): LTS.UsersStore {
@@ -617,7 +666,9 @@ function guestJoinName(joinedNames: string[]): string | null {
     minCount: minCount,
     assignSlots: assignSlots,
     resolveControls: resolveControls,
-    guestJoinName: guestJoinName
+    guestJoinName: guestJoinName,
+    localRecordInput: localRecordInput,
+    resultParams: resultParams
   };
 })();
 

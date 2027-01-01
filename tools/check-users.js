@@ -1159,6 +1159,208 @@ countGroup('guestJoinName', function () {
   check(JSON.stringify(input) === JSON.stringify(['Alice', 'Bob']), 'guestJoinName 入力書き換えなし');
 });
 
+// ---------------- localRecordInput / resultParams (段階7-B6a) ----------------
+countGroup('localRecordInput / resultParams', function () {
+  check(typeof users.localRecordInput === 'function', 'localRecordInput は関数');
+  check(typeof users.resultParams === 'function', 'resultParams は関数');
+
+  // GameState 相当の最小オブジェクトを作る（players/winner/ended/aborted のみ）。
+  function mkState(players, winnerId, ended, aborted) {
+    var ps = [];
+    var i = 0;
+    while (i < players.length) {
+      var src = players[i];
+      ps.push({ id: src.id, name: src.name, isHuman: src.isHuman === true, kicked: src.kicked === true });
+      i = i + 1;
+    }
+    var winner = null;
+    if (winnerId !== null && winnerId !== undefined) {
+      var w = 0;
+      while (w < ps.length) {
+        if (ps[w].id === winnerId) { winner = ps[w]; break; }
+        w = w + 1;
+      }
+    }
+    return { players: ps, winner: winner, ended: ended === true, aborted: aborted === true };
+  }
+
+  // addResult の条件(gas/users.gs の handleAddResult_)を満たすか確認する。
+  // 1〜6件、win が真偽値で最大1件、名前の重複なし(nameKey 比較)。
+  function checkAddResultParams(params, label) {
+    check(params !== null && typeof params === 'object', label + ' params 非 null');
+    if (params === null || typeof params !== 'object') return;
+    check(typeof params.matchId === 'string' && params.matchId.length >= 1 && params.matchId.length <= 64, label + ' matchId 形式');
+    check(Array.isArray(params.players) && params.players.length >= 1 && params.players.length <= 6,
+      label + ' players 1〜6件 (実際=' + (Array.isArray(params.players) ? params.players.length : 'not-array') + ')');
+    var wins = 0;
+    var keys = [];
+    var dup = false;
+    var p = 0;
+    while (p < params.players.length) {
+      var e = params.players[p];
+      check(typeof e.name === 'string', label + ' players[' + p + '].name 文字列');
+      check(typeof e.win === 'boolean', label + ' players[' + p + '].win 真偽値');
+      if (e.win === true) wins = wins + 1;
+      var nk = netutil.nameKey(e.name);
+      if (keys.indexOf(nk) >= 0) dup = true;
+      keys.push(nk);
+      p = p + 1;
+    }
+    check(wins <= 1, label + ' win は最大1件 (実際=' + wins + ')');
+    check(dup === false, label + ' 名前の重複なし');
+  }
+
+  // 1. 通常の勝敗: 2人(人間)。winner=id 1
+  var st1 = mkState([
+    { id: 0, name: 'Alice', isHuman: true },
+    { id: 1, name: 'Bob', isHuman: true }
+  ], 1, true, false);
+  var in1 = users.localRecordInput('m1', st1);
+  check(in1 !== null, '通常: localRecordInput 非 null');
+  if (in1 !== null) {
+    check(in1.matchId === 'm1', '通常: matchId 一致');
+    check(in1.aborted === false, '通常: aborted=false');
+    check(in1.winnerId === 1, '通常: winnerId=1');
+    check(in1.players.length === 2, '通常: players 2件');
+    check(in1.players[0].id === 0 && in1.players[0].name === 'Alice' && in1.players[0].isHuman === true &&
+      in1.players[0].isGuestAccount === false && in1.players[0].kicked === false, '通常: players[0] の項目');
+    check(in1.players[1].id === 1 && in1.players[1].name === 'Bob' && in1.players[1].isHuman === true &&
+      in1.players[1].isGuestAccount === false && in1.players[1].kicked === false, '通常: players[1] の項目');
+  }
+  var rec1 = netutil.buildMatchRecord(in1);
+  check(rec1 !== null && rec1.recordable === true, '通常: recordable=true');
+  var pr1 = users.resultParams(rec1);
+  check(pr1 !== null, '通常: resultParams 非 null');
+  if (pr1 !== null) {
+    check(pr1.matchId === 'm1', '通常: params.matchId 一致');
+    check(JSON.stringify(pr1.players) === JSON.stringify([{ name: 'Alice', win: false }, { name: 'Bob', win: true }]),
+      '通常: players(win は勝者だけ true) (実際=' + JSON.stringify(pr1.players) + ')');
+  }
+  checkAddResultParams(pr1, '通常');
+
+  // 2. CPU の勝ち: 勝者(CPU)は counted=false で含まれない
+  var st2 = mkState([
+    { id: 0, name: 'Alice', isHuman: true },
+    { id: 1, name: 'CPU-2', isHuman: false }
+  ], 1, true, false);
+  var rec2 = netutil.buildMatchRecord(users.localRecordInput('m2', st2));
+  var pr2 = users.resultParams(rec2);
+  check(pr2 !== null, 'CPU勝ち: resultParams 非 null');
+  if (pr2 !== null) {
+    check(JSON.stringify(pr2.players) === JSON.stringify([{ name: 'Alice', win: false }]),
+      'CPU勝ち: CPU は含まれず人間だけ win=false (実際=' + JSON.stringify(pr2.players) + ')');
+  }
+  checkAddResultParams(pr2, 'CPU勝ち');
+
+  // 3. 引き分け: winner=null → 両者 win=false
+  var st3 = mkState([
+    { id: 0, name: 'Alice', isHuman: true },
+    { id: 1, name: 'Bob', isHuman: true }
+  ], null, true, false);
+  var rec3 = netutil.buildMatchRecord(users.localRecordInput('m3', st3));
+  var pr3 = users.resultParams(rec3);
+  check(pr3 !== null, '引き分け: resultParams 非 null');
+  if (pr3 !== null) {
+    check(JSON.stringify(pr3.players) === JSON.stringify([{ name: 'Alice', win: false }, { name: 'Bob', win: false }]),
+      '引き分け: 両者 win=false (実際=' + JSON.stringify(pr3.players) + ')');
+  }
+  checkAddResultParams(pr3, '引き分け');
+
+  // 4. 中断: aborted=true → recordable=false → resultParams は null
+  var st4 = mkState([
+    { id: 0, name: 'Alice', isHuman: true },
+    { id: 1, name: 'Bob', isHuman: true }
+  ], null, true, true);
+  var in4 = users.localRecordInput('m4', st4);
+  check(in4 !== null && in4.aborted === true, '中断: localRecordInput.aborted=true');
+  var rec4 = netutil.buildMatchRecord(in4);
+  check(rec4 !== null && rec4.recordable === false, '中断: recordable=false');
+  check(users.resultParams(rec4) === null, '中断: resultParams は null');
+
+  // 5. 自動操縦(isHuman=false): 含まれない
+  var st5 = mkState([
+    { id: 0, name: 'Alice', isHuman: true },
+    { id: 1, name: 'Bob', isHuman: true },
+    { id: 2, name: 'g0(CPU)', isHuman: false }
+  ], 0, true, false);
+  var rec5 = netutil.buildMatchRecord(users.localRecordInput('m5', st5));
+  var pr5 = users.resultParams(rec5);
+  check(pr5 !== null, '自動操縦: resultParams 非 null');
+  if (pr5 !== null) {
+    check(JSON.stringify(pr5.players) === JSON.stringify([{ name: 'Alice', win: true }, { name: 'Bob', win: false }]),
+      '自動操縦: isHuman=false は含まれない (実際=' + JSON.stringify(pr5.players) + ')');
+  }
+  checkAddResultParams(pr5, '自動操縦');
+
+  // 6. ゲスト名: /^ゲスト[0-9]+$/ は counted=false で含まれない
+  var st6 = mkState([
+    { id: 0, name: 'Alice', isHuman: true },
+    { id: 1, name: 'ゲスト1', isHuman: true }
+  ], 0, true, false);
+  var in6 = users.localRecordInput('m6', st6);
+  check(in6 !== null && in6.players[1].isGuestAccount === true, 'ゲスト名: isGuestAccount=true');
+  var rec6 = netutil.buildMatchRecord(in6);
+  var pr6 = users.resultParams(rec6);
+  check(pr6 !== null, 'ゲスト名: resultParams 非 null');
+  if (pr6 !== null) {
+    check(JSON.stringify(pr6.players) === JSON.stringify([{ name: 'Alice', win: true }]),
+      'ゲスト名: ゲストは含まれない (実際=' + JSON.stringify(pr6.players) + ')');
+  }
+  checkAddResultParams(pr6, 'ゲスト名');
+
+  // 7. キックされた人: kicked=true は counted=false で含まれない
+  var st7 = mkState([
+    { id: 0, name: 'Alice', isHuman: true },
+    { id: 1, name: 'Bob', isHuman: true, kicked: true }
+  ], 0, true, false);
+  var in7 = users.localRecordInput('m7', st7);
+  check(in7 !== null && in7.players[1].kicked === true, 'キック: kicked=true');
+  var rec7 = netutil.buildMatchRecord(in7);
+  var pr7 = users.resultParams(rec7);
+  check(pr7 !== null, 'キック: resultParams 非 null');
+  if (pr7 !== null) {
+    check(JSON.stringify(pr7.players) === JSON.stringify([{ name: 'Alice', win: true }]),
+      'キック: キックされた人は含まれない (実際=' + JSON.stringify(pr7.players) + ')');
+  }
+  checkAddResultParams(pr7, 'キック');
+
+  // 8. 登録ユーザーが0人: counted が0人 → recordable=false → resultParams は null
+  var st8 = mkState([
+    { id: 0, name: 'CPU-1', isHuman: false },
+    { id: 1, name: 'ゲスト1', isHuman: true },
+    { id: 2, name: 'Carol', isHuman: true, kicked: true }
+  ], 0, true, false);
+  var rec8 = netutil.buildMatchRecord(users.localRecordInput('m8', st8));
+  check(rec8 !== null && rec8.recordable === false, '登録ユーザー0人: recordable=false');
+  check(users.resultParams(rec8) === null, '登録ユーザー0人: resultParams は null');
+
+  // 9. ended でない: localRecordInput は null
+  var st9 = mkState([{ id: 0, name: 'Alice', isHuman: true }], 0, false, false);
+  check(users.localRecordInput('m9', st9) === null, 'ended でない: localRecordInput は null');
+
+  // 10. resultParams: record null / recordable false / matchId 空 / 対象0人 → null
+  check(users.resultParams(null) === null, 'resultParams(null) は null');
+  check(users.resultParams({ matchId: 'm10', aborted: false, winnerId: null, entries: [{ id: 0, name: 'Alice', counted: true, won: false }], recordable: false }) === null,
+    'resultParams recordable=false は null');
+  check(users.resultParams({ matchId: '', aborted: false, winnerId: null, entries: [{ id: 0, name: 'Alice', counted: true, won: false }], recordable: true }) === null,
+    'resultParams matchId 空は null');
+  check(users.resultParams({ matchId: 'm10', aborted: false, winnerId: null, entries: [{ id: 0, name: 'Alice', counted: false, won: false }], recordable: true }) === null,
+    'resultParams 対象0人は null');
+
+  // 11. 入力が変わらない（state は localRecordInput で書き換わらない / record は resultParams で書き換わらない）
+  var stIn = mkState([
+    { id: 0, name: 'Alice', isHuman: true },
+    { id: 1, name: 'Bob', isHuman: true, kicked: false }
+  ], 1, true, false);
+  var stCopy = JSON.stringify(stIn);
+  var inIn = users.localRecordInput('m11', stIn);
+  check(JSON.stringify(stIn) === stCopy, 'localRecordInput は入力の state を書き換えない');
+  var recIn = netutil.buildMatchRecord(inIn);
+  var recCopy = JSON.stringify(recIn);
+  users.resultParams(recIn);
+  check(JSON.stringify(recIn) === recCopy, 'resultParams は入力の record を書き換えない');
+});
+
 // ---------------- まとめ ----------------
 console.log('検証項目数=' + checked + ' 違反=' + violations);
 if (violations > 0) {

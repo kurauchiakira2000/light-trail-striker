@@ -44,6 +44,7 @@ LTS.main = (function () {
   var usersStore: LTS.UsersStore | null = null;   // 段階7-B3c: ユーザー管理画面のストア。boot で1回だけ作成。
   var usersUi: LTS.UsersUi | null = null;         // 段階7-B3c: ユーザー管理画面のコンポーネント。boot で1回だけ作成。
   var usersMode: 'loading' | 'online' | 'offline' = 'loading';  // 段階7-B4: usersui から onModeChange で通知されるモード
+  var localMatchId: string | null = null;         // 段階7-B6a: ローカル試合の戦績用 matchId（startGame ごとに新規生成）
 
   // ゲスト結果画面の自動閉じタイマーを解除する。冪等（複数回呼んでも安全）。
   // カウントダウン表示を出していたとき(guestAutoCloseShown !== null)だけ ui.hideMessage() を呼ぶ。
@@ -69,6 +70,7 @@ LTS.main = (function () {
 
   /* ---------------- ゲーム開始 ---------------- */
   function startGame(s: { count: number; showPersonality: boolean; players: LTS.PlayerRowData[] }): void {
+    localMatchId = LTS.netutil.makeMatchId();  // 段階7-B6a: ローカル試合ごとに戦績用 matchId を作る
     disposeHost();  // ホストパネルを開いたままローカル開始した場合の破棄
     disposeGuest(); // ゲストパネルを開いたままローカル開始した場合の破棄
     if (match) match.destroy();
@@ -1009,6 +1011,40 @@ LTS.main = (function () {
   }
 
   /* ---------------- 勝敗処理 ---------------- */
+  // 段階7-B6a: 試合終了時に戦績を GAS の addResult で加算する（1回だけ呼ばれる）。
+  // match.kind が 'local': localRecordInput → buildMatchRecord → resultParams。
+  // 'host': hostLobby.buildLastMatchRecord() → resultParams。'guest' は何も送らない。
+  // resultParams が null の場合と usersMode が 'offline' の場合は送らない。
+  // 送信の成否は画面に何も出さない。例外はここで握りつぶし、結果表示に影響させない。
+  function sendMatchResult(): void {
+    try {
+      if (usersMode === 'offline') return;
+      if (match === null) return;
+      if (typeof LTS.users !== 'object' || LTS.users === null) return;
+      var usersMod: LTS.UsersModule = LTS.users;
+      if (typeof usersMod.localRecordInput !== 'function' || typeof usersMod.resultParams !== 'function') return;
+      var record: LTS.MatchRecord | null = null;
+      if (match.kind === 'local') {
+        var sess = match.session;
+        if (sess === null) return;
+        var mid: string = localMatchId !== null ? localMatchId : '';
+        record = LTS.netutil.buildMatchRecord(usersMod.localRecordInput(mid, sess.state));
+      } else if (match.kind === 'host') {
+        if (hostLobby === null) return;
+        record = hostLobby.buildLastMatchRecord();
+      } else {
+        return;  // 'guest' は送らない
+      }
+      var params = usersMod.resultParams(record);
+      if (params === null) return;
+      if (!LTS.api) return;
+      // 送信の成否は画面に出さない（done は何もしない）
+      LTS.api.call('addResult', params, function () {});
+    } catch (e) {
+      // 戦績送信の失敗や例外は結果表示に影響させない
+    }
+  }
+
   function onGameEnd(): void {
     var r = match!.result();
     if (r.aborted) {
@@ -1021,6 +1057,7 @@ LTS.main = (function () {
       LTS.ui.setResult('引き分け（DRAW）');
     }
     LTS.ui.showResult();
+    sendMatchResult();  // 段階7-B6a: 戦績を送る（失敗しても結果表示は変えない）
   }
 
   // ゲーム内イベントを audio / render へ dispatch する。

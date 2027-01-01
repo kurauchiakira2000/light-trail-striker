@@ -736,6 +736,8 @@ interface MatchRecordInput { matchId: string; aborted: boolean; winnerId: number
 interface MatchRecordEntry { id: number; name: string; counted: boolean; won: boolean; }
 // 戦績記録（段階6-1a）
 interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | null; entries: MatchRecordEntry[]; recordable: boolean; }
+// 戦績加算(addResult)のパラメータ（段階7-B6a）
+interface AddResultParams { matchId: string; players: { name: string; win: boolean }[]; }
 
   interface Netutil {
     generateRoomCode(rand?: () => number): string;
@@ -1227,6 +1229,11 @@ interface MatchRecord { matchId: string; aborted: boolean; winnerId: number | nu
     resolveControls(preferred: (string | null)[], isTouch: boolean): string[];
     // 段階7-B7: ゲスト参加に使う名前（joinedNames がちょうど1人のときだけその名前、それ以外は null）
     guestJoinName(joinedNames: string[]): string | null;
+    // 段階7-B6a: ローカル試合の GameState から戦績記録の入力を作る（ended でなければ null。入力は書き換えない）
+    localRecordInput(matchId: string, state: GameState): MatchRecordInput | null;
+    // 段階7-B6a: 戦績記録から addResult のパラメータを作る
+    // （record が null / recordable が false / matchId が空 / 対象 0 人は null。入力は書き換えない）
+    resultParams(record: MatchRecord | null): AddResultParams | null;
   }
 }
 
