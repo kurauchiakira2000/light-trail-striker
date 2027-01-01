@@ -45,6 +45,8 @@ LTS.main = (function () {
   var usersUi: LTS.UsersUi | null = null;         // 段階7-B3c: ユーザー管理画面のコンポーネント。boot で1回だけ作成。
   var usersMode: 'loading' | 'online' | 'offline' = 'loading';  // 段階7-B4: usersui から onModeChange で通知されるモード
   var localMatchId: string | null = null;         // 段階7-B6a: ローカル試合の戦績用 matchId（startGame ごとに新規生成）
+  var statsGen: number = 0;                       // 段階7-B6b: stats 取得の世代番号。古い応答を無視するために使う。
+  var statsHandle: LTS.ApiCallHandle | null = null;   // 段階7-B6b: 実行中の stats 呼び出し（cancel 用）。無ければ null。
 
   // ゲスト結果画面の自動閉じタイマーを解除する。冪等（複数回呼んでも安全）。
   // カウントダウン表示を出していたとき(guestAutoCloseShown !== null)だけ ui.hideMessage() を呼ぶ。
@@ -299,6 +301,69 @@ LTS.main = (function () {
       var guestBtn = document.getElementById('onlineGuestBtn') as HTMLButtonElement | null;
       if (hostBtn) hostBtn.disabled = true;
       if (guestBtn) guestBtn.disabled = true;
+    }
+  }
+
+  /* ---------------- 戦績の取得（段階7-B6b） ---------------- */
+
+  // 実行中の stats 取得を取り消す（世代も進めて、遅れて届く応答を無視する）。
+  function cancelStats(): void {
+    statsGen = statsGen + 1;
+    if (statsHandle !== null) {
+      var h = statsHandle;
+      statsHandle = null;
+      try { h.cancel(); } catch (e) { /* 取り消しの失敗は無視する */ }
+    }
+  }
+
+  // 控室の各プレイヤー行に出す戦績を GAS の stats から取り直す。
+  // usersMode が 'offline'、または対象が0人なら何もしない。
+  // 成功なら LTS.ui.setStats に渡す。失敗は何も表示しない。
+  // 世代番号を持ち、古い応答は無視する。実行中の古い呼び出しは cancel する。
+  function refreshStats(): void {
+    try {
+      if (usersMode === 'offline') return;
+      if (typeof LTS.api !== 'object' || LTS.api === null) return;
+      if (typeof LTS.users !== 'object' || LTS.users === null) return;
+      var usersMod: LTS.UsersModule = LTS.users;
+      if (typeof usersMod.statsNames !== 'function') return;
+      var joinedNames: string[] = [];
+      if (usersStore !== null) {
+        var st = usersStore.state();
+        var i = 0;
+        while (i < st.joined.length) {
+          joinedNames.push(st.joined[i].name);
+          i = i + 1;
+        }
+      }
+      var names = usersMod.statsNames(joinedNames);
+      if (names.length === 0) return;   // 対象が0人なら何もしない
+      cancelStats();                    // 実行中の古い呼び出しを取り消す
+      var myGen = ++statsGen;
+      var finished = false;
+      var handle = LTS.api.call('stats', { names: names }, function (result: LTS.ApiResult): void {
+        if (myGen !== statsGen) return;   // 古い応答は無視する
+        finished = true;
+        statsHandle = null;
+        if (!result.ok) return;           // 失敗は何も表示しない
+        var data: any = result.data;
+        var users = data ? data.users : null;
+        if (!Array.isArray(users)) return;
+        var list: LTS.StatsEntry[] = [];
+        var k = 0;
+        while (k < users.length) {
+          var u = users[k];
+          if (u && typeof u === 'object' && typeof u.name === 'string') {
+            list.push({ name: u.name, games: u.games, wins: u.wins });
+          }
+          k = k + 1;
+        }
+        LTS.ui.setStats(list);
+      });
+      // api.call から戻った時点でまだ応答が来ていなければ実行中として保持する
+      if (!finished && myGen === statsGen) statsHandle = handle;
+    } catch (e) {
+      // stats の取得失敗は控室の操作に影響させない
     }
   }
 
@@ -594,6 +659,7 @@ LTS.main = (function () {
   // 「控室を閉じる」ボタンから呼ばれる。disposeHost と同じ。
   function closeHost(): void {
     disposeHost();
+    refreshStats();  // 段階7-B6b: 控室に戻るので戦績を取り直す（disposeHost の中では呼ばない）
   }
 
   /* ---------------- ゲスト参加 ---------------- */
@@ -1002,6 +1068,7 @@ LTS.main = (function () {
   // 「ゲストパネルを閉じる」から呼ばれる。disposeGuest と同じ。
   function closeGuest(): void {
     disposeGuest();
+    refreshStats();  // 段階7-B6b: 控室に戻るので戦績を取り直す（disposeGuest の中では呼ばない）
   }
 
   function layout(): void {
@@ -1038,8 +1105,10 @@ LTS.main = (function () {
       var params = usersMod.resultParams(record);
       if (params === null) return;
       if (!LTS.api) return;
-      // 送信の成否は画面に出さない（done は何もしない）
-      LTS.api.call('addResult', params, function () {});
+      // 送信の成否は画面に出さない（成功したときだけ、控室の戦績を取り直す）
+      LTS.api.call('addResult', params, function (result: LTS.ApiResult) {
+        if (result.ok) refreshStats();  // 段階7-B6b: 加算に成功したら表示を更新する
+      });
     } catch (e) {
       // 戦績送信の失敗や例外は結果表示に影響させない
     }
@@ -1051,7 +1120,6 @@ LTS.main = (function () {
       // 試合中断（通信異常）：戦績に反映しない
       LTS.ui.setResult('試合中断（通信異常）');
     } else if (r.winnerName !== null) {
-      if (match!.recordsStats) { LTS.ui.recordWin(r.winnerName); }
       LTS.ui.setResult(r.winnerName + ' の勝利！');
     } else {
       LTS.ui.setResult('引き分け（DRAW）');
@@ -1145,6 +1213,7 @@ LTS.main = (function () {
             disposeGuest();  // guestLobby / roomUi / ゲストパネルを破棄し控室へ戻す
           }
           LTS.ui.showMessage('ホストにより退出させられました');
+          refreshStats();  // 段階7-B6b: 控室へ戻ったので戦績を取り直す
         } else {
           if (guestLobby !== null) {
             guestLobby.tick();
@@ -1256,10 +1325,12 @@ LTS.main = (function () {
     }
     LTS.ui.setJoined(names);
     LTS.ui.showLobby();
+    refreshStats();  // 段階7-B6b: 控室を表示したので戦績を取り直す
   }
 
   // 段階7-B4: 終了処理。ホスト/ゲストを破棄し、ユーザー画面を閉じて破棄し、#app を隠して終了メッセージを出す。冪等。
   function onQuit(): void {
+    cancelStats();  // 段階7-B6b: 実行中の stats 取得を取り消す
     disposeHost();
     disposeGuest();
     LTS.ui.hideMessage();
@@ -1379,6 +1450,7 @@ LTS.main = (function () {
       LTS.ui.showLobby();
       stop();
     }
+    refreshStats();  // 段階7-B6b: 控室へ戻ったので戦績を取り直す
   }
 
   // 控室へ戻った時などにループを停止する

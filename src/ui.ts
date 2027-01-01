@@ -9,7 +9,6 @@ LTS.ui = (function () {
   'use strict';
 
   var C: LTS.Config = LTS.config;
-  var STORE_KEY: string = 'lts_wins_v1';
 
   var els: {
     lobby: HTMLElement;
@@ -18,7 +17,6 @@ LTS.ui = (function () {
     showPersonality: HTMLInputElement;
     rows: HTMLElement;
     globalRow: HTMLElement;
-    winsList: HTMLElement;
     startBtn: HTMLButtonElement;
     result: HTMLElement;
     resultText: HTMLElement;
@@ -78,50 +76,47 @@ LTS.ui = (function () {
   var PING_BAR_OFF: string = '#555';              // 消灯色
   var PING_BAR_HEIGHTS: number[] = [4, 7, 10, 13]; // バーの高さ(px)
 
-  /* ---------------- 戦績（localStorage） ---------------- */
-  function getWins(): { [name: string]: number } {
-    try {
-      var raw = localStorage.getItem(STORE_KEY);
-      return raw ? JSON.parse(raw) : {};
-    } catch (e) { return {}; }
-  }
-  function setWins(obj: { [name: string]: number }): void {
-    try { localStorage.setItem(STORE_KEY, JSON.stringify(obj)); } catch (e) { /* noop */ }
-  }
-  function recordWin(name: string): void {
-    var w = getWins();
-    w[name] = (w[name] || 0) + 1;
-    setWins(w);
-    refreshWins();
+  /* ---------------- 戦績（段階7-B6b：stats API の結果を表示） ---------------- */
+  var statsEntries: LTS.StatsEntry[] = [];  // setStats で受け取った戦績（この画面では作り変えない）
+
+  // 1行分の戦績文言。LTS.users.statsText が無い環境では空文字。
+  function statsTextOf(name: string, joined: boolean): string {
+    if (typeof LTS.users !== 'object' || LTS.users === null) return '';
+    if (typeof LTS.users.statsText !== 'function') return '';
+    return LTS.users.statsText(name, joined, statsEntries);
   }
 
-  function refreshWins(): void {
-    var w = getWins();
-    var names = Object.keys(w).filter(function (n) { return w[n] > 0; });
-    names.sort(function (a, b) { return w[b] - w[a]; });
-    els.winsList.innerHTML = '';
-    if (!names.length) {
-      var li0 = document.createElement('li');
-      li0.textContent = 'まだ勝利記録がありません';
-      els.winsList.appendChild(li0);
-    } else {
-      names.forEach(function (n) {
-        var li = document.createElement('li');
-        li.textContent = n + ' ';
-        var b = document.createElement('b');
-        b.textContent = String(w[n]);
-        li.appendChild(b);
-        li.appendChild(document.createTextNode(' 勝'));
-        els.winsList.appendChild(li);
-      });
+  // 既存の各行の .row-wins だけを更新する（行・select は作り直さない）。
+  function refreshStatsRows(): void {
+    var rows = document.querySelectorAll('.player-row');
+    var n = rows.length;
+    var i = 0;
+    while (i < n) {
+      var row = rows[i] as HTMLElement;
+      var winsEl = row.querySelector('.row-wins') as HTMLElement | null;
+      if (winsEl) {
+        var rd = rowData[i];
+        winsEl.textContent = rd ? statsTextOf(rd.name, rd.joined) : '';
+      }
+      i = i + 1;
     }
-    // 各行の勝利数も更新
-    Array.prototype.forEach.call(document.querySelectorAll('.player-row'), function (row: HTMLElement) {
-      var nameEl: HTMLElement = row.querySelector('.row-name') as HTMLElement;
-      if (!nameEl) return;
-      var b = row.querySelector('.row-wins b');
-      if (b) b.textContent = String(w[nameEl.textContent] || 0);
-    });
+  }
+
+  // 戦績を保持して表示する。持っている戦績は置き換える（入力の配列は書き換えない）。
+  function setStats(stats: LTS.StatsEntry[]): void {
+    var copy: LTS.StatsEntry[] = [];
+    if (Array.isArray(stats)) {
+      var i = 0;
+      while (i < stats.length) {
+        var e = stats[i];
+        if (e && typeof e === 'object') {
+          copy.push({ name: e.name, games: e.games, wins: e.wins });
+        }
+        i = i + 1;
+      }
+    }
+    statsEntries = copy;
+    refreshStatsRows();
   }
 
   /* ---------------- プレイヤー行の生成 ---------------- */
@@ -276,18 +271,15 @@ LTS.ui = (function () {
       colorEl.className = 'row-color';
       colorEl.innerHTML = colorOptions(d.colorIdx);
       row.appendChild(colorEl);
-      // 勝利数
+      // 戦績（statsText の文言。行を作り直した時も setStats の内容を反映する）
       var winsEl = document.createElement('span');
       winsEl.className = 'row-wins';
-      winsEl.textContent = '勝利 ';
-      var b = document.createElement('b');
-      b.textContent = '0';
-      winsEl.appendChild(b);
+      winsEl.textContent = statsTextOf(d.name, d.joined);
       row.appendChild(winsEl);
       els.rows.appendChild(row);
       bindRow(row, i);
     }
-    refreshWins();
+    refreshStatsRows();
   }
 
   // 全参加ユーザー行の select の disabled を現在の選択状態に合わせて更新する(行は作り直さない)。
@@ -396,7 +388,7 @@ LTS.ui = (function () {
     els.lobby.classList.remove('hidden');
     els.stage.classList.add('hidden');
     hideResult();
-    refreshWins();
+    refreshStatsRows();
   }
   function showStage(): void {
     els.lobby.classList.add('hidden');
@@ -426,7 +418,6 @@ LTS.ui = (function () {
       showPersonality: document.getElementById('showPersonality') as HTMLInputElement,
       rows: document.getElementById('playerRows')!,
       globalRow: document.querySelector('.global-row')!,
-      winsList: document.getElementById('winsList')!,
       startBtn: document.getElementById('startBtn') as HTMLButtonElement,
       result: document.getElementById('resultOverlay')!,
       resultText: document.getElementById('resultText')!,
@@ -512,7 +503,7 @@ LTS.ui = (function () {
     }
 
     buildRows(parseInt(els.count.value, 10));
-    refreshWins();
+    refreshStatsRows();
   }
 
   /* ---------------- 通知表示（消失通知 / リンク通知） ---------------- */
@@ -971,7 +962,7 @@ LTS.ui = (function () {
     setResult: setResult,
     showResult: showResult,
     hideResult: hideResult,
-    recordWin: recordWin,
+    setStats: setStats,
     setJoined: setJoined,
     showVanishNotice: showVanishNotice,
     showLinkNotice: showLinkNotice,

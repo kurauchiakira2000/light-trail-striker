@@ -1361,6 +1361,71 @@ countGroup('localRecordInput / resultParams', function () {
   check(JSON.stringify(recIn) === recCopy, 'resultParams は入力の record を書き換えない');
 });
 
+// ---------------- statsNames / statsText（段階7-B6b） ----------------
+countGroup('statsNames / statsText', function () {
+  check(typeof users.statsNames === 'function', 'statsNames は関数');
+  check(typeof users.statsText === 'function', 'statsText は関数');
+
+  // statsNames: ゲストN・CPU-N を除き、残りを参加順で最大6件
+  var jn = ['Alice', 'ゲスト1', 'Bob', 'CPU-1', 'cpu-2', 'Carol'];
+  var jnCopy = JSON.stringify(jn);
+  var sn = users.statsNames(jn);
+  check(JSON.stringify(sn) === JSON.stringify(['Alice', 'Bob', 'Carol']),
+    'statsNames はゲスト・CPU を除く (実際=' + JSON.stringify(sn) + ')');
+  check(JSON.stringify(jn) === jnCopy, 'statsNames は入力の joinedNames を書き換えない');
+  check(JSON.stringify(users.statsNames([])) === '[]', 'statsNames 空配列は空配列');
+  check(JSON.stringify(users.statsNames(['ゲスト1', 'ゲスト2', 'CPU-1'])) === '[]', 'statsNames ゲストと CPU だけなら空配列');
+  // 全角数字のゲスト・大文字の CPU も nameKey で判定して除く
+  check(JSON.stringify(users.statsNames(['ゲスト１', 'CPU-1', 'cpu-1', 'Dave'])) === JSON.stringify(['Dave']),
+    'statsNames は全角数字のゲスト・大文字 CPU も除く');
+  // 最大6件
+  var many = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
+  var manyCopy = JSON.stringify(many);
+  var sn6 = users.statsNames(many);
+  check(JSON.stringify(sn6) === JSON.stringify(['A', 'B', 'C', 'D', 'E', 'F']),
+    'statsNames は最大6件 (実際=' + JSON.stringify(sn6) + ')');
+  check(JSON.stringify(many) === manyCopy, 'statsNames は最大6件でも入力を書き換えない');
+  // ゲストを挟んでも6件まで詰める
+  var snMix = users.statsNames(['A', 'ゲスト1', 'B', 'C', 'D', 'E', 'F', 'G']);
+  check(JSON.stringify(snMix) === JSON.stringify(['A', 'B', 'C', 'D', 'E', 'F']),
+    'statsNames はゲストを除いて6件まで (実際=' + JSON.stringify(snMix) + ')');
+
+  // statsText: joined=false や「ゲストN」は空文字
+  var st1 = [{ name: 'Alice', games: 3, wins: 1 }];
+  check(users.statsText('Alice', false, st1) === '', 'statsText joined=false は空文字');
+  check(users.statsText('ゲスト1', true, st1) === '', 'statsText ゲストN は空文字');
+  check(users.statsText('ゲスト１２', true, st1) === '', 'statsText 全角数字のゲストN は空文字');
+  check(users.statsText('CPU-1', false, st1) === '', 'statsText CPU 行(joined=false) は空文字');
+
+  // 一致 → 「{games}戦{wins}勝」（大文字小文字・全角半角の違いを無視）
+  check(users.statsText('Alice', true, st1) === '3戦1勝',
+    'statsText 一致 → 3戦1勝 (実際=' + users.statsText('Alice', true, st1) + ')');
+  check(users.statsText('alice', true, st1) === '3戦1勝', 'statsText 小文字の名前でも一致');
+  check(users.statsText('ALICE', true, st1) === '3戦1勝', 'statsText 大文字の名前でも一致');
+  check(users.statsText('Ａlice', true, st1) === '3戦1勝', 'statsText 全角の名前でも一致');
+  var stFull = [{ name: 'ＡＬＩＣＥ', games: 2, wins: 2 }];
+  check(users.statsText('alice', true, stFull) === '2戦2勝', 'statsText 全角の stats 名でも一致');
+
+  // 未取得 → 「—」
+  check(users.statsText('Bob', true, st1) === '—', 'statsText 未取得 → —');
+  check(users.statsText('Alice', true, []) === '—', 'statsText 空の stats → —');
+
+  // games / wins が 0 以上の整数でない要素は無視する
+  check(users.statsText('Alice', true, [{ name: 'Alice', games: -1, wins: 0 }]) === '—', 'statsText games 負は無視 → —');
+  check(users.statsText('Alice', true, [{ name: 'Alice', games: 1.5, wins: 0 }]) === '—', 'statsText games 小数は無視 → —');
+  check(users.statsText('Alice', true, [{ name: 'Alice', games: 0, wins: '1' }]) === '—', 'statsText wins 文字列は無視 → —');
+  check(users.statsText('Alice', true, [{ name: 'Alice', games: 0, wins: NaN }]) === '—', 'statsText wins NaN は無視 → —');
+  check(users.statsText('Alice', true, [{ name: 'Alice', games: -1, wins: 0 }, { name: 'Alice', games: 4, wins: 2 }]) === '4戦2勝',
+    'statsText 不正な要素を飛ばして次の要素を使う');
+
+  // 入力の stats は書き換えない
+  var stIn2 = [{ name: 'Alice', games: 3, wins: 1 }, { name: 'Bob', games: 0, wins: 0 }];
+  var stIn2Copy = JSON.stringify(stIn2);
+  users.statsText('Alice', true, stIn2);
+  users.statsText('Carol', true, stIn2);
+  check(JSON.stringify(stIn2) === stIn2Copy, 'statsText は入力の stats を書き換えない');
+});
+
 // ---------------- まとめ ----------------
 console.log('検証項目数=' + checked + ' 違反=' + violations);
 if (violations > 0) {

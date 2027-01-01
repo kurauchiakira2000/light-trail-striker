@@ -247,6 +247,47 @@ function guestJoinName(joinedNames: string[]): string | null {
     return { matchId: record.matchId, players: players };
   }
 
+  // ---------------- LTS.users.statsNames（段階7-B6b） ----------------
+  // 戦績取得の対象にする名前の配列（最大6件）。「ゲストN」「CPU-N」は除く（nameKey で判定）。
+  // 純関数（入力の joinedNames は書き換えない）。
+  var STATS_MAX_NAMES = 6;  // stats で一度に問い合わせる名前の上限（GAS 側の上限と同じ）
+  function statsNames(joinedNames: string[]): string[] {
+    var out: string[] = [];
+    var i = 0;
+    while (i < joinedNames.length && out.length < STATS_MAX_NAMES) {
+      var nm = joinedNames[i];
+      if (typeof nm === 'string' && !RE_RESERVED_NAME.test(netutil.nameKey(nm))) {
+        out.push(nm);
+      }
+      i = i + 1;
+    }
+    return out;
+  }
+
+  // ---------------- LTS.users.statsText（段階7-B6b） ----------------
+  // 控室のプレイヤー行に出す戦績の文言。
+  // joined が false、または名前が「ゲストN」なら空文字。
+  // stats に netutil.nameKey が一致する要素があれば「{games}戦{wins}勝」、なければ「—」。
+  // games と wins が 0 以上の整数でない要素は無視する。入力の stats は書き換えない。
+  var RE_GUEST_NAME = /^ゲスト[0-9]+$/;
+  function statsText(name: string, joined: boolean, stats: LTS.StatsEntry[]): string {
+    if (joined !== true) return '';
+    if (typeof name !== 'string') return '';
+    var nk = netutil.nameKey(name);
+    if (RE_GUEST_NAME.test(nk)) return '';
+    if (!Array.isArray(stats)) return '—';
+    var i = 0;
+    while (i < stats.length) {
+      var e = stats[i];
+      if (e && typeof e.name === 'string' && netutil.nameKey(e.name) === nk &&
+          isZeroOrMoreInt(e.games) && isZeroOrMoreInt(e.wins)) {
+        return e.games + '戦' + e.wins + '勝';
+      }
+      i = i + 1;
+    }
+    return '—';
+  }
+
   // ---------------- LTS.users.create ----------------
   function create(opts: LTS.UsersCreateOptions): LTS.UsersStore {
     var maxJoined = opts.maxJoined;
@@ -668,7 +709,9 @@ function guestJoinName(joinedNames: string[]): string | null {
     resolveControls: resolveControls,
     guestJoinName: guestJoinName,
     localRecordInput: localRecordInput,
-    resultParams: resultParams
+    resultParams: resultParams,
+    statsNames: statsNames,
+    statsText: statsText
   };
 })();
 

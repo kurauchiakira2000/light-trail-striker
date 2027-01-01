@@ -8,7 +8,6 @@ window.LTS = window.LTS || {};
 LTS.ui = (function () {
     'use strict';
     var C = LTS.config;
-    var STORE_KEY = 'lts_wins_v1';
     var els;
     var rowData = []; // スロット毎の設定（人数変更時も保持）
     var joinedNames = []; // setJoined で設定された参加者名（参加順）。初期は空。
@@ -39,58 +38,46 @@ LTS.ui = (function () {
     var PING_BAR_ON = '#4CAF50'; // 点灯色
     var PING_BAR_OFF = '#555'; // 消灯色
     var PING_BAR_HEIGHTS = [4, 7, 10, 13]; // バーの高さ(px)
-    /* ---------------- 戦績（localStorage） ---------------- */
-    function getWins() {
-        try {
-            var raw = localStorage.getItem(STORE_KEY);
-            return raw ? JSON.parse(raw) : {};
-        }
-        catch (e) {
-            return {};
+    /* ---------------- 戦績（段階7-B6b：stats API の結果を表示） ---------------- */
+    var statsEntries = []; // setStats で受け取った戦績（この画面では作り変えない）
+    // 1行分の戦績文言。LTS.users.statsText が無い環境では空文字。
+    function statsTextOf(name, joined) {
+        if (typeof LTS.users !== 'object' || LTS.users === null)
+            return '';
+        if (typeof LTS.users.statsText !== 'function')
+            return '';
+        return LTS.users.statsText(name, joined, statsEntries);
+    }
+    // 既存の各行の .row-wins だけを更新する（行・select は作り直さない）。
+    function refreshStatsRows() {
+        var rows = document.querySelectorAll('.player-row');
+        var n = rows.length;
+        var i = 0;
+        while (i < n) {
+            var row = rows[i];
+            var winsEl = row.querySelector('.row-wins');
+            if (winsEl) {
+                var rd = rowData[i];
+                winsEl.textContent = rd ? statsTextOf(rd.name, rd.joined) : '';
+            }
+            i = i + 1;
         }
     }
-    function setWins(obj) {
-        try {
-            localStorage.setItem(STORE_KEY, JSON.stringify(obj));
+    // 戦績を保持して表示する。持っている戦績は置き換える（入力の配列は書き換えない）。
+    function setStats(stats) {
+        var copy = [];
+        if (Array.isArray(stats)) {
+            var i = 0;
+            while (i < stats.length) {
+                var e = stats[i];
+                if (e && typeof e === 'object') {
+                    copy.push({ name: e.name, games: e.games, wins: e.wins });
+                }
+                i = i + 1;
+            }
         }
-        catch (e) { /* noop */ }
-    }
-    function recordWin(name) {
-        var w = getWins();
-        w[name] = (w[name] || 0) + 1;
-        setWins(w);
-        refreshWins();
-    }
-    function refreshWins() {
-        var w = getWins();
-        var names = Object.keys(w).filter(function (n) { return w[n] > 0; });
-        names.sort(function (a, b) { return w[b] - w[a]; });
-        els.winsList.innerHTML = '';
-        if (!names.length) {
-            var li0 = document.createElement('li');
-            li0.textContent = 'まだ勝利記録がありません';
-            els.winsList.appendChild(li0);
-        }
-        else {
-            names.forEach(function (n) {
-                var li = document.createElement('li');
-                li.textContent = n + ' ';
-                var b = document.createElement('b');
-                b.textContent = String(w[n]);
-                li.appendChild(b);
-                li.appendChild(document.createTextNode(' 勝'));
-                els.winsList.appendChild(li);
-            });
-        }
-        // 各行の勝利数も更新
-        Array.prototype.forEach.call(document.querySelectorAll('.player-row'), function (row) {
-            var nameEl = row.querySelector('.row-name');
-            if (!nameEl)
-                return;
-            var b = row.querySelector('.row-wins b');
-            if (b)
-                b.textContent = String(w[nameEl.textContent] || 0);
-        });
+        statsEntries = copy;
+        refreshStatsRows();
     }
     /* ---------------- プレイヤー行の生成 ---------------- */
     // スロット i の行データを新規作成する。joinedNames に基づき、参加ユーザー行 or CPU 行を返す。
@@ -239,18 +226,15 @@ LTS.ui = (function () {
             colorEl.className = 'row-color';
             colorEl.innerHTML = colorOptions(d.colorIdx);
             row.appendChild(colorEl);
-            // 勝利数
+            // 戦績（statsText の文言。行を作り直した時も setStats の内容を反映する）
             var winsEl = document.createElement('span');
             winsEl.className = 'row-wins';
-            winsEl.textContent = '勝利 ';
-            var b = document.createElement('b');
-            b.textContent = '0';
-            winsEl.appendChild(b);
+            winsEl.textContent = statsTextOf(d.name, d.joined);
             row.appendChild(winsEl);
             els.rows.appendChild(row);
             bindRow(row, i);
         }
-        refreshWins();
+        refreshStatsRows();
     }
     // 全参加ユーザー行の select の disabled を現在の選択状態に合わせて更新する(行は作り直さない)。
     // 他の参加ユーザー行が使っている操作は disabled にする('cpu' は常に選べ、現在値は disabled にしない)。
@@ -359,7 +343,7 @@ LTS.ui = (function () {
         els.lobby.classList.remove('hidden');
         els.stage.classList.add('hidden');
         hideResult();
-        refreshWins();
+        refreshStatsRows();
     }
     function showStage() {
         els.lobby.classList.add('hidden');
@@ -389,7 +373,6 @@ LTS.ui = (function () {
             showPersonality: document.getElementById('showPersonality'),
             rows: document.getElementById('playerRows'),
             globalRow: document.querySelector('.global-row'),
-            winsList: document.getElementById('winsList'),
             startBtn: document.getElementById('startBtn'),
             result: document.getElementById('resultOverlay'),
             resultText: document.getElementById('resultText'),
@@ -485,7 +468,7 @@ LTS.ui = (function () {
             els.guestControl.innerHTML = controlOptions('arrows');
         }
         buildRows(parseInt(els.count.value, 10));
-        refreshWins();
+        refreshStatsRows();
     }
     /* ---------------- 通知表示（消失通知 / リンク通知） ---------------- */
     function ensureDom() {
@@ -926,7 +909,7 @@ LTS.ui = (function () {
         setResult: setResult,
         showResult: showResult,
         hideResult: hideResult,
-        recordWin: recordWin,
+        setStats: setStats,
         setJoined: setJoined,
         showVanishNotice: showVanishNotice,
         showLinkNotice: showLinkNotice,

@@ -378,7 +378,8 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     showResult(): void;
     hideResult(): void;
     setRetryVisible(visible: boolean): void;
-    recordWin(name: string): void;
+    // 段階7-B6b: 戦績（stats API の結果）を保持し、各行の .row-wins に表示する
+    setStats(stats: StatsEntry[]): void;
     showVanishNotice(name: string): void;
     showLinkNotice(state: 'lost' | 'kicked' | 'hostDead'): void;
     hideLinkNotice(): void;
@@ -1216,6 +1217,8 @@ interface AddResultParams { matchId: string; players: { name: string; win: boole
     destroy(): void;
   }
   interface UsersDetectEnv { userAgent: string; finePointer: boolean; }
+  // 段階7-B6b: 戦績（stats API の1人分）
+  interface StatsEntry { name: string; games: number; wins: number; }
   interface UsersModule {
     detectMaxJoined(env?: UsersDetectEnv): number;
     errorText(code: string): string;
@@ -1234,6 +1237,11 @@ interface AddResultParams { matchId: string; players: { name: string; win: boole
     // 段階7-B6a: 戦績記録から addResult のパラメータを作る
     // （record が null / recordable が false / matchId が空 / 対象 0 人は null。入力は書き換えない）
     resultParams(record: MatchRecord | null): AddResultParams | null;
+    // 段階7-B6b: 戦績取得の対象にする名前（「ゲストN」「CPU-N」を除く。最大6件。入力は書き換えない）
+    statsNames(joinedNames: string[]): string[];
+    // 段階7-B6b: 控室のプレイヤー行に出す戦績の文言（joined が false や「ゲストN」は空文字。
+    // 一致する stats がなければ「—」。games/wins が 0 以上の整数でない要素は無視する）
+    statsText(name: string, joined: boolean, stats: StatsEntry[]): string;
   }
 }
 
