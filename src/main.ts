@@ -47,6 +47,13 @@ LTS.main = (function () {
   var localMatchId: string | null = null;         // 段階7-B6a: ローカル試合の戦績用 matchId（startGame ごとに新規生成）
   var statsGen: number = 0;                       // 段階7-B6b: stats 取得の世代番号。古い応答を無視するために使う。
   var statsHandle: LTS.ApiCallHandle | null = null;   // 段階7-B6b: 実行中の stats 呼び出し（cancel 用）。無ければ null。
+  // 段階7-B6c: 控室用の refreshStats とは別に、部屋画面用の戦績を保持する。
+  var roomStatsEntries: LTS.StatsEntry[] = [];        // 取得済みの戦績（部屋画面用）
+  var roomStatsKey: string = '';                      // 取得した名前を連結したキー（空なら未取得）
+  var roomStatsGen: number = 0;                       // 部屋用 stats 取得の世代番号。古い応答を無視する。
+  var roomStatsHandle: LTS.ApiCallHandle | null = null;   // 実行中の部屋用 stats 呼び出し（cancel 用）
+  var roomStatsTimer: number | null = null;           // 取り直しのタイマー ID（1 本だけ保持する）
+  var ROOM_STATS_RETRY_MAX_MS: number = 5000;         // ゲストが試合から部屋に戻った後にもう1回取り直すまでの時間(ms)
 
   // ゲスト結果画面の自動閉じタイマーを解除する。冪等（複数回呼んでも安全）。
   // カウントダウン表示を出していたとき(guestAutoCloseShown !== null)だけ ui.hideMessage() を呼ぶ。
@@ -235,6 +242,8 @@ LTS.main = (function () {
       j = j + 1;
     }
     var busy: boolean = state.status === 'starting' || lobby.readyStartRemaining() !== null;
+    // 段階7-B6c: 部屋画面の行に出す戦績を用意する（対象が変わっていれば取り直す）
+    ensureRoomStats(slots);
     return {
       role: 'host',
       roomCode: state.roomId !== null ? state.roomId : null,
@@ -247,7 +256,8 @@ LTS.main = (function () {
       kicked: false,
       swapped: performance.now() < hostSwappedUntil,  // 6-11b-2b: ゲストからの色要求でホスト色が強制交換された通知（期間中だけ true）
       busy: busy,
-      readyRemainingSec: lobby.readyStartRemaining()
+      readyRemainingSec: lobby.readyStartRemaining(),
+      statsTexts: roomStatsTexts(slots)
     };
   }
 
@@ -277,6 +287,8 @@ LTS.main = (function () {
       var pm: number | null | undefined = state.pingMs;
       pingMs[you] = (pm !== undefined && pm !== null) ? pm : null;
     }
+    // 段階7-B6c: 部屋画面の行に出す戦績を用意する（対象が変わっていれば取り直す）
+    ensureRoomStats(slots);
     return {
       role: 'guest',
       roomCode: state.roomId !== null ? state.roomId : null,
@@ -289,7 +301,8 @@ LTS.main = (function () {
       kicked: state.kicked === true,
       swapped: performance.now() < guestSwappedUntil,  // 6-11b-2b: ホストからの room.swapped 通知（guestSwappedUntil 期間中だけ true）
       busy: false,
-      readyRemainingSec: null
+      readyRemainingSec: null,
+      statsTexts: roomStatsTexts(slots)
     };
   }
 
@@ -364,6 +377,138 @@ LTS.main = (function () {
       if (!finished && myGen === statsGen) statsHandle = handle;
     } catch (e) {
       // stats の取得失敗は控室の操作に影響させない
+    }
+  }
+
+  /* ---------------- 部屋画面の戦績（段階7-B6c） ---------------- */
+
+  // 実行中の部屋用 stats 取得を取り消す（世代も進めて、遅れて届く応答を無視する）。
+  function cancelRoomStats(): void {
+    roomStatsGen = roomStatsGen + 1;
+    if (roomStatsHandle !== null) {
+      var h = roomStatsHandle;
+      roomStatsHandle = null;
+      try { h.cancel(); } catch (e) { /* 取り消しの失敗は無視する */ }
+    }
+  }
+
+  // 取得した名前のキーを空にする（次の描画で取り直す）。
+  function clearRoomStatsKey(): void {
+    roomStatsKey = '';
+  }
+
+  // 部屋用の呼び出しを取り消し、タイマーを消し、戦績とキーを空にする。冪等。
+  function resetRoomStats(): void {
+    cancelRoomStats();
+    if (roomStatsTimer !== null) { clearTimeout(roomStatsTimer); roomStatsTimer = null; }
+    roomStatsEntries = [];
+    roomStatsKey = '';
+  }
+
+  // ホスト・ゲストの両方の部屋が閉じていたら、部屋用の戦績の状態を片付ける。
+  function cleanupRoomStatsIfClosed(): void {
+    if (hostLobby === null && guestLobby === null) resetRoomStats();
+  }
+
+  // 部屋画面の行に出す戦績の対象名（kind が 'cpu' でないスロットの名前を並び順に集める）。
+  function roomStatNames(slots: LTS.RoomSlot[]): string[] {
+    var names: string[] = [];
+    var i = 0;
+    while (i < slots.length) {
+      var s = slots[i];
+      if (s !== null && s !== undefined && s.kind !== 'cpu' && typeof s.name === 'string') {
+        names.push(s.name);
+      }
+      i = i + 1;
+    }
+    return names;
+  }
+
+  // 部屋画面の行に出す戦績の文言（slots と同じ並び）。LTS.users が無い場合は全行 ''。
+  function roomStatsTexts(slots: LTS.RoomSlot[]): string[] {
+    var out: string[] = [];
+    var usersMod: LTS.UsersModule | null = null;
+    if (typeof LTS.users === 'object' && LTS.users !== null) {
+      if (typeof LTS.users.statsText === 'function') usersMod = LTS.users;
+    }
+    var i = 0;
+    while (i < slots.length) {
+      var s = slots[i];
+      if (usersMod !== null) {
+        out.push(usersMod.statsText(s.name, s.kind !== 'cpu', roomStatsEntries));
+      } else {
+        out.push('');
+      }
+      i = i + 1;
+    }
+    return out;
+  }
+
+  // 部屋画面を（試合中でなければ）再描画する。ホスト/ゲストの開いている方を使う。
+  function rerenderRoomScreen(): void {
+    if (roomUi === null) return;
+    if (match !== null) return;
+    if (hostLobby !== null) { roomUi.render(buildHostRoomInput(hostLobby)); return; }
+    if (guestLobby !== null) { roomUi.render(buildGuestRoomInput(guestLobby)); }
+  }
+
+  // ゲストが試合から部屋に戻った後、ホストの送信が遅れた場合のためにもう1回取り直す。
+  // タイマーは1本だけにする。
+  function scheduleRoomStatsRetry(): void {
+    if (roomStatsTimer !== null) { clearTimeout(roomStatsTimer); roomStatsTimer = null; }
+    roomStatsTimer = setTimeout(function (): void {
+      roomStatsTimer = null;
+      if (guestLobby === null) return;
+      if (match !== null) return;
+      clearRoomStatsKey();   // キーを空にして取り直させる
+      rerenderRoomScreen();
+    }, ROOM_STATS_RETRY_MAX_MS);
+  }
+
+  // 部屋画面の行に出す戦績を GAS の stats から取り直す（部屋用。控室用の refreshStats とは別）。
+  // usersMode が 'offline'、試合中、対象が0件なら何もしない。
+  // 取得した名前のキーが前回と同じなら何もしない。成功なら保持し、部屋画面を再描画する。
+  // 失敗は何も表示せず、前の値を残す（同じキーでは呼び直さない）。古い応答は無視する。
+  function ensureRoomStats(slots: LTS.RoomSlot[]): void {
+    try {
+      if (usersMode === 'offline') return;
+      if (match !== null) return;
+      if (typeof LTS.api !== 'object' || LTS.api === null) return;
+      if (typeof LTS.users !== 'object' || LTS.users === null) return;
+      var usersMod: LTS.UsersModule = LTS.users;
+      if (typeof usersMod.statsNames !== 'function') return;
+      var names = usersMod.statsNames(roomStatNames(slots));
+      if (names.length === 0) return;   // 対象が0件なら何もしない
+      var key: string = names.join('\n');
+      if (key === roomStatsKey) return;   // 前回と同じ対象なら何もしない
+      roomStatsKey = key;                 // 呼ぶ前にキーを記録する（失敗しても呼び直さない）
+      cancelRoomStats();                  // 実行中の古い呼び出しを取り消す
+      var myGen = ++roomStatsGen;
+      var finished = false;
+      var handle = LTS.api.call('stats', { names: names }, function (result: LTS.ApiResult): void {
+        if (myGen !== roomStatsGen) return;   // 古い応答は無視する
+        finished = true;
+        roomStatsHandle = null;
+        if (!result.ok) return;               // 失敗は何も表示せず、前の値を残す
+        var data: any = result.data;
+        var users = data ? data.users : null;
+        if (!Array.isArray(users)) return;
+        var list: LTS.StatsEntry[] = [];
+        var k = 0;
+        while (k < users.length) {
+          var u = users[k];
+          if (u && typeof u === 'object' && typeof u.name === 'string') {
+            list.push({ name: u.name, games: u.games, wins: u.wins });
+          }
+          k = k + 1;
+        }
+        roomStatsEntries = list;
+        rerenderRoomScreen();   // match === null で roomUi があれば部屋画面を再描画する
+      });
+      // api.call から戻った時点でまだ応答が来ていなければ実行中として保持する
+      if (!finished && myGen === roomStatsGen) roomStatsHandle = handle;
+    } catch (e) {
+      // stats の取得失敗は部屋画面の操作に影響させない
     }
   }
 
@@ -654,6 +799,7 @@ LTS.main = (function () {
     if (roomUi !== null) { roomUi.destroy(); roomUi = null; }
     hideRoomScreen();
     LTS.ui.hideHostPanel();
+    cleanupRoomStatsIfClosed();  // 段階7-B6c: 両方の部屋が閉じたら部屋用の戦績の状態を片付ける
   }
 
   // 「控室を閉じる」ボタンから呼ばれる。disposeHost と同じ。
@@ -1063,6 +1209,7 @@ LTS.main = (function () {
       guestPanelOpen = false;
       LTS.ui.hideGuestPanel();
     }
+    cleanupRoomStatsIfClosed();  // 段階7-B6c: 両方の部屋が閉じたら部屋用の戦績の状態を片付ける
   }
 
   // 「ゲストパネルを閉じる」から呼ばれる。disposeGuest と同じ。
@@ -1107,7 +1254,11 @@ LTS.main = (function () {
       if (!LTS.api) return;
       // 送信の成否は画面に出さない（成功したときだけ、控室の戦績を取り直す）
       LTS.api.call('addResult', params, function (result: LTS.ApiResult) {
-        if (result.ok) refreshStats();  // 段階7-B6b: 加算に成功したら表示を更新する
+        if (result.ok) {
+          refreshStats();  // 段階7-B6b: 加算に成功したら表示を更新する
+          clearRoomStatsKey();   // 段階7-B6c: 部屋用の戦績も取り直す
+          rerenderRoomScreen();  // 部屋にいれば再描画する
+        }
       });
     } catch (e) {
       // 戦績送信の失敗や例外は結果表示に影響させない
@@ -1333,6 +1484,7 @@ LTS.main = (function () {
     cancelStats();  // 段階7-B6b: 実行中の stats 取得を取り消す
     disposeHost();
     disposeGuest();
+    cleanupRoomStatsIfClosed();  // 段階7-B6c: 部屋用の戦績の状態も片付ける
     LTS.ui.hideMessage();
     if (usersUi !== null) {
       usersUi.hide();
@@ -1417,6 +1569,7 @@ LTS.main = (function () {
       LTS.ui.showLobby();
       if (kept) {
         // 6-10b: 部屋を維持して控室に戻った場合は #room を表示して再描画する（ui.updateHostPanel は呼ばない）
+        clearRoomStatsKey();  // 段階7-B6c: 部屋に戻るので戦績を取り直す（描画の前）
         showRoomScreen();
         if (roomUi !== null) roomUi.render(buildHostRoomInput(hl));
       }
@@ -1443,8 +1596,10 @@ LTS.main = (function () {
       }
       if (kept) {
         // ホストと同じ：showLobby の後に #room を表示して再描画する（ui.updateGuestPanel は呼ばない）
+        clearRoomStatsKey();  // 段階7-B6c: 部屋に戻るので戦績を取り直す（描画の前）
         showRoomScreen();
         if (roomUi !== null) roomUi.render(buildGuestRoomInput(gl));
+        scheduleRoomStatsRetry();  // 段階7-B6c: 5秒後にもう1回取り直す（ホストの送信が遅れた場合のため）
       }
     } else {
       LTS.ui.showLobby();

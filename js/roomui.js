@@ -41,6 +41,17 @@ LTS.roomui = (function () {
             return v;
         return null;
     }
+    // 段階7-B6c: 行に出す戦績の文言。input.statsTexts の同じ添字の文字列。
+    // 未指定・範囲外・文字列でない場合は ''（LTS.users は参照しない）。
+    function statsTextOf(input, i) {
+        var st = input.statsTexts;
+        if (!Array.isArray(st) || i >= st.length)
+            return '';
+        var v = st[i];
+        if (typeof v === 'string')
+            return v;
+        return '';
+    }
     // ================= buildView（純関数） =================
     // 入力（slots / pending / pingMs）を書き換えず、戻り値は常に新しいオブジェクト。
     function buildView(input) {
@@ -61,6 +72,7 @@ LTS.roomui = (function () {
                 pingBars: null,
                 pingText: '—',
                 routeText: '',
+                statsText: statsTextOf(input, i),
                 showKick: false
             };
             if (slot.kind === 'host') {
@@ -348,6 +360,13 @@ LTS.roomui = (function () {
                     name.className = 'room-name';
                     name.textContent = row.name;
                     rowEl.appendChild(name);
+                    // 戦績（statsText が '' でない行だけ。room-name の直後、準備OK と ping より前）
+                    if (row.statsText !== '') {
+                        var stats = document.createElement('span');
+                        stats.className = 'room-stats';
+                        stats.textContent = row.statsText;
+                        rowEl.appendChild(stats);
+                    }
                     if (row.ready) {
                         var ready = document.createElement('span');
                         ready.className = 'room-ready';

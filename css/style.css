@@ -389,6 +389,12 @@ select:focus, input[type="text"]:focus { border-color: var(--neon-cyan); box-sha
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.room-row .room-stats {
+  font-size: 12px;
+  color: #8fd8ff;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
 .room-row .room-ready {
   font-size: 12px;
   color: #4CAF50;

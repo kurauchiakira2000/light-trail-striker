@@ -456,6 +456,56 @@ countGroup('RU-14 経路表示', function () {
 });
 
 // ============================================================
+// RU-15 戦績表示(statsText)
+// ============================================================
+countGroup('RU-15 戦績表示(statsText)', function () {
+  // 指定あり: statsTexts の同じ添字の文字列が行に入る（slots と同じ並び）
+  var slots = [
+    { name: 'ホスト', kind: 'host', control: 'arrows', colorIdx: 0, ready: true },
+    { name: 'ゲストA', kind: 'guest', control: 'arrows', colorIdx: 1, ready: false },
+    { name: 'ゲストB', kind: 'guest', control: 'arrows', colorIdx: 2, ready: true },
+    { name: 'CPU-1', kind: 'cpu', control: 'cpu', colorIdx: 3, ready: false }
+  ];
+  var v = LTS.roomui.buildView(baseInput({ slots: slots, statsTexts: ['3戦2勝', '', '—', '9戦0勝'] }));
+  check(v.rows[0].statsText === '3戦2勝', 'RU-15a 行0 statsText=3戦2勝（実際=' + JSON.stringify(v.rows[0].statsText) + '）');
+  check(v.rows[1].statsText === '', 'RU-15a 行1 statsText=空（実際=' + JSON.stringify(v.rows[1].statsText) + '）');
+  check(v.rows[2].statsText === '—', 'RU-15a 行2 statsText=—（実際=' + JSON.stringify(v.rows[2].statsText) + '）');
+  check(v.rows[3].statsText === '9戦0勝', 'RU-15a 行3 statsText=9戦0勝（実際=' + JSON.stringify(v.rows[3].statsText) + '）');
+
+  // 未指定: すべて ''
+  var vNo = LTS.roomui.buildView(baseInput({ slots: slots }));
+  var i = 0;
+  while (i < 4) {
+    check(vNo.rows[i].statsText === '', 'RU-15b statsTexts 未指定 行' + i + ' は空（実際=' + JSON.stringify(vNo.rows[i].statsText) + '）');
+    i++;
+  }
+
+  // 配列が短い: 範囲外の添字は ''
+  var vShort = LTS.roomui.buildView(baseInput({ slots: slots, statsTexts: ['1戦1勝'] }));
+  check(vShort.rows[0].statsText === '1戦1勝', 'RU-15c 短い配列 行0 は指定どおり（実際=' + JSON.stringify(vShort.rows[0].statsText) + '）');
+  check(vShort.rows[1].statsText === '', 'RU-15c 短い配列 行1 は空（実際=' + JSON.stringify(vShort.rows[1].statsText) + '）');
+  check(vShort.rows[2].statsText === '', 'RU-15c 短い配列 行2 は空（実際=' + JSON.stringify(vShort.rows[2].statsText) + '）');
+  check(vShort.rows[3].statsText === '', 'RU-15c 短い配列 行3 は空（実際=' + JSON.stringify(vShort.rows[3].statsText) + '）');
+
+  // 文字列でない要素: ''
+  var vBad = LTS.roomui.buildView(baseInput({ slots: slots, statsTexts: [null, 12, { a: 1 }, undefined] }));
+  i = 0;
+  while (i < 4) {
+    check(vBad.rows[i].statsText === '', 'RU-15d 文字列でない要素 行' + i + ' は空（実際=' + JSON.stringify(vBad.rows[i].statsText) + '）');
+    i++;
+  }
+
+  // 入力が変わらない（deep freeze でも例外なし、statsTexts も不変）
+  var input = baseInput({ slots: slots, statsTexts: ['3戦2勝', '', '—', '9戦0勝'] });
+  deepFreeze(input);
+  var ex = null;
+  try { LTS.roomui.buildView(input); } catch (e) { ex = e; }
+  check(ex === null, 'RU-15e deep freeze 入力でも例外なし（実際=' + (ex ? String(ex) : 'なし') + '）');
+  check(input.statsTexts.length === 4 && input.statsTexts[0] === '3戦2勝' && input.statsTexts[3] === '9戦0勝',
+    'RU-15e 入力 statsTexts 不変（実際=' + JSON.stringify(input.statsTexts) + '）');
+});
+
+// ============================================================
 // サマリー
 // ============================================================
 console.log('検証項目数=' + checked + ' 違反=' + violations);

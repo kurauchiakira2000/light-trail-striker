@@ -255,6 +255,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     swapped: boolean;                     // 色を強制変更された(ゲスト)
     busy: boolean;                        // 準備確認中・試合中(操作を止める)
     readyRemainingSec: number | null;     // 準備確認の残り秒(なければ null)
+    statsTexts?: string[];                // 段階7-B6c: slots と同じ並びの戦績の文言（未指定・範囲外・文字列以外は ''）
   }
   interface RoomViewRow {
     slotIndex: number; label: string; name: string; colorHex: string;
@@ -262,6 +263,7 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     pingBars: 0 | 1 | 2 | 3 | 4 | null;   // null = 「—」表示(ホスト行)
     pingText: string;                     // 例 '—' または describePing の label
     routeText: string;                    // ゲスト行の経路表示（'直接' / '中継' / '—' / ''）。host・cpu 行は ''
+    statsText: string;                    // 段階7-B6c: 行に出す戦績の文言（'' なら表示しない）
     showKick: boolean;
   }
   interface RoomView {
