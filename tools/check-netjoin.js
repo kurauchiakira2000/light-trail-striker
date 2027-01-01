@@ -1118,12 +1118,20 @@ countGroup('N-6 promote', function () {
   env.join.destroy();
   check(env.join.promote(2) === false, 'N-6 destroy 後 promote===false');
 
-  // promote 時の名前重複：ゲスト形式は振り直し、通常名は false で held のまま
+  // promote 時の名前重複：ゲスト形式は振り直し、通常名は拒否して要求を取り消す（段階7-B7）
   var env2 = newEnv({
     maxGuests: 5,
     holdWhen: function () { return true; },
     usedNames: function () { return ['ゲスト1', 'Taro']; }
   });
+  var rejects = [];
+  var origSend2 = env2.hostT.send;
+  env2.hostT.send = function (peerId, msg) {
+    if (msg && msg.type === 'reject') {
+      rejects.push({ peerId: peerId, reason: msg.reason });
+    }
+    origSend2.call(env2.hostT, peerId, msg);
+  };
   var h1 = connectGuest(env2, '1.0.0', 'ゲスト1');
   var h2 = connectGuest(env2, '1.0.0', 'Taro');
   step(env2, 1);
@@ -1132,10 +1140,18 @@ countGroup('N-6 promote', function () {
   var acc2 = env2.join.accepted();
   check(acc2.length === 1 && acc2[0].name === 'ゲスト2', 'N-6 promote 後 name=ゲスト2 (実際=' + JSON.stringify(acc2[0]) + ')');
   check(acc2.length > 0, 'N-6 空振り防止(acc2)');
-  check(env2.join.promote(2) === false, 'N-6 通常名 promote(2)===false held のまま');
+  check(env2.join.promote(2) === false, 'N-6 通常名 promote(2)===false');
   var pl2 = env2.join.pendingList();
-  check(pl2.length === 1 && pl2[0].peerId === 2, 'N-6 held のまま pendingList に残る (実際=' + JSON.stringify(pl2) + ')');
-  check(pl2.length > 0, 'N-6 空振り防止(pl2)');
+  check(pl2.length === 0, 'N-6 重複名は保留から消える (実際=' + JSON.stringify(pl2) + ')');
+  check(rejects.length === 1, 'N-6 reject が1回送られる (実際=' + rejects.length + '件)');
+  check(rejects.length > 0, 'N-6 空振り防止(rejects)');
+  check(rejects.length > 0 && rejects[0].peerId === 2 && rejects[0].reason === 'duplicate', 'N-6 reject={peerId:2,reason:duplicate} (実際=' + JSON.stringify(rejects[0]) + ')');
+  check(env2.join.stats().rejectedDuplicate === 1, 'N-6 stats().rejectedDuplicate===1 (実際=' + env2.join.stats().rejectedDuplicate + ')');
+  // 猶予（JOIN_REJECT_LINGER_MS=1000ms）後に接続が閉じる
+  step(env2, 15);
+  check(env2.ml.clientEnd(h2.index).isClosed() === false, 'N-6 猶予未満(495ms)では接続が閉じていない');
+  step(env2, 16);
+  check(env2.ml.clientEnd(h2.index).isClosed() === true, 'N-6 猶予後(1023ms)に接続が閉じる');
 });
 
 // ============================================================

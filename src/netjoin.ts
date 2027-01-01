@@ -338,7 +338,20 @@ LTS.netjoin = (function () {
         if (typeof opts.usedNames === 'function' && typeof LTS.netutil === 'object' && LTS.netutil !== null && typeof LTS.netutil.resolveGuestName === 'function') {
           var resolved = LTS.netutil.resolveGuestName(rec.name, opts.usedNames());
           if (!resolved.ok) {
-            // duplicate（または不正）→ held のまま、失敗
+            if (resolved.reason === 'duplicate') {
+              // 段階7-B7: 「ゲストN」形式でない重複名は拒否して要求を取り消す（保留からも外す）
+              reject(peerId, rec, 'duplicate');
+              var hi = 0;
+              while (hi < heldOrder.length) {
+                if (heldOrder[hi] === peerId) {
+                  heldOrder.splice(hi, 1);
+                  break;
+                }
+                hi = hi + 1;
+              }
+              return false;
+            }
+            // 不正（通常到達しない）→ held のまま、失敗
             return false;
           }
           if (resolved.changed) {

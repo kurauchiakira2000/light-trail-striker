@@ -5706,6 +5706,95 @@ countGroup('GL7-15 ゲストが送った ready の直接観測', function () {
 });
 
 // ============================================================
+// GL7-16 reject（段階7-B7）：保留中に reject を受けると failed/duplicate、保留中でなければ無視
+// ホスト→ゲストの reject は、ゲスト側の FakeDC に直接届ける（保留・非保留の両方を同じ方法で作る）。
+// ============================================================
+countGroup('GL7-16 保留中の reject', function () {
+  // ----- (a) 保留中に reject duplicate を受ける → status=failed、error=duplicate -----
+  (function () {
+    var clk = { v: 250016 };
+    var hostLobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      pendingMode: true,
+      now: function () { return clk.v; },
+      random: function () { return 0.12; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var roomId = hostLobby.state().roomId;
+    check(roomId !== null, 'GL7-16a host roomId 非 null');
+    var gl0 = createGuestLobby(roomId, clk, 'Taro');
+    waitUntilWaiting(hostLobby, gl0.lobby, clk, 200);
+    check(gl0.lobby.state().status === 'waiting', 'GL7-16a g0 waiting');
+    check(hostLobby.confirm() === true, 'GL7-16a confirm 成功');
+
+    var gl1 = createGuestLobby(roomId, clk, 'Taro');
+    var g1PeerIdx = net.instances.length - 1;
+    var pending = false;
+    var i = 0;
+    while (i < 200 && !pending) {
+      stepBoth(hostLobby, [gl0.lobby, gl1.lobby], clk);
+      pump();
+      if (gl1.lobby.state().pendingJoin === true) { pending = true; }
+      i = i + 1;
+    }
+    check(pending, 'GL7-16a g1 pendingJoin=true (実際=' + String(gl1.lobby.state().pendingJoin) + ')');
+    check(gl1.lobby.state().status === 'waiting', 'GL7-16a 保留中も status=waiting (実際=' + gl1.lobby.state().status + ')');
+
+    var g1dc = net.instances[g1PeerIdx] && net.instances[g1PeerIdx].conns[0];
+    check(g1dc !== undefined, 'GL7-16a g1 の接続を取得');
+    if (g1dc !== undefined) {
+      g1dc._deliverData(JSON.stringify({ type: 'reject', reason: 'duplicate' }));
+    }
+    pump();
+    var s = gl1.lobby.state();
+    check(s.status === 'failed', 'GL7-16a status=failed (実際=' + s.status + ')');
+    check(s.error === 'duplicate', 'GL7-16a error=duplicate (実際=' + String(s.error) + ')');
+    check(s.pendingJoin === false, 'GL7-16a pendingJoin=false (実際=' + String(s.pendingJoin) + ')');
+
+    hostLobby.destroy();
+    gl0.lobby.destroy();
+    gl1.lobby.destroy();
+  })();
+
+  // ----- (b) 保留中でなければ reject は無視される（status/error/onChange が変わらない） -----
+  (function () {
+    var clk = { v: 250017 };
+    var hostLobby = LTS.netlobby.createHostLobby({
+      maxGuests: 2,
+      now: function () { return clk.v; },
+      random: function () { return 0.24; },
+      Peer: FakePeer,
+      onChange: function () {}
+    });
+    pump(); pump();
+    var roomId = hostLobby.state().roomId;
+    check(roomId !== null, 'GL7-16b host roomId 非 null');
+    var gl = createGuestLobby(roomId, clk, 'g0');
+    var gPeerIdx = net.instances.length - 1;
+    waitUntilWaiting(hostLobby, gl.lobby, clk, 200);
+    check(gl.lobby.state().status === 'waiting', 'GL7-16b g0 waiting');
+    check(gl.lobby.state().pendingJoin === false, 'GL7-16b pendingJoin=false (実際=' + String(gl.lobby.state().pendingJoin) + ')');
+
+    var changesBefore = gl.results.length;
+    var dc = net.instances[gPeerIdx] && net.instances[gPeerIdx].conns[0];
+    check(dc !== undefined, 'GL7-16b 接続を取得');
+    if (dc !== undefined) {
+      dc._deliverData(JSON.stringify({ type: 'reject', reason: 'duplicate' }));
+    }
+    pump();
+    var s = gl.lobby.state();
+    check(s.status === 'waiting', 'GL7-16b 非保留は status=waiting のまま (実際=' + s.status + ')');
+    check(s.error === null, 'GL7-16b 非保留は error=null のまま (実際=' + String(s.error) + ')');
+    check(gl.results.length === changesBefore, 'GL7-16b 非保留は onChange 呼ばれない (前=' + changesBefore + ' 後=' + gl.results.length + ')');
+
+    hostLobby.destroy();
+    gl.lobby.destroy();
+  })();
+});
+
+// ============================================================
 // GL-route 経路（段階7-1b）
 // ============================================================
 countGroup('GL-route 経路（段階7-1b）', function () {

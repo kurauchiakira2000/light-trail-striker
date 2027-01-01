@@ -8269,16 +8269,17 @@ countGroup('PP-2 満席: 保留ゲスト1人を加えたら定員まで', functi
   pump();
 });
 
-countGroup('PP-3 失敗は飛ばす: 重複名の保留は残り、次の保留が加わる', function () {
+countGroup('PP-3 失敗は飛ばす: 重複名の保留は拒否され、次の保留が加わる', function () {
   var clk = { v: 250000 };
   LTS.rng.setSource(mulberry32(23));
+  var changeCount = 0;
   var lobby = LTS.netlobby.createHostLobby({
     maxGuests: 3,
     now: function () { return clk.v; },
     random: function () { return 0; },
     pendingMode: true,
     Peer: FakePeer,
-    onChange: function () {}
+    onChange: function () { changeCount = changeCount + 1; }
   });
   pump(); pump();
   var g0 = rawGuest(lobby.state().roomId, clk, 'Taro');
@@ -8292,14 +8293,29 @@ countGroup('PP-3 失敗は飛ばす: 重複名の保留は残り、次の保留�
   check(lobby.pendingList().length === 2, 'PP-3 pendingList 2件 (実際=' + lobby.pendingList().length + ')');
   check(lobby.pendingList()[0].name === 'Taro' && lobby.pendingList()[1].name === 'Hanako', 'PP-3 pendingList 到着順 Taro,Hanako');
 
+  var ccBefore = changeCount;
+  var g0RoomBefore = roomCountOf(g0);
   lobby.unconfirm();
   pump(); lobby.tick(); pump();
 
   var names = lobby.state().guests.map(function (g) { return g.name; });
   check(JSON.stringify(names) === JSON.stringify(['Taro', 'Hanako']), 'PP-3 unconfirm 後 guests=Taro,Hanako (実際=' + JSON.stringify(names) + ')');
-  check(lobby.pendingList().length === 1, 'PP-3 pendingList 1件 (実際=' + lobby.pendingList().length + ')');
-  check(lobby.pendingList()[0].name === 'Taro', 'PP-3 pendingList[0].name===Taro');
+  check(lobby.pendingList().length === 0, 'PP-3 pendingList 空 (実際=' + lobby.pendingList().length + '件)');
   check(lobby.roomState().confirmed === false, 'PP-3 confirmed===false');
+  check(changeCount > ccBefore, 'PP-3 onChange が呼ばれる (実際=' + (changeCount - ccBefore) + '回)');
+  check(roomCountOf(g0) > g0RoomBefore, 'PP-3 他のゲストへ room が送られる (前=' + g0RoomBefore + ' 後=' + roomCountOf(g0) + ')');
+  var p1Rejects = 0;
+  var p1Reason = null;
+  var ri = 0;
+  while (ri < p1.received.length) {
+    if (p1.received[ri] && p1.received[ri].type === 'reject') {
+      p1Rejects = p1Rejects + 1;
+      p1Reason = p1.received[ri].reason;
+    }
+    ri = ri + 1;
+  }
+  check(p1Rejects === 1, 'PP-3 重複名の保留ゲストへ reject 1通 (実際=' + p1Rejects + '通)');
+  check(p1Reason === 'duplicate', 'PP-3 reject reason=duplicate (実際=' + String(p1Reason) + ')');
 
   try { g0.conn.close(); } catch (e) {}
   try { p1.conn.close(); } catch (e) {}
@@ -8566,6 +8582,61 @@ countGroup('PP-8 pendingMode:false: 保留は発生せず従来どおり', funct
   check(lobby.pendingList().length === 0, 'PP-8 pendingList 0 (g1受理後)');
 
   try { g1.conn.close(); } catch (e) {}
+  pump();
+  lobby.tick();
+  pump();
+  lobby.destroy();
+  pump();
+});
+
+// ============================================================
+// PP-9 確定解除で重複名の保留ゲストだけが拒否されるときも、通知と room 再送が行われる（段階7-B7）
+// ============================================================
+countGroup('PP-9 重複名の保留だけが拒否される場合も onChange と room 再送', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(30));
+  var changeCount = 0;
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: 3,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    pendingMode: true,
+    Peer: FakePeer,
+    onChange: function () { changeCount = changeCount + 1; }
+  });
+  pump(); pump();
+  var g0 = rawGuest(lobby.state().roomId, clk, 'Taro');
+  waitRoom(lobby, g0, clk, 200);
+  check(lobby.state().guests.length === 1, 'PP-9 g0 受理 guests 1件');
+  check(lobby.confirm() === true, 'PP-9 confirm 成功');
+
+  var p1 = rawHelloGuest(lobby.state().roomId, clk, 'Taro');  // 重複名の保留だけ
+  waitPending(lobby, clk, 1);
+  check(lobby.pendingList().length === 1, 'PP-9 pendingList 1件 (実際=' + lobby.pendingList().length + '件)');
+
+  var ccBefore = changeCount;
+  var g0RoomBefore = roomCountOf(g0);
+  lobby.unconfirm();
+  pump(); lobby.tick(); pump();
+
+  check(lobby.pendingList().length === 0, 'PP-9 pendingList 空 (実際=' + lobby.pendingList().length + '件)');
+  check(lobby.state().guests.length === 1, 'PP-9 guests は g0 のみ (実際=' + lobby.state().guests.length + '件)');
+  check(lobby.roomState().confirmed === false, 'PP-9 confirmed===false');
+  // unconfirm の 1 回 + 保留が減った通知の 1 回
+  check(changeCount === ccBefore + 2, 'PP-9 onChange が 2 回 (実際=' + (changeCount - ccBefore) + '回)');
+  check(roomCountOf(g0) === g0RoomBefore + 2, 'PP-9 g0 へ room が 2 回送られる (前=' + g0RoomBefore + ' 後=' + roomCountOf(g0) + ')');
+  var g0room = lastRoomOf(g0);
+  check(g0room !== null && g0room.pending.length === 0, 'PP-9 最後の room の pending が空 (実際=' + JSON.stringify(g0room !== null ? g0room.pending : null) + ')');
+  var p1Rejects = 0;
+  var ri = 0;
+  while (ri < p1.received.length) {
+    if (p1.received[ri] && p1.received[ri].type === 'reject') { p1Rejects = p1Rejects + 1; }
+    ri = ri + 1;
+  }
+  check(p1Rejects === 1, 'PP-9 重複名の保留ゲストへ reject 1通 (実際=' + p1Rejects + '通)');
+
+  try { g0.conn.close(); } catch (e) {}
+  try { p1.conn.close(); } catch (e) {}
   pump();
   lobby.tick();
   pump();

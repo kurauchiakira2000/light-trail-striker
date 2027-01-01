@@ -633,6 +633,7 @@ LTS.netlobby = (function () {
         // join.pendingList() のコピーを取ってから順に join.promote(peerId) を try/catch で呼び、
         // 1件以上成功したら error=null, refreshState(), emitChange() を行う
         //（sendRooms は onAccept 内で呼ばれるため重ねない）。
+        // 段階7-B7: 拒否（重複名）で保留が減った場合は、成功が無くても refreshState(), emitChange(), sendRooms() を行う。
         function promotePending() {
             if (!pendingMode) {
                 return;
@@ -656,6 +657,7 @@ LTS.netlobby = (function () {
                 ids.push(pends[i].peerId);
                 i = i + 1;
             }
+            var pendingBefore = ids.length;
             var success = false;
             var k = 0;
             while (k < ids.length) {
@@ -667,10 +669,22 @@ LTS.netlobby = (function () {
                 catch (e) { }
                 k = k + 1;
             }
+            // 段階7-B7: 重複名の保留ゲストは promote で拒否され、保留から外れる
+            var pendingReduced = join.pendingList().length < pendingBefore;
             if (success) {
                 error = null;
                 refreshState();
                 emitChange();
+                // 段階7-B7: 同じ呼び出しで拒否も起きた場合に備え、最新の保留一覧で room を再送する（変化がなければ sendRooms 内で抑制される）
+                if (pendingReduced) {
+                    sendRooms();
+                }
+            }
+            else if (pendingReduced) {
+                // 段階7-B7: 拒否で保留が減った場合も refreshState / emitChange / sendRooms を行う
+                refreshState();
+                emitChange();
+                sendRooms();
             }
         }
         // 5-11g-2: ゲスト全員が控室にいるか。guests が 1 人以上で、全員の peerId について
@@ -2595,6 +2609,12 @@ LTS.netlobby = (function () {
                         // 接続は閉じない（ホストが約1秒後に閉じる）。error は上書きしない。
                         refreshState();
                         emitChange();
+                    }
+                    else if (msg.type === 'reject') {
+                        // 段階7-B7: 保留中の参加要求が拒否された（重複名など）。保留中でなければ無視する。
+                        if (pendingJoin === true) {
+                            setFailed(msg.reason);
+                        }
                     }
                 }
             });

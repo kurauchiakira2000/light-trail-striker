@@ -707,6 +707,8 @@ LTS.ui = (function () {
       case 'version': return 'ゲームのバージョンが違います';
       case 'full': return '部屋が満席です';
       case 'started': return 'すでに試合が始まっています';
+      // 段階7-B7: 保留中の参加要求が重複名で拒否されたとき
+      case 'duplicate': return '同じ名前のユーザーが既に参加しています。';
       case 'closed': return '部屋は閉じています';
       case 'peer-unavailable': return '部屋が見つかりません。コードを確認してください';
       // 段階7-3c: 接続失敗系はすべて「接続できません」（host-lost は参加成立後の切断なので除く）

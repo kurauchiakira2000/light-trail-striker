@@ -1577,6 +1577,23 @@ function makeHandSync(env) {
     }
     ok(gChecks > 0, '(G) roomKick グループで check が呼ばれた (count=' + gChecks + ')');
   }
+  // ---- (I) reject ロビーメッセージ（段階7-B7）：welcome の後に届く reject が onLobbyMessage に1回届く ----
+  {
+    var iChecks = 0;
+    function iCheck(cond, msg) { check(cond, msg); iChecks++; }
+    var iReceived = [];
+    var envI = makeFClient(function (msg) { iReceived.push(msg); });
+    envI.hub.host.send(envI.conn.peerId, { type: 'welcome', pending: true, name: 'g1' });
+    envI.hub.pump();
+    iCheck(iReceived.length === 0, '(I-1) welcome は onLobbyMessage に届かない (実際=' + JSON.stringify(iReceived) + ')');
+    envI.hub.host.send(envI.conn.peerId, { type: 'reject', reason: 'duplicate' });
+    envI.hub.pump();
+    iCheck(iReceived.length === 1, '(I-1) welcome 後の reject が1回届く (実際=' + JSON.stringify(iReceived) + ')');
+    iCheck(iReceived.length > 0 && deepEqual(iReceived[0], { type: 'reject', reason: 'duplicate' }), '(I-1) reject の内容 (実際=' + JSON.stringify(iReceived[0]) + ')');
+    iCheck(envI.client.rejectedMsgs === 0, '(I-1) rejectedMsgs===0 (実際=' + envI.client.rejectedMsgs + ')');
+    iCheck(envI.client.linkState === 'ok', '(I-1) linkState=ok (実際=' + envI.client.linkState + ')');
+    ok(iChecks > 0, '(I) reject グループで check が呼ばれた (count=' + iChecks + ')');
+  }
 }
 // ---- (H) syncOk タイミング（段階7-2a：SYNC_ACK_FRAME 対応）----
 {

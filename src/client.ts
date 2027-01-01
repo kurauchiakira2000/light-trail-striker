@@ -196,7 +196,7 @@ LTS.client = (function () {
         }
 
       // ロビーメッセージ（startNotice / roster / room / readyCheck）：init 前でも届き、リンク状態や時刻には触らない
-      if (msg.type === 'startNotice' || msg.type === 'roster' || msg.type === 'room' || msg.type === 'readyCheck' || msg.type === 'roomKick') {
+      if (msg.type === 'startNotice' || msg.type === 'roster' || msg.type === 'room' || msg.type === 'readyCheck' || msg.type === 'roomKick' || msg.type === 'reject') {
         if (opts.onLobbyMessage) {
           try {
             if (msg.type === 'roster') {
@@ -236,6 +236,9 @@ LTS.client = (function () {
               opts.onLobbyMessage(roomOut);
             } else if (msg.type === 'readyCheck') {
               opts.onLobbyMessage({ type: 'readyCheck', matchId: msg.matchId });
+            } else if (msg.type === 'reject') {
+              // 段階7-B7: welcome の後に届く reject（保留ゲストの重複名など）を onLobbyMessage に渡す
+              opts.onLobbyMessage({ type: 'reject', reason: msg.reason });
             } else {
               opts.onLobbyMessage(msg.type === 'roomKick' ? { type: 'roomKick' } : msg);
             }

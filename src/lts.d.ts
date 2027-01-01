@@ -304,13 +304,14 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     | { type: 'room'; confirmed: boolean; you: number; slots: RoomSlot[]; pending: RoomPending[]; swapped?: boolean }
     | { type: 'roomKick' };  // ホストがゲストを部屋から外すときに送る(ホスト→ゲスト)
 
-  // ロビーメッセージ（startNotice / roster / room / readyCheck / roomKick）。onLobbyMessage の引数型（段階6-3）。
+  // ロビーメッセージ（startNotice / roster / room / readyCheck / roomKick / reject）。onLobbyMessage の引数型（段階6-3、段階7-B7 で reject を追加）。
   type LobbyMessage =
     | { type: 'startNotice'; sec: number }
     | { type: 'roster'; names: string[] }
     | { type: 'room'; confirmed: boolean; you: number; slots: RoomSlot[]; pending: RoomPending[]; swapped?: boolean }
     | { type: 'readyCheck'; matchId: string }
-    | { type: 'roomKick' };
+    | { type: 'roomKick' }
+    | { type: 'reject'; reason: JoinRejectReason };
 
   // audio.js: Web Audio API によるサウンド生成
   interface Audio {
