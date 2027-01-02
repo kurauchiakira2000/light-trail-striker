@@ -8,7 +8,7 @@
     "strict": true,
     "noEmitOnError": false,
     "sourceMap": true,
-    "skipLibCheck": true,
+    "skipLibCheck": false,
     "newLine": "lf",
     "moduleDetection": "legacy",
     "noImplicitReturns": true,
