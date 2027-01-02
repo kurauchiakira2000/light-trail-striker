@@ -1527,6 +1527,9 @@ LTS.main = (function () {
       }
     }
     LTS.ui.setJoined(names);
+    // 段階7-B8c: 参加が6人の場合はホストになれない(仕様7.1)。オフラインは無効のまま。
+    var hostBtn = document.getElementById('onlineHostBtn') as HTMLButtonElement | null;
+    if (hostBtn) hostBtn.disabled = usersMode === 'offline' || names.length >= C.ROOM_MAX_PLAYERS;
     LTS.ui.showLobby();
     refreshStats();  // 段階7-B6b: 控室を表示したので戦績を取り直す
   }
