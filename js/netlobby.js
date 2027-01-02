@@ -54,7 +54,8 @@ LTS.netlobby = (function () {
         var confirmed = false; // 部屋確定フラグ（返却時の room.confirmed に反映）
         // 段階6-4c: 部屋設定（色・control）が launch に反映済みか。confirm() または handleRoomSet で変更ありで true、destroy で false
         var roomApplied = false;
-        // 段階6-10d: ホスト自身の操作タイプ/colorIdx（部屋画面からの変更）。null なら未設定（getHostSlots の値を使う）。returnToRoom では維持、destroy でクリア。
+        // 段階6-10d / 段階7-B8a: ホスト自身の操作タイプ/colorIdx（部屋画面からの変更）をホスト行の添字ごとに持つ。
+        // null なら未設定（getHostSlots の値を使う）。添字 i が未設定なら i 行目は未設定。returnToRoom では維持、destroy でクリア。
         var hostOwn = null;
         var guestSlot = {}; // ゲスト peerId ごとの control/colorIdx/ready
         var roomLastKey = {}; // ゲストごとに最後に送った room のキー(JSON.stringify)
@@ -771,14 +772,52 @@ LTS.netlobby = (function () {
             return 'ホスト';
         }
         // 5-11d-2: 名簿の作成。ホストが先頭、ゲストは参加順。
+        // 段階7-B8a: 先頭にはホストの全行(hostRows)の名前を並べる（1行の場合は従来と同じ結果になる）。
         function makeRoster() {
-            var names = [hostDisplayName()];
+            var names = [];
+            var rows = hostRows();
+            var i = 0;
+            while (i < rows.length) {
+                names.push(rows[i].name);
+                i = i + 1;
+            }
             var g = 0;
             while (g < guests.length) {
                 names.push(guests[g].name);
                 g = g + 1;
             }
             return names;
+        }
+        // 段階7-B8a: ホスト行の添字 slotIndex の上書き(hostOwn)を取り出す。未設定なら null。
+        function hostOwnAt(slotIndex) {
+            if (hostOwn === null) {
+                return null;
+            }
+            var e = hostOwn[slotIndex];
+            return (e !== undefined && e !== null) ? e : null;
+        }
+        // 段階7-B8a: ホスト行の添字 slotIndex の上書きオブジェクトを用意して返す（無ければ作る）。
+        function ensureHostOwn(slotIndex) {
+            if (hostOwn === null) {
+                hostOwn = [];
+            }
+            var e = hostOwn[slotIndex];
+            if (e === undefined || e === null) {
+                e = {};
+                hostOwn[slotIndex] = e;
+            }
+            return e;
+        }
+        // 段階7-B8a: 色の入れ替え後、全ホスト行(0〜hostCount-1)の色を hostOwn に保存する。
+        // control は壊さない。colors は swapColor の結果（全スロットで重複しない色配列）。
+        function saveHostColors(colors, hostCount) {
+            var i = 0;
+            while (i < hostCount) {
+                if (typeof colors[i] === 'number') {
+                    ensureHostOwn(i).colorIdx = colors[i];
+                }
+                i = i + 1;
+            }
         }
         // 段階6-4a: ホストのローカルプレイヤー行を作成する。
         // getHostSlots を try/catch で呼び、例外・非配列・空配列は既定の 1 行とする。
@@ -841,14 +880,21 @@ LTS.netlobby = (function () {
             if (rows.length === 0) {
                 rows.push({ name: hostDisplayName(), control: 'arrows', colorIdx: 0 });
             }
-            // 段階6-10d: hostOwn があればホスト行の control/colorIdx を上書きする。
+            // 段階6-10d / 段階7-B8a: hostOwn があればホスト行の control/colorIdx を添字ごとに上書きする。
             // colorIdx の重複補正は roomSlots の既存処理に任せる（ここで dedup しない）。
             if (hostOwn !== null) {
-                if (typeof hostOwn.control === 'string') {
-                    rows[0].control = hostOwn.control;
-                }
-                if (typeof hostOwn.colorIdx === 'number' && Number.isInteger(hostOwn.colorIdx) && hostOwn.colorIdx >= 0 && hostOwn.colorIdx < C.ROOM_COLOR_COUNT) {
-                    rows[0].colorIdx = hostOwn.colorIdx;
+                var hi = 0;
+                while (hi < rows.length && hi < hostOwn.length) {
+                    var own = hostOwn[hi];
+                    if (own !== undefined && own !== null) {
+                        if (typeof own.control === 'string') {
+                            rows[hi].control = own.control;
+                        }
+                        if (typeof own.colorIdx === 'number' && Number.isInteger(own.colorIdx) && own.colorIdx >= 0 && own.colorIdx < C.ROOM_COLOR_COUNT) {
+                            rows[hi].colorIdx = own.colorIdx;
+                        }
+                    }
+                    hi = hi + 1;
                 }
             }
             return rows;
@@ -998,20 +1044,9 @@ LTS.netlobby = (function () {
                             gg = gg + 1;
                         }
                         changed = true;
-                        // ホスト行が1行(hostCount===1)のとき、ホスト色 result.colors[0] を hostOwn.colorIdx に保存する。
-                        // hostOwn が null なら { colorIdx: result.colors[0] } を作る（既存の control は壊さない）。
-                        // hostCount が2以上のときは hostOwn を更新しない（// TODO: 複数ホスト行は段階7以降）。
-                        if (hostCount === 1) {
-                            if (hostOwn === null) {
-                                hostOwn = { colorIdx: result.colors[0] };
-                            }
-                            else {
-                                hostOwn.colorIdx = result.colors[0];
-                            }
-                        }
-                        else {
-                            // TODO: 複数ホスト行は段階7以降（hostOwn はここでは更新しない）
-                        }
+                        // 段階7-B8a: 全ホスト行(0〜hostCount-1)の色を hostOwn に保存する（複数ホスト行にも対応）。
+                        // 保存する色は swapColor の結果で、全スロットで重複しない（結果の colors をそのまま使う）。
+                        saveHostColors(result.colors, hostCount);
                         // result.swappedSlot が 0 以上 hostCount 未満(交換相手がホスト行)なら hostSwapped = true。
                         // hostCount 以上(ゲスト行)なら従来どおり swappedPeers。-1 なら通知なし。
                         if (typeof result.swappedSlot === 'number' && result.swappedSlot >= 0 && result.swappedSlot < hostCount) {
@@ -1034,14 +1069,16 @@ LTS.netlobby = (function () {
                 emitChange();
             }
         }
-        // 段階6-10d: ホスト自身の control/colorIdx を部屋画面から変更する。
+        // 段階6-10d / 段階7-B8a: ホスト自身の control/colorIdx を部屋画面から変更する（ホスト行の添字ごと）。
+        // slotIndex は省略時 0。整数でない、または 0〜L-1(L=hostRows().length) の外なら false で何も変えない。
         // 以下のいずれかに該当すると何も変えずに false を返す：
-        //  destroyed / status!=='open' / 準備確認中(readySettings!==null) / msg が object でない / control・colorIdx とも無い。
+        //  destroyed / status!=='open' / 準備確認中(readySettings!==null) / msg が object でない / control・colorIdx とも無い /
+        //  control が 'cpu' 以外で他のホスト行と同じ。
         // control は isValidControl が真のとき採用（'cpu' も含む）。colorIdx は 0 以上 ROOM_COLOR_COUNT 未満の整数のみ採用。
-        // colorIdx 採用時は roomSlots() の現在の色配列に swapColor(colors, 0, wanted) を適用し、変化があれば guestSlot の色を書き戻し、
-        // 交換相手がゲストなら swappedPeers に入れる。ホスト自身の色は hostOwn.colorIdx に保存する。
+        // colorIdx 採用時は roomSlots() の現在の色配列に swapColor(colors, slotIndex, wanted) を適用し、変化があれば guestSlot の色を書き戻し、
+        // 交換相手がゲストなら swappedPeers に入れる。色の入れ替え後は全ホスト行の色を hostOwn に保存する。
         // 何か変わったときだけ roomApplied = true として sendRooms()/refreshState()/emitChange() し、変わらなければ true を返して何もしない。
-        function setHostOwn(msg) {
+        function setHostOwn(msg, slotIndex) {
             if (destroyed) {
                 return false;
             }
@@ -1052,6 +1089,15 @@ LTS.netlobby = (function () {
                 return false;
             } // 準備確認中
             if (msg === null || typeof msg !== 'object') {
+                return false;
+            }
+            // 段階7-B8a: 対象のホスト行の添字（省略時は 0）。整数でなければ false、0〜L-1 の外なら false
+            var target = (slotIndex === undefined) ? 0 : slotIndex;
+            if (typeof target !== 'number' || Number.isInteger(target) === false) {
+                return false;
+            }
+            var hostLen = hostRows().length;
+            if (target < 0 || target >= hostLen) {
                 return false;
             }
             // まず両方を検証し、不正なら何も変えずに false を返す
@@ -1072,30 +1118,39 @@ LTS.netlobby = (function () {
                 if (LTS.netutil.isValidControl(msg.control, allowedIds) === false) {
                     return false;
                 }
+                // 段階7-B8a: 'cpu' 以外の control が他のホスト行と同じなら false で何も変えない（'cpu' は複数行に置ける）
+                if (msg.control !== 'cpu') {
+                    var checkRows = hostRows();
+                    var cr = 0;
+                    while (cr < checkRows.length) {
+                        if (cr !== target && checkRows[cr].control === msg.control) {
+                            return false;
+                        }
+                        cr = cr + 1;
+                    }
+                }
             }
             if (typeof msg.colorIdx !== 'undefined') {
                 if (Number.isInteger(msg.colorIdx) === false || msg.colorIdx < 0 || msg.colorIdx >= C.ROOM_COLOR_COUNT) {
                     return false;
                 }
             }
-            // 採用：何か変わったか（hostOwn が null なら新規設定として扱う）
+            // 採用：何か変わったか（対象行の hostOwn が未設定なら新規設定として扱う）
+            var ownBefore = hostOwnAt(target);
             var changed = false;
-            if (typeof msg.control !== 'undefined' && (hostOwn === null || hostOwn.control !== msg.control)) {
+            if (typeof msg.control !== 'undefined' && (ownBefore === null || ownBefore.control !== msg.control)) {
                 changed = true;
             }
-            if (typeof msg.colorIdx !== 'undefined' && (hostOwn === null || hostOwn.colorIdx !== msg.colorIdx)) {
+            if (typeof msg.colorIdx !== 'undefined' && (ownBefore === null || ownBefore.colorIdx !== msg.colorIdx)) {
                 changed = true;
             }
             if (!changed) {
                 return true;
             } // 同値の再設定：何も送らない
-            if (hostOwn === null) {
-                hostOwn = {};
-            }
             if (typeof msg.control !== 'undefined') {
-                hostOwn.control = msg.control;
+                ensureHostOwn(target).control = msg.control;
             }
-            // colorIdx：hostOwn を更新するより前に roomSlots() の現在の色配列で swap する（rows[0] の現行色を基準にするため）
+            // colorIdx：hostOwn を更新するより前に roomSlots() の現在の色配列で swap する（対象行の現行色を基準にするため）
             if (typeof msg.colorIdx !== 'undefined') {
                 var slots = roomSlots();
                 var hostCount = 0;
@@ -1108,7 +1163,7 @@ LTS.netlobby = (function () {
                     colors.push(slots[i].colorIdx);
                     i = i + 1;
                 }
-                var result = LTS.netutil.swapColor(colors, 0, msg.colorIdx);
+                var result = LTS.netutil.swapColor(colors, target, msg.colorIdx);
                 if (result.ok && result.changed) {
                     // 結果の colors をホスト行以降の各ゲストの guestSlot.colorIdx に書き戻す（handleRoomSet のゲスト側処理と同じ流れ）
                     var gg = 0;
@@ -1120,6 +1175,8 @@ LTS.netlobby = (function () {
                         }
                         gg = gg + 1;
                     }
+                    // 段階7-B8a: 全ホスト行の色を hostOwn に保存する（全スロットで重複しない結果をそのまま保存する）
+                    saveHostColors(result.colors, hostCount);
                     // 交換相手がゲスト行ならそのゲストに swapped:true を次の room で付ける
                     if (typeof result.swappedSlot === 'number' && result.swappedSlot >= hostCount) {
                         var sIdx = result.swappedSlot - hostCount;
@@ -1128,7 +1185,10 @@ LTS.netlobby = (function () {
                         }
                     }
                 }
-                hostOwn.colorIdx = msg.colorIdx;
+                else {
+                    // 交換なし（同じ色の再設定など）：対象行の色だけを保存する
+                    ensureHostOwn(target).colorIdx = msg.colorIdx;
+                }
             }
             roomApplied = true;
             sendRooms();
@@ -1272,7 +1332,8 @@ LTS.netlobby = (function () {
                 emitChange();
                 return false;
             }
-            if (typeof settings.count !== 'number' || settings.count < guests.length + 1) {
+            // 段階7-B8a: ホストの行数 L を加算する（プレイヤー ID はホスト行 0〜L-1、ゲスト L〜L+g-1）
+            if (typeof settings.count !== 'number' || settings.count < guests.length + hostRows().length) {
                 error = 'too-many-guests';
                 refreshState();
                 emitChange();
@@ -1506,7 +1567,8 @@ LTS.netlobby = (function () {
                 error = 'no-guests';
                 return false;
             }
-            if (typeof settings.count !== 'number' || settings.count < guests.length + 1) {
+            // 段階7-B8a: ホストの行数 L を加算する
+            if (typeof settings.count !== 'number' || settings.count < guests.length + hostRows().length) {
                 error = 'too-many-guests';
                 return false;
             }
@@ -1541,12 +1603,15 @@ LTS.netlobby = (function () {
             }
             // 入力は書き換えない：settings のディープコピーを作る
             var settingsCopy = JSON.parse(JSON.stringify(settings));
-            // players[k+1] の name を guests[k].name に、isHuman を true にする（ゲスト k はプレイヤー ID k+1 を担当、ホストは 0）
+            // 段階7-B8a: ホストのローカルプレイヤー行数 L。プレイヤー ID はホスト行が 0〜L-1、
+            // ゲストが参加順に L〜L+g-1、残りが CPU（roomSlots の並びと同じ）。
+            var hostLen2 = hostRows().length;
+            // players[L+k] の name を guests[k].name に、isHuman を true にする（ゲスト k はプレイヤー ID L+k を担当）
             var players = settingsCopy.players;
             if (players) {
                 var k = 0;
                 while (k < guests.length) {
-                    var pid = k + 1;
+                    var pid = hostLen2 + k;
                     if (players[pid]) {
                         players[pid].name = guests[k].name;
                         players[pid].isHuman = true;
@@ -1555,9 +1620,10 @@ LTS.netlobby = (function () {
                 }
             }
             // ホスト端末の driver は isHuman かつリモート操作でない行のローカル入力を読むため、
-            // ゲスト枠とプレイヤー0以外の人間枠は CPU にする
+            // ゲスト枠とホスト行以外の人間枠は CPU にする
+            // 段階7-B8a: 添字 0〜L-1（ホストの行）の isHuman は、渡された settings の値を保つ。L+g 以降は false。
             if (players) {
-                var q = guests.length + 1;
+                var q = hostLen2 + guests.length;
                 while (q < players.length) {
                     if (players[q]) {
                         players[q].isHuman = false;
@@ -1567,44 +1633,46 @@ LTS.netlobby = (function () {
             }
             // 段階6-4c: roomApplied が true のときだけ、部屋設定（色・control・CPU化）を players に反映する
             if (roomApplied === true && players) {
-                // a. hostRows()[0] の colorIdx/control を players[0] に設定
-                //    control === 'cpu' のときは players[0] を CPU 化し（isHuman=false、name の末尾に '(CPU)'）、
+                // a. 各ホスト行(0〜L-1)の colorIdx/control を players[0〜L-1] に設定
+                //    control === 'cpu' のときはその行を CPU 化し（isHuman=false、name の末尾に '(CPU)'）、
                 //    control は元の値を残す（CONTROLS に 'cpu' は無いため上書きしない）。colorIdx は従来どおり反映。
                 //    それ以外は従来どおり（CONTROLS の id のときのみ control を上書き、isHuman は変更しない）。
                 var rows = hostRows();
-                if (rows.length > 0 && players[0]) {
-                    players[0].colorIdx = rows[0].colorIdx;
-                    var rc = rows[0].control;
-                    if (rc === 'cpu') {
-                        players[0].isHuman = false;
-                        players[0].name = players[0].name + '(CPU)';
-                        // players[0].control は変更しない（元の値を残す）
-                    }
-                    else if (typeof rc === 'string') {
-                        var c2 = 0;
-                        var rcOk = false;
-                        var ctrlList = C.CONTROLS;
-                        while (c2 < ctrlList.length) {
-                            if (ctrlList[c2].id === rc) {
-                                rcOk = true;
-                                break;
-                            }
-                            c2 = c2 + 1;
-                        }
-                        if (rcOk) {
-                            players[0].control = rc;
-                        }
-                    }
-                }
                 // 使用済み色を記録（a と b で使った色を除外するため）
                 var usedColors = {};
-                if (players[0]) {
-                    usedColors[players[0].colorIdx] = true;
+                var hr = 0;
+                while (hr < rows.length && hr < players.length) {
+                    if (players[hr]) {
+                        players[hr].colorIdx = rows[hr].colorIdx;
+                        usedColors[rows[hr].colorIdx] = true;
+                        var rc = rows[hr].control;
+                        if (rc === 'cpu') {
+                            players[hr].isHuman = false;
+                            players[hr].name = players[hr].name + '(CPU)';
+                            // players[hr].control は変更しない（元の値を残す）
+                        }
+                        else if (typeof rc === 'string') {
+                            var c2 = 0;
+                            var rcOk = false;
+                            var ctrlList = C.CONTROLS;
+                            while (c2 < ctrlList.length) {
+                                if (ctrlList[c2].id === rc) {
+                                    rcOk = true;
+                                    break;
+                                }
+                                c2 = c2 + 1;
+                            }
+                            if (rcOk) {
+                                players[hr].control = rc;
+                            }
+                        }
+                    }
+                    hr = hr + 1;
                 }
-                // b. 各ゲスト k の colorIdx / control / isHuman / name を反映
+                // b. 各ゲスト k の colorIdx / control / isHuman / name を反映（プレイヤー ID は L+k）
                 var k2 = 0;
                 while (k2 < guests.length) {
-                    var pid = k2 + 1;
+                    var pid = hostLen2 + k2;
                     var gslot = guestSlot[guests[k2].peerId];
                     if (players[pid] && gslot !== undefined) {
                         players[pid].colorIdx = gslot.colorIdx;
@@ -1632,8 +1700,8 @@ LTS.netlobby = (function () {
                     }
                     k2 = k2 + 1;
                 }
-                // c. 残りの枠（index >= guests.length + 1）に未使用色を小さい順に割り当て
-                var q2 = guests.length + 1;
+                // c. 残りの枠（index >= L + ゲスト数）に未使用色を小さい順に割り当て
+                var q2 = hostLen2 + guests.length;
                 while (q2 < players.length) {
                     if (players[q2]) {
                         var ci = 0;
@@ -1652,7 +1720,8 @@ LTS.netlobby = (function () {
             k = 0;
             while (k < guests.length) {
                 var gslot2 = guestSlot[guests[k].peerId];
-                var entry = { peerId: guests[k].peerId, yourIds: [k + 1] };
+                // 段階7-B8a: ゲスト k の操作するプレイヤー ID は L + k
+                var entry = { peerId: guests[k].peerId, yourIds: [hostLen2 + k] };
                 // 段階6-5c: 準備確認の期限切れ開始でキックされたゲストは kickedAtStart: true（init は送るが sync は送らない）
                 if (kickedPeerIds !== undefined && kickedPeerIds.indexOf(guests[k].peerId) >= 0) {
                     entry.kickedAtStart = true;
@@ -1849,7 +1918,8 @@ LTS.netlobby = (function () {
                             emitChange();
                             return;
                         }
-                        if (typeof pendingSettings.count !== 'number' || pendingSettings.count < guests.length + 1) {
+                        // 段階7-B8a: ホストの行数 L を加算する
+                        if (typeof pendingSettings.count !== 'number' || pendingSettings.count < guests.length + hostRows().length) {
                             status = 'open';
                             error = 'too-many-guests';
                             pendingSettings = null;

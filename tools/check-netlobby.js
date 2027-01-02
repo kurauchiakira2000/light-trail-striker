@@ -5140,6 +5140,18 @@ function roomCountOf(guest) {
   return n;
 }
 
+// 段階7-B8a: スロット配列の colorIdx に重複がないかを返す（重複があれば false）
+function slotsColorsUnique(slots) {
+  var seen = {};
+  var i = 0;
+  while (i < slots.length) {
+    if (seen[slots[i].colorIdx] === true) { return false; }
+    seen[slots[i].colorIdx] = true;
+    i = i + 1;
+  }
+  return true;
+}
+
 // 受信メッセージのうち type === 'welcome' の件数を返す
 function welcomeCountOf(guest) {
   var n = 0;
@@ -5906,16 +5918,32 @@ countGroup('RS-5 ホスト行の色の要求', function () {
   var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
   waitRoom(lobby, g0, clk, 200);
 
+  // 段階7-B8a: ゲストがホスト行の色を要求すると、そのホスト行と色を入れ替える。
+  // 1回目: g0(要求前の色1)がホスト行0の色0を要求 → ホスト行0=1、g0=0
+  var beforeColor = lobby.roomState().slots[2].colorIdx;
+  var otherBefore = lobby.roomState().slots[1].colorIdx;
   var before = roomCountOf(g0);
   g0.transport.send({ type: 'roomSet', colorIdx: 0 });
   pump(); lobby.tick(); pump(); clk.v = clk.v + 33;
-  check(roomCountOf(g0) === before, 'RS-5 ホスト行色0 要求で room 不送信');
-  check(lobby.roomState().slots[2].colorIdx === 1, 'RS-5 g0 colorIdx 不変');
+  var st1 = lobby.roomState();
+  check(st1.slots[0].colorIdx === beforeColor, 'RS-5 ホスト行色0 要求で ホスト行0 が要求前のゲスト色になる (期待=' + beforeColor + ' 実際=' + st1.slots[0].colorIdx + ')');
+  check(st1.slots[2].colorIdx === 0, 'RS-5 g0 colorIdx 0 (要求した色) (実際=' + st1.slots[2].colorIdx + ')');
+  check(roomCountOf(g0) === before + 1, 'RS-5 ホスト行色0 要求で room 送信 (前=' + before + ' 後=' + roomCountOf(g0) + ')');
+  check(slotsColorsUnique(st1.slots), 'RS-5 ホスト行色0 要求後 全スロットの色が重複しない (実際=' + JSON.stringify(st1.slots.map(function (s) { return s.colorIdx; })) + ')');
+  check(st1.slots[1].colorIdx === otherBefore, 'RS-5 ホスト行色0 要求で 対象外のホスト行1 の色は不変 (期待=' + otherBefore + ' 実際=' + st1.slots[1].colorIdx + ')');
 
+  // 2回目: g0(要求前の色0)がホスト行1の色2を要求 → ホスト行1=0、g0=2
+  var beforeColor2 = lobby.roomState().slots[2].colorIdx;
+  var otherBefore2 = lobby.roomState().slots[0].colorIdx;
+  var before2 = roomCountOf(g0);
   g0.transport.send({ type: 'roomSet', colorIdx: 2 });
   pump(); lobby.tick(); pump(); clk.v = clk.v + 33;
-  check(roomCountOf(g0) === before, 'RS-5 ホスト行色2 要求で room 不送信');
-  check(lobby.roomState().slots[2].colorIdx === 1, 'RS-5 g0 colorIdx 不変(2)');
+  var st2 = lobby.roomState();
+  check(st2.slots[1].colorIdx === beforeColor2, 'RS-5 ホスト行色2 要求で ホスト行1 が要求前のゲスト色になる (期待=' + beforeColor2 + ' 実際=' + st2.slots[1].colorIdx + ')');
+  check(st2.slots[2].colorIdx === 2, 'RS-5 g0 colorIdx 2 (要求した色) (実際=' + st2.slots[2].colorIdx + ')');
+  check(roomCountOf(g0) === before2 + 1, 'RS-5 ホスト行色2 要求で room 送信 (前=' + before2 + ' 後=' + roomCountOf(g0) + ')');
+  check(slotsColorsUnique(st2.slots), 'RS-5 ホスト行色2 要求後 全スロットの色が重複しない (実際=' + JSON.stringify(st2.slots.map(function (s) { return s.colorIdx; })) + ')');
+  check(st2.slots[0].colorIdx === otherBefore2, 'RS-5 ホスト行色2 要求で 対象外のホスト行0 の色は不変 (期待=' + otherBefore2 + ' 実際=' + st2.slots[0].colorIdx + ')');
 
   // ホスト行が1行(色0)、ゲスト2人(g0=1, g1=2)で、g1 がホスト行色0 を要求
   (function () {
@@ -12096,6 +12124,412 @@ countGroup('L-7c SYNC_MODE 切り替え', function () {
     LTS.netsession.createHost = origCreateHost;
     C.SYNC_MODE = origSyncMode;
   }
+});
+
+// ============================================================
+// 段階7-B8a: 複数ホスト行(L=2 / L=3)
+// ============================================================
+
+// ホスト行 rows のロビーを作り、open になるまで pump を進めて返す。
+function multiHostLobby(rows, clk, maxGuests) {
+  var lobby = LTS.netlobby.createHostLobby({
+    maxGuests: maxGuests,
+    now: function () { return clk.v; },
+    random: function () { return 0; },
+    Peer: FakePeer,
+    getHostSlots: function () { return rows.slice(); },
+    onChange: function () {}
+  });
+  pump(); pump();
+  return lobby;
+}
+
+countGroup('B8a-1 開始条件の境界(L=2)', function () {
+  // L=2、ゲスト1人。count = ゲスト数 + L = 3 は開始できる。その1つ下の count=2 は too-many-guests
+  (function () {
+    var clk = { v: 250000 };
+    LTS.rng.setSource(mulberry32(31));
+    var rows = [
+      { name: 'ホストA', control: 'arrows', colorIdx: 0 },
+      { name: 'ホストB', control: 'wasd', colorIdx: 2 }
+    ];
+    var lobby = multiHostLobby(rows, clk, 2);
+    var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+    waitRoom(lobby, g0, clk, 200);
+    check(lobby.state().guests.length === 1, 'B8a-1 前提 guests 1件 (実際=' + lobby.state().guests.length + ')');
+
+    // 1つ下の count=2 は start できない
+    var s2 = lobby.start(makeSettings(2));
+    check(s2 === null, 'B8a-1a start(count=2) は null');
+    check(lobby.state().error === 'too-many-guests', 'B8a-1a start(count=2) error=too-many-guests (実際=' + String(lobby.state().error) + ')');
+    check(lobby.state().status === 'open', 'B8a-1a status は open のまま (実際=' + lobby.state().status + ')');
+
+    // 1つ下の count=2 は requestStart できない
+    check(lobby.requestStart(makeSettings(2)) === false, 'B8a-1b requestStart(count=2) は false');
+    check(lobby.state().error === 'too-many-guests', 'B8a-1b requestStart(count=2) error=too-many-guests (実際=' + String(lobby.state().error) + ')');
+    check(lobby.state().status === 'open', 'B8a-1b status は open のまま (実際=' + lobby.state().status + ')');
+
+    // 1つ下の count=2 は requestReadyStart できない（confirm 後）
+    check(lobby.confirm() === true, 'B8a-1c confirm → true');
+    check(lobby.requestReadyStart(makeSettings(2)) === false, 'B8a-1c requestReadyStart(count=2) は false');
+    check(lobby.state().error === 'too-many-guests', 'B8a-1c requestReadyStart(count=2) error=too-many-guests (実際=' + String(lobby.state().error) + ')');
+    check(lobby.state().status === 'open', 'B8a-1c status は open のまま (実際=' + lobby.state().status + ')');
+
+    // 境界の count=3 は開始できる
+    var s3 = lobby.start(makeSettings(3));
+    check(s3 !== null, 'B8a-1d start(count=3) は非 null');
+    if (s3 !== null) { s3.destroy(); }
+    cleanup(lobby, g0);
+  })();
+
+  // L=2、ゲスト1人で requestStart(count=3) 成功後、予告中に2人目のゲストが参加すると
+  // 期限到達時の再確認で too-many-guests になり、開始しない
+  (function () {
+    var clk = { v: 250000 };
+    LTS.rng.setSource(mulberry32(32));
+    var rows = [
+      { name: 'ホストA', control: 'arrows', colorIdx: 0 },
+      { name: 'ホストB', control: 'wasd', colorIdx: 2 }
+    ];
+    var lobby = multiHostLobby(rows, clk, 2);
+    var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+    waitRoom(lobby, g0, clk, 200);
+    check(lobby.requestStart(makeSettings(3)) === true, 'B8a-1e requestStart(count=3, ゲスト1人) → true');
+    check(lobby.state().status === 'starting', 'B8a-1e status=starting (実際=' + lobby.state().status + ')');
+    var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+    waitRoom(lobby, g1, clk, 200);
+    check(lobby.state().guests.length === 2, 'B8a-1e 予告中にゲスト2人 (実際=' + lobby.state().guests.length + ')');
+    // 予告の期限まで進める（noticeSec 既定 5 秒）
+    clk.v = clk.v + 5000;
+    pump(); lobby.tick(); pump();
+    check(lobby.state().status === 'open', 'B8a-1e 期限到達で open に戻る (実際=' + lobby.state().status + ')');
+    check(lobby.state().error === 'too-many-guests', 'B8a-1e error=too-many-guests (実際=' + String(lobby.state().error) + ')');
+    check(lobby.takeSession() === null, 'B8a-1e session は作られない');
+    check(lobby.roundsPlayed() === 0, 'B8a-1e roundsPlayed は 0 のまま (実際=' + lobby.roundsPlayed() + ')');
+    cleanup(lobby, g0);
+    cleanup(lobby, g1);
+  })();
+});
+
+countGroup('B8a-2 開始条件の境界(L=3)', function () {
+  // L=3、ゲスト1人。count = 3 + 1 = 4 は開始できる。count=3 は too-many-guests
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(33));
+  var rows = [
+    { name: 'ホストA', control: 'arrows', colorIdx: 0 },
+    { name: 'ホストB', control: 'wasd', colorIdx: 1 },
+    { name: 'ホストC', control: 'ijkl', colorIdx: 2 }
+  ];
+  var lobby = multiHostLobby(rows, clk, 2);
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRoom(lobby, g0, clk, 200);
+  check(lobby.state().guests.length === 1, 'B8a-2 前提 guests 1件 (実際=' + lobby.state().guests.length + ')');
+  check(lobby.roomState().slots.length === 4, 'B8a-2 スロットは ホスト3+ゲスト1 (実際=' + lobby.roomState().slots.length + ')');
+
+  var s3 = lobby.start(makeSettings(3));
+  check(s3 === null, 'B8a-2a start(count=3) は null');
+  check(lobby.state().error === 'too-many-guests', 'B8a-2a start(count=3) error=too-many-guests (実際=' + String(lobby.state().error) + ')');
+  check(lobby.requestStart(makeSettings(3)) === false, 'B8a-2b requestStart(count=3) は false');
+  check(lobby.state().error === 'too-many-guests', 'B8a-2b requestStart(count=3) error=too-many-guests (実際=' + String(lobby.state().error) + ')');
+
+  var s4 = lobby.start(makeSettings(4));
+  check(s4 !== null, 'B8a-2c start(count=4) は非 null');
+  if (s4 !== null) { s4.destroy(); }
+  cleanup(lobby, g0);
+});
+
+countGroup('B8a-3 launch 反映(L=2): ID ごとの name/isHuman/control/colorIdx とゲストの yourIds', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(41));
+  var rows = [
+    { name: 'ホストA', control: 'arrows', colorIdx: 0 },
+    { name: 'ホストB', control: 'wasd', colorIdx: 2 }
+  ];
+  var lobby = multiHostLobby(rows, clk, 2);
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  var steps = stepJoinPhase(lobby, [g0], clk, 200);
+  check(g0.results.length === 1 && g0.results[0].ok === true, 'B8a-3 g0 join 成功 (steps=' + steps + ')');
+  check(lobby.roomState().slots.length === 3, 'B8a-3 スロットは ホスト2+ゲスト1 (実際=' + lobby.roomState().slots.length + ')');
+  check(lobby.roomState().slots[2].colorIdx === 1, 'B8a-3 前提 g0 の色は未使用最小の1 (実際=' + lobby.roomState().slots[2].colorIdx + ')');
+  check(lobby.confirm() === true, 'B8a-3 confirm → true');
+
+  var settings = { count: 3, showPersonality: false, players: [
+    { name: 'P0', colorIdx: 5, control: 'arrows', isHuman: true },
+    { name: 'P1', colorIdx: 5, control: 'arrows', isHuman: true },
+    { name: 'P2', colorIdx: 5, control: 'arrows', isHuman: false }
+  ]};
+  var sess = lobby.start(settings);
+  check(sess !== null, 'B8a-3 start 非 null');
+  if (sess !== null) {
+    var ps = sess.state.players;
+    check(ps.length === 3, 'B8a-3 players 3人 (実際=' + ps.length + ')');
+    check(ps[0].name === 'P0', 'B8a-3 ID0 name=P0 (実際=' + ps[0].name + ')');
+    check(ps[0].isHuman === true, 'B8a-3 ID0 isHuman=true (実際=' + ps[0].isHuman + ')');
+    check(ps[0].control === 'arrows', 'B8a-3 ID0 control=arrows (実際=' + ps[0].control + ')');
+    check(ps[0].colorIdx === 0, 'B8a-3 ID0 colorIdx=0 (実際=' + ps[0].colorIdx + ')');
+    check(ps[1].name === 'P1', 'B8a-3 ID1 name=P1 (実際=' + ps[1].name + ')');
+    check(ps[1].isHuman === true, 'B8a-3 ID1 isHuman=true (実際=' + ps[1].isHuman + ')');
+    check(ps[1].control === 'wasd', 'B8a-3 ID1 control=wasd (実際=' + ps[1].control + ')');
+    check(ps[1].colorIdx === 2, 'B8a-3 ID1 colorIdx=2 (実際=' + ps[1].colorIdx + ')');
+    check(ps[2].name === 'g0', 'B8a-3 ID2 name=g0 (実際=' + ps[2].name + ')');
+    check(ps[2].isHuman === true, 'B8a-3 ID2 isHuman=true (実際=' + ps[2].isHuman + ')');
+    check(ps[2].control === 'arrows', 'B8a-3 ID2 control=arrows (実際=' + ps[2].control + ')');
+    check(ps[2].colorIdx === 1, 'B8a-3 ID2 colorIdx=1 (実際=' + ps[2].colorIdx + ')');
+    // yourIds はゲストの init 処理後（client.tick）に確定する
+    pump();
+    sess.tick();
+    pump();
+    if (g0.session) { g0.session.tick(); }
+    pump();
+    check(JSON.stringify(g0.session.client().yourIds) === JSON.stringify([2]), 'B8a-3 ゲスト g0 の yourIds=[2] (実際=' + JSON.stringify(g0.session.client().yourIds) + ')');
+    sess.destroy();
+  }
+  lobby.destroy();
+});
+
+countGroup('B8a-4 launch 反映(L=3): ID ごとの name/isHuman/control/colorIdx とゲストの yourIds', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(42));
+  var rows = [
+    { name: 'ホストA', control: 'arrows', colorIdx: 0 },
+    { name: 'ホストB', control: 'wasd', colorIdx: 1 },
+    { name: 'ホストC', control: 'ijkl', colorIdx: 3 }
+  ];
+  var lobby = multiHostLobby(rows, clk, 2);
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  var steps = stepJoinPhase(lobby, [g0], clk, 200);
+  check(g0.results.length === 1 && g0.results[0].ok === true, 'B8a-4 g0 join 成功 (steps=' + steps + ')');
+  check(lobby.roomState().slots.length === 4, 'B8a-4 スロットは ホスト3+ゲスト1 (実際=' + lobby.roomState().slots.length + ')');
+  check(lobby.roomState().slots[3].colorIdx === 2, 'B8a-4 前提 g0 の色は未使用最小の2 (実際=' + lobby.roomState().slots[3].colorIdx + ')');
+  check(lobby.confirm() === true, 'B8a-4 confirm → true');
+
+  var settings = { count: 4, showPersonality: false, players: [
+    { name: 'P0', colorIdx: 5, control: 'arrows', isHuman: true },
+    { name: 'P1', colorIdx: 5, control: 'arrows', isHuman: true },
+    { name: 'P2', colorIdx: 5, control: 'arrows', isHuman: true },
+    { name: 'P3', colorIdx: 5, control: 'arrows', isHuman: false }
+  ]};
+  var sess = lobby.start(settings);
+  check(sess !== null, 'B8a-4 start 非 null');
+  if (sess !== null) {
+    var ps = sess.state.players;
+    check(ps.length === 4, 'B8a-4 players 4人 (実際=' + ps.length + ')');
+    check(ps[0].isHuman === true && ps[0].control === 'arrows' && ps[0].colorIdx === 0, 'B8a-4 ID0 isHuman=true control=arrows colorIdx=0 (実際=' + JSON.stringify([ps[0].isHuman, ps[0].control, ps[0].colorIdx]) + ')');
+    check(ps[1].isHuman === true && ps[1].control === 'wasd' && ps[1].colorIdx === 1, 'B8a-4 ID1 isHuman=true control=wasd colorIdx=1 (実際=' + JSON.stringify([ps[1].isHuman, ps[1].control, ps[1].colorIdx]) + ')');
+    check(ps[2].name === 'P2' && ps[2].isHuman === true && ps[2].control === 'ijkl' && ps[2].colorIdx === 3, 'B8a-4 ID2 name=P2 isHuman=true control=ijkl colorIdx=3 (実際=' + JSON.stringify([ps[2].name, ps[2].isHuman, ps[2].control, ps[2].colorIdx]) + ')');
+    check(ps[3].name === 'g0' && ps[3].isHuman === true && ps[3].control === 'arrows' && ps[3].colorIdx === 2, 'B8a-4 ID3 name=g0 isHuman=true control=arrows colorIdx=2 (実際=' + JSON.stringify([ps[3].name, ps[3].isHuman, ps[3].control, ps[3].colorIdx]) + ')');
+    // yourIds はゲストの init 処理後（client.tick）に確定する
+    pump();
+    sess.tick();
+    pump();
+    if (g0.session) { g0.session.tick(); }
+    pump();
+    check(JSON.stringify(g0.session.client().yourIds) === JSON.stringify([3]), 'B8a-4 ゲスト g0 の yourIds=[3] (実際=' + JSON.stringify(g0.session.client().yourIds) + ')');
+    sess.destroy();
+  }
+  lobby.destroy();
+});
+
+countGroup('B8a-5 setHostOwn の添字(省略/範囲外/非整数)・操作タイプの重複拒否・cpu の複数指定(L=2)', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(51));
+  var rows = [
+    { name: 'ホストA', control: 'arrows', colorIdx: 0 },
+    { name: 'ホストB', control: 'wasd', colorIdx: 2 }
+  ];
+  var lobby = multiHostLobby(rows, clk, 2);
+  check(lobby.state().status === 'open', 'B8a-5 前提 status=open (実際=' + lobby.state().status + ')');
+
+  // 添字の省略は行0
+  check(lobby.setHostOwn({ control: 'ijkl' }) === true, 'B8a-5a 添字省略 control=ijkl → true');
+  check(lobby.roomState().slots[0].control === 'ijkl', 'B8a-5a 添字省略は行0に反映 (実際=' + lobby.roomState().slots[0].control + ')');
+  check(lobby.roomState().slots[1].control === 'wasd', 'B8a-5a 行1は不変 (実際=' + lobby.roomState().slots[1].control + ')');
+
+  // 範囲外・非整数の添字は false で何も変えない
+  check(lobby.setHostOwn({ control: 'arrows' }, 2) === false, 'B8a-5b 添字2(範囲外) → false');
+  check(lobby.setHostOwn({ control: 'arrows' }, -1) === false, 'B8a-5b 添字-1(範囲外) → false');
+  check(lobby.setHostOwn({ control: 'arrows' }, 1.5) === false, 'B8a-5b 添字1.5(非整数) → false');
+  check(lobby.setHostOwn({ control: 'arrows' }, NaN) === false, 'B8a-5b 添字NaN(非整数) → false');
+  check(lobby.setHostOwn({ control: 'arrows' }, '1') === false, 'B8a-5b 添字"1"(数値でない) → false');
+  check(lobby.roomState().slots[0].control === 'ijkl' && lobby.roomState().slots[1].control === 'wasd', 'B8a-5b 拒否後も control 不変 (実際=' + lobby.roomState().slots[0].control + ',' + lobby.roomState().slots[1].control + ')');
+
+  // 操作タイプの重複拒否（cpu 以外は他のホスト行と同じにできない）
+  check(lobby.setHostOwn({ control: 'wasd' }, 0) === false, 'B8a-5c 行0に wasd(行1と重複) → false');
+  check(lobby.setHostOwn({ control: 'ijkl' }, 1) === false, 'B8a-5c 行1に ijkl(行0と重複) → false');
+  check(lobby.roomState().slots[0].control === 'ijkl' && lobby.roomState().slots[1].control === 'wasd', 'B8a-5c 重複拒否後も control 不変 (実際=' + lobby.roomState().slots[0].control + ',' + lobby.roomState().slots[1].control + ')');
+
+  // 'cpu' は複数行に指定できる
+  check(lobby.setHostOwn({ control: 'cpu' }, 0) === true, 'B8a-5d 行0に cpu → true');
+  check(lobby.setHostOwn({ control: 'cpu' }, 1) === true, 'B8a-5d 行1に cpu(複数指定) → true');
+  check(lobby.roomState().slots[0].control === 'cpu' && lobby.roomState().slots[1].control === 'cpu', 'B8a-5d 両行 control=cpu (実際=' + lobby.roomState().slots[0].control + ',' + lobby.roomState().slots[1].control + ')');
+  lobby.destroy();
+});
+
+countGroup('B8a-6 ホスト行1 の cpu: launch で isHuman=false / name に (CPU) / 試合後の counted(L=2)', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(61));
+  var rows = [
+    { name: 'ホストA', control: 'arrows', colorIdx: 0 },
+    { name: 'ホストB', control: 'wasd', colorIdx: 2 }
+  ];
+  var lobby = multiHostLobby(rows, clk, 1);
+  var g0 = connectGuest(lobby.state().roomId, clk, 'g0');
+  var steps = stepJoinPhase(lobby, [g0], clk, 200);
+  check(g0.results.length === 1 && g0.results[0].ok === true, 'B8a-6 g0 join 成功 (steps=' + steps + ')');
+  check(lobby.setHostOwn({ control: 'cpu' }, 1) === true, 'B8a-6 行1に cpu → true');
+  check(lobby.roomState().slots[1].control === 'cpu', 'B8a-6 roomState 行1 control=cpu (実際=' + lobby.roomState().slots[1].control + ')');
+  check(lobby.roomState().slots[0].control === 'arrows', 'B8a-6 roomState 行0 control=arrows のまま (実際=' + lobby.roomState().slots[0].control + ')');
+  check(lobby.confirm() === true, 'B8a-6 confirm → true');
+
+  var settings = { count: 3, showPersonality: false, players: [
+    { name: 'ホストA', colorIdx: 0, control: 'arrows', isHuman: true },
+    { name: 'ホストB', colorIdx: 1, control: 'arrows', isHuman: true },
+    { name: 'CPU-3', colorIdx: 2, control: 'arrows', isHuman: false }
+  ]};
+  var sess = lobby.start(settings);
+  check(sess !== null, 'B8a-6 start 非 null');
+  if (sess !== null) {
+    var ps = sess.state.players;
+    check(ps[1].isHuman === false, 'B8a-6 players[1].isHuman===false (実際=' + ps[1].isHuman + ')');
+    check(ps[1].name === 'ホストB(CPU)', 'B8a-6 players[1].name に (CPU) (実際=' + ps[1].name + ')');
+    check(ps[1].colorIdx === 2, 'B8a-6 players[1].colorIdx=2 (行1の色) (実際=' + ps[1].colorIdx + ')');
+    check(ps[0].isHuman === true, 'B8a-6 players[0].isHuman===true (行0は不変) (実際=' + ps[0].isHuman + ')');
+    check(ps[0].name === 'ホストA', 'B8a-6 players[0].name は (CPU) なし (実際=' + ps[0].name + ')');
+    var r = tickToEnded(sess, [g0], clk, 30000);
+    check(r.ended, 'B8a-6 試合終了 (loops=' + r.loops + ')');
+    var record = lobby.buildLastMatchRecord();
+    check(record !== null, 'B8a-6 record 非 null');
+    if (record !== null) {
+      check(record.entries.length === 3, 'B8a-6 entries 3 (実際=' + record.entries.length + ')');
+      check(record.entries[0].counted === true, 'B8a-6 行0(人間) counted=true (実際=' + record.entries[0].counted + ')');
+      check(record.entries[1].counted === false, 'B8a-6 行1(CPU) counted=false (実際=' + record.entries[1].counted + ')');
+      check(record.entries[2].counted === true, 'B8a-6 ゲスト0 counted=true (実際=' + record.entries[2].counted + ')');
+    }
+    sess.destroy();
+  }
+  lobby.destroy();
+});
+
+countGroup('B8a-7 色の入れ替え: ホスト行どうし / ホストとゲスト(L=2)', function () {
+  // ホスト行どうし: 行0(色0)が行1の色2を指定 → 行0=2、行1=0。getHostSlots の値(0,2)に戻らない
+  (function () {
+    var clk = { v: 250000 };
+    LTS.rng.setSource(mulberry32(71));
+    var rows = [
+      { name: 'ホストA', control: 'arrows', colorIdx: 0 },
+      { name: 'ホストB', control: 'wasd', colorIdx: 2 }
+    ];
+    var lobby = multiHostLobby(rows, clk, 1);
+    var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+    waitRoom(lobby, g0, clk, 200);
+    check(lobby.roomState().slots[2].colorIdx === 1, 'B8a-7a 前提 ゲスト色=1 (実際=' + lobby.roomState().slots[2].colorIdx + ')');
+    check(lobby.setHostOwn({ colorIdx: 2 }, 0) === true, 'B8a-7a 行0に色2 → true');
+    var st = lobby.roomState();
+    check(st.slots[0].colorIdx === 2, 'B8a-7a 行0 colorIdx=2 (実際=' + st.slots[0].colorIdx + ')');
+    check(st.slots[1].colorIdx === 0, 'B8a-7a 行1 colorIdx=0 (実際=' + st.slots[1].colorIdx + ')');
+    check(st.slots[2].colorIdx === 1, 'B8a-7a ゲスト色 1 は不変 (実際=' + st.slots[2].colorIdx + ')');
+    check(slotsColorsUnique(st.slots), 'B8a-7a 全スロットの色が重複しない (実際=' + JSON.stringify(st.slots.map(function (s) { return s.colorIdx; })) + ')');
+    // getHostSlots は元の値(0,2)のまま。再取得しても roomState は元に戻らない
+    check(JSON.stringify(rows.map(function (r) { return r.colorIdx; })) === JSON.stringify([0, 2]), 'B8a-7a 前提 getHostSlots は元の値(0,2)のまま');
+    var st2 = lobby.roomState();
+    check(st2.slots[0].colorIdx === 2 && st2.slots[1].colorIdx === 0, 'B8a-7a 再取得しても getHostSlots の値に戻らない (実際=' + st2.slots[0].colorIdx + ',' + st2.slots[1].colorIdx + ')');
+    cleanup(lobby, g0);
+  })();
+
+  // ホストとゲスト: 行1(色2)にゲストの色1を指定 → 行1=1、ゲスト=2。getHostSlots の値(0,2)に戻らない
+  (function () {
+    var clk = { v: 250000 };
+    LTS.rng.setSource(mulberry32(72));
+    var rows = [
+      { name: 'ホストA', control: 'arrows', colorIdx: 0 },
+      { name: 'ホストB', control: 'wasd', colorIdx: 2 }
+    ];
+    var lobby = multiHostLobby(rows, clk, 1);
+    var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+    waitRoom(lobby, g0, clk, 200);
+    check(lobby.roomState().slots[2].colorIdx === 1, 'B8a-7b 前提 ゲスト色=1 (実際=' + lobby.roomState().slots[2].colorIdx + ')');
+    check(lobby.setHostOwn({ colorIdx: 1 }, 1) === true, 'B8a-7b 行1にゲストの色1 → true');
+    var st = lobby.roomState();
+    check(st.slots[1].colorIdx === 1, 'B8a-7b 行1 colorIdx=1 (実際=' + st.slots[1].colorIdx + ')');
+    check(st.slots[2].colorIdx === 2, 'B8a-7b ゲスト colorIdx=2 (実際=' + st.slots[2].colorIdx + ')');
+    check(st.slots[0].colorIdx === 0, 'B8a-7b 行0 の色は不変 (実際=' + st.slots[0].colorIdx + ')');
+    check(slotsColorsUnique(st.slots), 'B8a-7b 全スロットの色が重複しない (実際=' + JSON.stringify(st.slots.map(function (s) { return s.colorIdx; })) + ')');
+    var st2 = lobby.roomState();
+    check(st2.slots[1].colorIdx === 1 && st2.slots[2].colorIdx === 2, 'B8a-7b 再取得しても getHostSlots の値に戻らない (実際=' + st2.slots[1].colorIdx + ',' + st2.slots[2].colorIdx + ')');
+    cleanup(lobby, g0);
+  })();
+});
+
+countGroup('B8a-8 room の you(L=2/L=3)', function () {
+  // L=2: g0 you=2, g1 you=3
+  (function () {
+    var clk = { v: 250000 };
+    LTS.rng.setSource(mulberry32(81));
+    var rows = [
+      { name: 'ホストA', control: 'arrows', colorIdx: 0 },
+      { name: 'ホストB', control: 'wasd', colorIdx: 2 }
+    ];
+    var lobby = multiHostLobby(rows, clk, 2);
+    var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+    var g1 = rawGuest(lobby.state().roomId, clk, 'g1');
+    waitRoom(lobby, g0, clk, 200);
+    waitRoom(lobby, g1, clk, 200);
+    check(lobby.state().guests.length === 2, 'B8a-8 L=2 前提 guests 2件 (実際=' + lobby.state().guests.length + ')');
+    var r0 = lastRoomOf(g0);
+    var r1 = lastRoomOf(g1);
+    check(r0 !== null && r0.you === 2, 'B8a-8 L=2 g0 you=2 (実際=' + String(r0 !== null ? r0.you : null) + ')');
+    check(r1 !== null && r1.you === 3, 'B8a-8 L=2 g1 you=3 (実際=' + String(r1 !== null ? r1.you : null) + ')');
+    cleanup(lobby, g0);
+    cleanup(lobby, g1);
+  })();
+
+  // L=3: g0 you=3
+  (function () {
+    var clk = { v: 250000 };
+    LTS.rng.setSource(mulberry32(82));
+    var rows = [
+      { name: 'ホストA', control: 'arrows', colorIdx: 0 },
+      { name: 'ホストB', control: 'wasd', colorIdx: 1 },
+      { name: 'ホストC', control: 'ijkl', colorIdx: 2 }
+    ];
+    var lobby = multiHostLobby(rows, clk, 2);
+    var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+    waitRoom(lobby, g0, clk, 200);
+    var r0 = lastRoomOf(g0);
+    check(r0 !== null && r0.you === 3, 'B8a-8 L=3 g0 you=3 (実際=' + String(r0 !== null ? r0.you : null) + ')');
+    check(r0 !== null && r0.slots.length === 4 && r0.slots[3].kind === 'guest' && r0.slots[3].name === 'g0', 'B8a-8 L=3 slots[3] が g0 (実際=' + (r0 !== null ? JSON.stringify(r0.slots[3]) : 'null') + ')');
+    cleanup(lobby, g0);
+  })();
+});
+
+countGroup('B8a-9 部屋に戻っても設定が保たれる(L=2)', function () {
+  var clk = { v: 250000 };
+  LTS.rng.setSource(mulberry32(91));
+  var rows = [
+    { name: 'ホストA', control: 'arrows', colorIdx: 0 },
+    { name: 'ホストB', control: 'wasd', colorIdx: 2 }
+  ];
+  var lobby = multiHostLobby(rows, clk, 1);
+  var g0 = rawGuest(lobby.state().roomId, clk, 'g0');
+  waitRoom(lobby, g0, clk, 200);
+  check(lobby.setHostOwn({ control: 'cpu', colorIdx: 3 }, 1) === true, 'B8a-9 行1に control=cpu / colorIdx=3 → true');
+  check(lobby.roomState().slots[1].control === 'cpu' && lobby.roomState().slots[1].colorIdx === 3, 'B8a-9 設定直後 行1 control=cpu colorIdx=3 (実際=' + lobby.roomState().slots[1].control + ',' + lobby.roomState().slots[1].colorIdx + ')');
+  check(lobby.confirm() === true, 'B8a-9 confirm → true');
+  var settings = { count: 3, showPersonality: false, players: [
+    { name: 'ホストA', colorIdx: 0, control: 'arrows', isHuman: true },
+    { name: 'ホストB', colorIdx: 1, control: 'arrows', isHuman: true },
+    { name: 'CPU-3', colorIdx: 2, control: 'arrows', isHuman: false }
+  ]};
+  var sess = lobby.start(settings);
+  check(sess !== null, 'B8a-9 start 非 null');
+  if (sess !== null) { sess.destroy(); }
+  check(lobby.returnToRoom() === true, 'B8a-9 returnToRoom → true');
+  check(lobby.state().status === 'open', 'B8a-9 status=open (実際=' + lobby.state().status + ')');
+  var st = lobby.roomState();
+  check(st.slots[1].control === 'cpu', 'B8a-9 行1 control=cpu 維持 (実際=' + st.slots[1].control + ')');
+  check(st.slots[1].colorIdx === 3, 'B8a-9 行1 colorIdx=3 維持 (実際=' + st.slots[1].colorIdx + ')');
+  check(st.slots[0].control === 'arrows' && st.slots[0].colorIdx === 0, 'B8a-9 行0 は不変 (実際=' + st.slots[0].control + ',' + st.slots[0].colorIdx + ')');
+  cleanup(lobby, g0);
 });
 
 console.log('検証項目数=' + checked + ' 違反=' + violations);

@@ -940,9 +940,11 @@ interface AddResultParams { matchId: string; players: { name: string; win: boole
     // 段階6-10d: ゲストと同じ並びの RTT 平均(ms)。未測定・古い値は null。毎回新しい配列。destroyed でも例外を出さない。
     pings(): (number | null)[];
     // 段階6-10d-2: ホスト自身の操作タイプ/colorIdx を部屋画面から変更する。
+    // 段階7-B8a: slotIndex は対象のホスト行の添字（省略時 0）。整数でない、または 0〜L-1(L=ホスト行数) の外なら false。
     // 変更があれば roomApplied = true としてゲストへ room を再送し true を返す。変更がなくても入力が妥当なら true（何も送らない）。
     // destroyed / status!=='open' / 準備確認中 / 不正な値（範囲外 colorIdx 等）は false で何も変えない（'cpu' は操作タイプとして有効）。
-    setHostOwn(msg: { control?: string; colorIdx?: number }): boolean;
+    // control が 'cpu' 以外で他のホスト行と同じなら false で何も変えない。
+    setHostOwn(msg: { control?: string; colorIdx?: number }, slotIndex?: number): boolean;
     // 段階6-11b-2a: ゲストの色要求でホスト色が強制交換されたかを1回だけ返す。読み出した後は false に戻す（destroyed でも例外なし）。
     takeSwapped(): boolean;
     // 段階7-1b: ゲスト参加順の経路情報の配列。未取得は { route: null, rttMs: null }。
