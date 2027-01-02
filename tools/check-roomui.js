@@ -506,6 +506,80 @@ countGroup('RU-15 戦績表示(statsText)', function () {
 });
 
 // ============================================================
+// RU-16 対象プレイヤー(ownOptions)（段階7-B8b）
+// ============================================================
+countGroup('RU-16 対象プレイヤー(ownOptions)', function () {
+  // ホスト1行（baseSlots は host 1行）→ 空配列
+  var v1 = LTS.roomui.buildView(baseInput());
+  check(Array.isArray(v1.ownOptions) && v1.ownOptions.length === 0,
+    'RU-16a ホスト1行 ownOptions=[]（実際=' + JSON.stringify(v1.ownOptions) + '）');
+
+  // ホスト2行
+  var twoHosts = [
+    { name: 'ホストA', kind: 'host', control: 'arrows', colorIdx: 0, ready: true },
+    { name: 'ホストB', kind: 'host', control: 'wasd', colorIdx: 1, ready: true },
+    { name: 'ゲストA', kind: 'guest', control: 'arrows', colorIdx: 2, ready: false },
+    { name: 'CPU-1', kind: 'cpu', control: 'cpu', colorIdx: 3, ready: false }
+  ];
+  var v2 = LTS.roomui.buildView(baseInput({ slots: twoHosts, pingMs: [null, null, 30, null] }));
+  check(v2.ownOptions.length === 2, 'RU-16b ホスト2行 ownOptions 長さ=2（実際=' + v2.ownOptions.length + '）');
+  check(v2.ownOptions[0].slotIndex === 0 && v2.ownOptions[1].slotIndex === 1,
+    'RU-16b slotIndex は 0,1（実際=' + v2.ownOptions[0].slotIndex + ',' + v2.ownOptions[1].slotIndex + '）');
+  check(v2.ownOptions[0].label === 'プレイヤー1 ホストA',
+    'RU-16b 1件目 label=プレイヤー1 ホストA（実際=' + v2.ownOptions[0].label + '）');
+  check(v2.ownOptions[1].label === 'プレイヤー2 ホストB',
+    'RU-16b 2件目 label=プレイヤー2 ホストB（実際=' + v2.ownOptions[1].label + '）');
+
+  // ホスト5行（ゲスト・cpu 行は含めない）
+  var fiveHosts = [
+    { name: 'H1', kind: 'host', control: 'arrows', colorIdx: 0, ready: true },
+    { name: 'H2', kind: 'host', control: 'wasd', colorIdx: 1, ready: true },
+    { name: 'H3', kind: 'host', control: 'numpad', colorIdx: 2, ready: true },
+    { name: 'H4', kind: 'host', control: 'ijkl', colorIdx: 3, ready: true },
+    { name: 'H5', kind: 'host', control: 'gamepad', colorIdx: 4, ready: true },
+    { name: 'ゲストA', kind: 'guest', control: 'arrows', colorIdx: 5, ready: false }
+  ];
+  var v5 = LTS.roomui.buildView(baseInput({ slots: fiveHosts, pingMs: [null, null, null, null, null, 40] }));
+  check(v5.ownOptions.length === 5, 'RU-16c ホスト5行 ownOptions 長さ=5（実際=' + v5.ownOptions.length + '）');
+  var i = 0;
+  while (i < 5) {
+    check(v5.ownOptions[i].slotIndex === i, 'RU-16c slotIndex 行' + i + '（実際=' + v5.ownOptions[i].slotIndex + '）');
+    check(v5.ownOptions[i].label === 'プレイヤー' + (i + 1) + ' H' + (i + 1),
+      'RU-16c label 行' + i + '（実際=' + v5.ownOptions[i].label + '）');
+    i++;
+  }
+
+  // ゲスト画面では、ホスト行が2つ以上でも空配列
+  var vg = LTS.roomui.buildView(baseInput({ role: 'guest', slots: twoHosts, you: 2, pingMs: [null, null, null, null] }));
+  check(vg.ownOptions.length === 0, 'RU-16d ゲスト ownOptions=[]（実際=' + JSON.stringify(vg.ownOptions) + '）');
+
+  // 名前の (CPU) 表示: control が cpu のホスト行も名前は nameOf の結果（(CPU) 付き）になる
+  var cpuHost = [
+    { name: 'ホストA', kind: 'host', control: 'arrows', colorIdx: 0, ready: true },
+    { name: 'ホストB', kind: 'host', control: 'cpu', colorIdx: 1, ready: true }
+  ];
+  var vc = LTS.roomui.buildView(baseInput({ slots: cpuHost, pingMs: [null, null] }));
+  check(vc.ownOptions.length === 2, 'RU-16e cpu ホスト行あり ownOptions 長さ=2（実際=' + vc.ownOptions.length + '）');
+  check(vc.ownOptions[0].label === 'プレイヤー1 ホストA',
+    'RU-16e 通常ホスト行の label（実際=' + vc.ownOptions[0].label + '）');
+  check(vc.ownOptions[1].label === 'プレイヤー2 ホストB(CPU)',
+    'RU-16e control=cpu のホスト行は (CPU) 付き（実際=' + vc.ownOptions[1].label + '）');
+
+  // 入力不変（deep freeze でも例外なし、slots も書き換わらない）
+  var invSlots = [
+    { name: 'ホストA', kind: 'host', control: 'arrows', colorIdx: 0, ready: true },
+    { name: 'ホストB', kind: 'host', control: 'wasd', colorIdx: 1, ready: true }
+  ];
+  var invInput = baseInput({ slots: invSlots, pingMs: [null, null] });
+  var invBefore = JSON.stringify(invInput);
+  deepFreeze(invInput);
+  var ex = null;
+  try { LTS.roomui.buildView(invInput); } catch (e) { ex = e; }
+  check(ex === null, 'RU-16f deep freeze 入力でも例外なし（実際=' + (ex ? String(ex) : 'なし') + '）');
+  check(JSON.stringify(invInput) === invBefore, 'RU-16f 入力は書き換わらない');
+});
+
+// ============================================================
 // サマリー
 // ============================================================
 console.log('検証項目数=' + checked + ' 違反=' + violations);

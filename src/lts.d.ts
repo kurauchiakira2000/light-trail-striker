@@ -268,6 +268,8 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
   }
   interface RoomView {
     rows: RoomViewRow[];
+    // 段階7-B8b: ホストで kind==='host' の行が2つ以上のときだけ、その各行（label は「プレイヤーN 名前」）。それ以外は空配列
+    ownOptions: { slotIndex: number; label: string }[];
     pendingTexts: string[];               // 「{名前}が、ルーム参加を希望しています。」(ホストのみ)
     notice: string | null;                // pendingJoin→「ルームへの参加を要求しています...」、kicked→「ホストにより退出させられました」、swapped→「あなたのカラーが変更されました」(優先順は kicked > pendingJoin > swapped)
     buttons: { confirm: boolean; unconfirm: boolean; start: boolean; leave: boolean; cancelRequest: boolean;
@@ -277,7 +279,8 @@ type LinkState = 'ok' | 'lost' | 'kicked' | 'hostDead';
     role: 'host' | 'guest';
     onConfirm: () => void; onUnconfirm: () => void; onStart: () => void;
     onKick: (slotIndex: number) => void; onLeave: () => void;
-    onSetOwn: (msg: { control?: string; colorIdx?: number }) => void;
+    // 段階7-B8b: slotIndex は対象のホスト行の添字（省略時 0）
+    onSetOwn: (msg: { control?: string; colorIdx?: number }, slotIndex?: number) => void;
     onCancelRequest: () => void;
   }
   interface RoomUi { show(): void; hide(): void; render(input: RoomViewInput): void; destroy(): void; }
@@ -1221,6 +1224,11 @@ interface AddResultParams { matchId: string; players: { name: string; win: boole
     destroy(): void;
   }
   interface UsersDetectEnv { userAgent: string; finePointer: boolean; }
+  // 段階7-B8b: ホストのローカルプレイヤー行（users.hostSlots の入力と出力）
+  interface HostSlotInput { name: string; control: string | null; colorIdx: number; }
+  interface HostSlot { name: string; control: string; colorIdx: number; }
+  // 段階7-B8b: ホストの試合表示（users.hostDisplay の戻り値）
+  interface HostDisplay { playerIds: number[]; humanControls: { [id: number]: string }; }
   // 段階7-B6b: 戦績（stats API の1人分）
   interface StatsEntry { name: string; games: number; wins: number; }
   interface UsersModule {
@@ -1236,6 +1244,12 @@ interface AddResultParams { matchId: string; players: { name: string; win: boole
     resolveControls(preferred: (string | null)[], isTouch: boolean): string[];
     // 段階7-B7: ゲスト参加に使う名前（joinedNames がちょうど1人のときだけその名前、それ以外は null）
     guestJoinName(joinedNames: string[]): string | null;
+    // 段階7-B8b: ホストのローカルプレイヤー行を作る（行数は joinedCount から1〜ROOM_MAX_PLAYERS-1 に丸める。
+    // control は resolveControls、colorIdx は重複を避ける。入力は書き換えない）
+    hostSlots(players: HostSlotInput[], joinedCount: number, isTouch: boolean): HostSlot[];
+    // 段階7-B8b: ホストの操作タイプ配列から試合表示の { playerIds, humanControls } を作る
+    // （'cpu' 以外の添字だけを対象にする。全員 'cpu' なら playerIds=[0]、humanControls={}）
+    hostDisplay(controls: string[]): HostDisplay;
     // 段階7-B6a: ローカル試合の GameState から戦績記録の入力を作る（ended でなければ null。入力は書き換えない）
     localRecordInput(matchId: string, state: GameState): MatchRecordInput | null;
     // 段階7-B6a: 戦績記録から addResult のパラメータを作る

@@ -163,7 +163,28 @@ LTS.roomui = (function () {
       };
     }
 
-    return { rows: rows, pendingTexts: pendingTexts, notice: notice, buttons: buttons };
+    // 段階7-B8b: ホストで kind==='host' の行が2つ以上のときだけ、対象プレイヤーの選択肢を作る。
+    // label は「プレイヤーN 名前」（name は nameOf の結果＝control が cpu なら (CPU) 付き）。
+    var ownOptions: { slotIndex: number; label: string }[] = [];
+    if (input.role === 'host') {
+      var hostRowCount = 0;
+      var hi = 0;
+      while (hi < n) {
+        if (slots[hi].kind === 'host') hostRowCount = hostRowCount + 1;
+        hi = hi + 1;
+      }
+      if (hostRowCount >= 2) {
+        hi = 0;
+        while (hi < n) {
+          if (slots[hi].kind === 'host') {
+            ownOptions.push({ slotIndex: hi, label: slotLabel(hi) + ' ' + nameOf(slots[hi]) });
+          }
+          hi = hi + 1;
+        }
+      }
+    }
+
+    return { rows: rows, ownOptions: ownOptions, pendingTexts: pendingTexts, notice: notice, buttons: buttons };
   }
 
   // ================= DOM（ブラウザのみ。node では create を呼ばない） =================
@@ -175,6 +196,12 @@ LTS.roomui = (function () {
   var ownEl: HTMLElement | null = null;           // 自分の設定コンテナ（ゲストのみ）
   var controlSelect: HTMLSelectElement | null = null;  // 操作タイプ select（option は create 内で 1 回だけ構築）
   var colorSelect: HTMLSelectElement | null = null;    // 色 select
+  // 段階7-B8b: 「対象プレイヤー」select（ホストでホスト行が2つ以上のときだけ表示）
+  var targetSelect: HTMLSelectElement | null = null;
+  var targetSlotIndex: number = 0;          // 選んだ対象の slotIndex（create 内で保持。範囲外なら先頭に戻す）
+  var targetOptionsKey: string = '';        // option の内容が変わったときだけ作り直すためのキー
+  var lastSlots: LTS.RoomSlot[] = [];       // 直前の render の slots（対象を変えたときに select の値を即座に合わせる）
+  var ownTargetSlot: number | undefined = undefined;   // onSetOwn に渡す対象の slotIndex（ownOptions が空なら undefined）
   var btnConfirm: HTMLButtonElement | null = null;
   var btnUnconfirm: HTMLButtonElement | null = null;
   var btnStart: HTMLButtonElement | null = null;
@@ -230,6 +257,21 @@ LTS.roomui = (function () {
     ownLabel.textContent = '自分の設定 ';
     ownEl.appendChild(ownLabel);
 
+    // 段階7-B8b: 対象プレイヤー select（ホストでホスト行が2つ以上のときだけ render で表示する）。
+    // select は create で1回だけ作り、option は render で内容が変わったときだけ作り直す。
+    var tsel = document.createElement('select');
+    tsel.className = 'room-target';
+    tsel.classList.add('hidden');
+    tsel.addEventListener('change', function () {
+      var v = parseInt(tsel.value, 10);
+      if (isNaN(v)) v = 0;
+      targetSlotIndex = v;
+      // 次の再描画を待たずに、操作タイプと色の select をその行の値にする
+      applyTargetValues();
+    });
+    targetSelect = tsel;
+    ownEl.appendChild(tsel);
+
     var csel = document.createElement('select');
     csel.className = 'room-control';
     // ゲスト画面かつタッチ端末のみ touch + cpu に絞る。それ以外（ホスト / node / isTouch=false）は CONTROLS 全件+cpu。
@@ -269,7 +311,9 @@ LTS.roomui = (function () {
     optCpu.textContent = '自動操縦(CPU)';
     csel.appendChild(optCpu);
     csel.addEventListener('change', function () {
-      if (opts.onSetOwn) opts.onSetOwn({ control: csel.value });
+      // 段階7-B8b: 対象プレイヤーを選んでいるときは、拒否された場合に再描画で元の値へ戻すため blur する
+      if (ownTargetSlot !== undefined) csel.blur();
+      if (opts.onSetOwn) opts.onSetOwn({ control: csel.value }, ownTargetSlot);
     });
     controlSelect = csel;
     ownEl.appendChild(csel);
@@ -285,11 +329,21 @@ LTS.roomui = (function () {
       x++;
     }
     ksel.addEventListener('change', function () {
-      if (opts.onSetOwn) opts.onSetOwn({ colorIdx: parseInt(ksel.value, 10) });
+      // 段階7-B8b: 対象プレイヤーを選んでいるときは、拒否された場合に再描画で元の値へ戻すため blur する
+      if (ownTargetSlot !== undefined) ksel.blur();
+      if (opts.onSetOwn) opts.onSetOwn({ colorIdx: parseInt(ksel.value, 10) }, ownTargetSlot);
     });
     colorSelect = ksel;
     ownEl.appendChild(ksel);
     el.appendChild(ownEl);
+
+    // 段階7-B8b: 対象の行の control / colorIdx を操作タイプ・色の select に反映する（再描画を待たずに差し替える）。
+    function applyTargetValues(): void {
+      if (targetSlotIndex < 0 || targetSlotIndex >= lastSlots.length) return;
+      var target = lastSlots[targetSlotIndex];
+      if (controlSelect) controlSelect.value = target.control;
+      if (colorSelect) colorSelect.value = String(target.colorIdx);
+    }
 
     // ボタン群
     var btns = document.createElement('div');
@@ -452,13 +506,60 @@ LTS.roomui = (function () {
         ownEl.classList.toggle('hidden', selfSlot === null);
       }
       var disabledOwn = (selfSlot === null) || input.busy === true || input.pendingJoin === true || input.kicked === true;
+
+      // 段階7-B8b: 対象プレイヤー（ホストでホスト行が2つ以上のときだけ表示する）
+      lastSlots = input.slots;
+      var ownOptions = view.ownOptions;
+      ownTargetSlot = undefined;
+      if (targetSelect) {
+        if (ownOptions.length === 0) {
+          targetSelect.classList.add('hidden');
+          targetSlotIndex = 0;
+        } else {
+          targetSelect.classList.remove('hidden');
+          // 保持している対象が ownOptions に無ければ先頭に戻す
+          var keepFound = false;
+          var oi = 0;
+          while (oi < ownOptions.length) {
+            if (ownOptions[oi].slotIndex === targetSlotIndex) { keepFound = true; break; }
+            oi = oi + 1;
+          }
+          if (!keepFound) targetSlotIndex = ownOptions[0].slotIndex;
+          // option は内容が変わったときだけ作り直す（1秒ごとの再描画で作り直さない）
+          var tkey = '';
+          oi = 0;
+          while (oi < ownOptions.length) {
+            tkey = tkey + ownOptions[oi].slotIndex + '\u0001' + ownOptions[oi].label + '\u0002';
+            oi = oi + 1;
+          }
+          if (tkey !== targetOptionsKey) {
+            targetOptionsKey = tkey;
+            targetSelect.innerHTML = '';
+            oi = 0;
+            while (oi < ownOptions.length) {
+              var topt = document.createElement('option');
+              topt.value = String(ownOptions[oi].slotIndex);
+              topt.textContent = ownOptions[oi].label;   // 名前は外部由来のため textContent
+              targetSelect.appendChild(topt);
+              oi = oi + 1;
+            }
+          }
+          targetSelect.value = String(targetSlotIndex);
+        }
+      }
+      // 対象があるときは、操作タイプと色の select は対象の行の値を表示し、onSetOwn にその slotIndex を渡す
+      var selectSlot: LTS.RoomSlot | null = selfSlot;
+      if (ownOptions.length > 0) {
+        ownTargetSlot = targetSlotIndex;
+        if (targetSlotIndex >= 0 && targetSlotIndex < input.slots.length) selectSlot = input.slots[targetSlotIndex];
+      }
       if (controlSelect) {
         // option は create 内で 1 回だけ構築済み（'cpu' も含む）。render では値の反映と有効/無効だけ行う。
-        if (controlSelect !== focused && selfSlot) controlSelect.value = selfSlot.control;
+        if (controlSelect !== focused && selectSlot) controlSelect.value = selectSlot.control;
         controlSelect.disabled = disabledOwn;
       }
       if (colorSelect) {
-        if (colorSelect !== focused && selfSlot) colorSelect.value = String(selfSlot.colorIdx);
+        if (colorSelect !== focused && selectSlot) colorSelect.value = String(selectSlot.colorIdx);
         colorSelect.disabled = disabledOwn;
       }
 
@@ -491,6 +592,12 @@ LTS.roomui = (function () {
       ownEl = null;
       controlSelect = null;
       colorSelect = null;
+      // 段階7-B8b: 対象プレイヤー関連も作り直しのため初期化する
+      targetSelect = null;
+      targetSlotIndex = 0;
+      targetOptionsKey = '';
+      lastSlots = [];
+      ownTargetSlot = undefined;
       btnConfirm = null;
       btnUnconfirm = null;
       btnStart = null;

@@ -1426,6 +1426,186 @@ countGroup('statsNames / statsText', function () {
   check(JSON.stringify(stIn2) === stIn2Copy, 'statsText は入力の stats を書き換えない');
 });
 
+// ---------------- hostSlots / hostDisplay（段階7-B8b） ----------------
+countGroup('hostSlots / hostDisplay', function () {
+  check(typeof users.hostSlots === 'function', 'hostSlots は関数');
+  check(typeof users.hostDisplay === 'function', 'hostDisplay は関数');
+
+  var ids = [];
+  var ci = 0;
+  while (ci < C.CONTROLS.length) { ids.push(C.CONTROLS[ci].id); ci = ci + 1; }
+  function allIds(arr) {
+    var k = 0;
+    while (k < arr.length) {
+      check(arr[k] === 'cpu' || ids.indexOf(arr[k]) >= 0, 'hostSlots の control は CONTROLS の id または cpu (' + arr[k] + ')');
+      k = k + 1;
+    }
+  }
+  function colorOk(arr) {
+    var k = 0;
+    while (k < arr.length) {
+      check(typeof arr[k].colorIdx === 'number' && Number.isInteger(arr[k].colorIdx) &&
+        arr[k].colorIdx >= 0 && arr[k].colorIdx < C.ROOM_COLOR_COUNT,
+        'hostSlots colorIdx が 0〜' + (C.ROOM_COLOR_COUNT - 1) + ' の整数 (' + arr[k].colorIdx + ')');
+      k = k + 1;
+    }
+  }
+  function colorUniq(arr) {
+    var u = {};
+    var k = 0;
+    while (k < arr.length) { u[arr[k].colorIdx] = true; k = k + 1; }
+    return Object.keys(u).length;
+  }
+
+  var p6 = [
+    { name: 'A', control: 'arrows', colorIdx: 0 },
+    { name: 'B', control: 'wasd', colorIdx: 1 },
+    { name: 'C', control: 'numpad', colorIdx: 2 },
+    { name: 'D', control: 'ijkl', colorIdx: 3 },
+    { name: 'E', control: 'gamepad', colorIdx: 4 },
+    { name: 'F', control: 'mouse', colorIdx: 5 }
+  ];
+  var p6Copy = JSON.stringify(p6);
+
+  // L=1: 先頭1件のみ。control は記憶のまま、colorIdx はそのまま。
+  var s1 = users.hostSlots(p6, 1, false);
+  check(s1.length === 1, 'L=1 長さ=1（実際=' + s1.length + '）');
+  check(s1[0].name === 'A', 'L=1 name=A（実際=' + s1[0].name + '）');
+  check(s1[0].control === 'arrows', 'L=1 control=arrows（実際=' + s1[0].control + '）');
+  check(s1[0].colorIdx === 0, 'L=1 colorIdx=0（実際=' + s1[0].colorIdx + '）');
+
+  // L=2: 先頭2件。それぞれの記憶を保持。
+  var s2 = users.hostSlots(p6, 2, false);
+  check(s2.length === 2, 'L=2 長さ=2（実際=' + s2.length + '）');
+  check(s2[0].name === 'A' && s2[1].name === 'B', 'L=2 name は先頭2件（実際=' + s2[0].name + ',' + s2[1].name + '）');
+  check(s2[0].control === 'arrows' && s2[1].control === 'wasd', 'L=2 control は記憶のまま（実際=' + s2[0].control + ',' + s2[1].control + '）');
+  check(s2[0].colorIdx === 0 && s2[1].colorIdx === 1, 'L=2 colorIdx は 0,1（実際=' + s2[0].colorIdx + ',' + s2[1].colorIdx + '）');
+  colorOk(s2);
+  check(colorUniq(s2) === 2, 'L=2 色が重複しない（実際=' + colorUniq(s2) + '）');
+
+  // L=5: 先頭5件。
+  var s5 = users.hostSlots(p6, 5, false);
+  check(s5.length === 5, 'L=5 長さ=5（実際=' + s5.length + '）');
+  check(s5[0].name === 'A' && s5[4].name === 'E', 'L=5 name は先頭5件（実際=' + s5[0].name + '〜' + s5[4].name + '）');
+  check(s5[4].control === 'gamepad', 'L=5 5行目 control=gamepad（実際=' + s5[4].control + '）');
+  colorOk(s5);
+  check(colorUniq(s5) === 5, 'L=5 色が重複しない（実際=' + colorUniq(s5) + '）');
+  check(JSON.stringify([s5[0].colorIdx, s5[1].colorIdx, s5[2].colorIdx, s5[3].colorIdx, s5[4].colorIdx]) === JSON.stringify([0, 1, 2, 3, 4]),
+    'L=5 colorIdx は記憶どおり 0〜4（実際=' + JSON.stringify([s5[0].colorIdx, s5[1].colorIdx, s5[2].colorIdx, s5[3].colorIdx, s5[4].colorIdx]) + '）');
+
+  // joinedCount が 0 → L=1、6 → L=5（ROOM_MAX_PLAYERS - 1 で止まる）
+  var s0 = users.hostSlots(p6, 0, false);
+  check(s0.length === 1, 'joinedCount=0 → 長さ=1（実際=' + s0.length + '）');
+  check(s0[0].name === 'A', 'joinedCount=0 → 先頭行は A（実際=' + s0[0].name + '）');
+  var s6 = users.hostSlots(p6, 6, false);
+  check(JSON.stringify(s6) === JSON.stringify(s5), 'joinedCount=6 → L=ROOM_MAX_PLAYERS-1=5（L=5 と同じ結果）');
+  var s99 = users.hostSlots(p6, 99, false);
+  check(s99.length === C.ROOM_MAX_PLAYERS - 1, 'joinedCount=99 → 長さ=ROOM_MAX_PLAYERS-1（実際=' + s99.length + '）');
+
+  // players が L より少ない → players.length に抑える
+  var sShort = users.hostSlots(p6.slice(0, 2), 5, false);
+  check(sShort.length === 2, 'players が2件で joinedCount=5 → 長さ=2（実際=' + sShort.length + '）');
+  check(sShort[0].name === 'A' && sShort[1].name === 'B', 'players が2件 → 先頭2件だけ');
+
+  // 操作の重複: resolveControls で解消される
+  var dupCtrl = users.hostSlots([
+    { name: 'A', control: 'arrows', colorIdx: 0 },
+    { name: 'B', control: 'arrows', colorIdx: 1 }
+  ], 2, false);
+  check(dupCtrl[0].control === 'arrows', '操作の重複 1行目は arrows のまま（実際=' + dupCtrl[0].control + '）');
+  check(dupCtrl[1].control !== 'arrows', '操作の重複 2行目は arrows 以外（実際=' + dupCtrl[1].control + '）');
+  allIds([dupCtrl[0].control, dupCtrl[1].control]);
+
+  // control が null: resolveControls で割り当てられる
+  var nullCtrl = users.hostSlots([
+    { name: 'A', control: null, colorIdx: 0 },
+    { name: 'B', control: null, colorIdx: 1 }
+  ], 2, false);
+  check(nullCtrl[0].control === 'arrows', 'control=null 1行目は arrows（実際=' + nullCtrl[0].control + '）');
+  check(nullCtrl[1].control === 'wasd', 'control=null 2行目は wasd（実際=' + nullCtrl[1].control + '）');
+  var nullTouch = users.hostSlots([{ name: 'A', control: null, colorIdx: 0 }], 1, true);
+  check(nullTouch[0].control === 'touch', 'control=null かつ isTouch → touch（実際=' + nullTouch[0].control + '）');
+
+  // control が cpu: 何人でもそのまま
+  var cpuCtrl = users.hostSlots([
+    { name: 'A', control: 'cpu', colorIdx: 0 },
+    { name: 'B', control: 'cpu', colorIdx: 1 }
+  ], 2, false);
+  check(cpuCtrl[0].control === 'cpu' && cpuCtrl[1].control === 'cpu', 'control=cpu は複数行でも cpu のまま');
+
+  // 色の重複: 後ろの行が未使用の最小の色になる
+  var dupColor = users.hostSlots([
+    { name: 'A', control: 'arrows', colorIdx: 1 },
+    { name: 'B', control: 'wasd', colorIdx: 1 }
+  ], 2, false);
+  check(dupColor[0].colorIdx === 1, '色の重複 1行目は 1 のまま（実際=' + dupColor[0].colorIdx + '）');
+  check(dupColor[1].colorIdx === 0, '色の重複 2行目は未使用の最小 0（実際=' + dupColor[1].colorIdx + '）');
+  colorOk(dupColor);
+  check(colorUniq(dupColor) === 2, '色の重複 → 2行の色が異なる');
+
+  // 色の重複で後ろの行が指定している色を奪わない: [1, 1, 0] → [1, 2, 0]
+  var keepColor = users.hostSlots([
+    { name: 'A', control: 'arrows', colorIdx: 1 },
+    { name: 'B', control: 'wasd', colorIdx: 1 },
+    { name: 'C', control: 'numpad', colorIdx: 0 }
+  ], 3, false);
+  check(JSON.stringify([keepColor[0].colorIdx, keepColor[1].colorIdx, keepColor[2].colorIdx]) === JSON.stringify([1, 2, 0]),
+    '色の重複 [1,1,0] → [1,2,0]（後ろの行の色を奪わない、実際=' + JSON.stringify([keepColor[0].colorIdx, keepColor[1].colorIdx, keepColor[2].colorIdx]) + '）');
+  colorOk(keepColor);
+  check(colorUniq(keepColor) === 3, '色の重複 [1,1,0] → 3行の色が異なる');
+
+  // 色の範囲外・非整数・文字列: 未使用の最小の色に置き換わる
+  var badColor = users.hostSlots([
+    { name: 'A', control: 'arrows', colorIdx: -1 },
+    { name: 'B', control: 'wasd', colorIdx: C.ROOM_COLOR_COUNT },
+    { name: 'C', control: 'numpad', colorIdx: 1.5 },
+    { name: 'D', control: 'ijkl', colorIdx: '1' }
+  ], 4, false);
+  check(JSON.stringify([badColor[0].colorIdx, badColor[1].colorIdx, badColor[2].colorIdx, badColor[3].colorIdx]) === JSON.stringify([0, 1, 2, 3]),
+    '色の範囲外・非整数・文字列 → 0,1,2,3（実際=' + JSON.stringify([badColor[0].colorIdx, badColor[1].colorIdx, badColor[2].colorIdx, badColor[3].colorIdx]) + '）');
+  colorOk(badColor);
+  check(colorUniq(badColor) === 4, '色の範囲外 → 4行の色が異なる');
+
+  // 入力を書き換えない
+  users.hostSlots(p6, 5, false);
+  users.hostSlots(p6, 2, true);
+  users.hostSlots(p6, 0, false);
+  check(JSON.stringify(p6) === p6Copy, 'hostSlots は入力の players を書き換えない');
+
+  // hostDisplay: 全員人間
+  var d1 = users.hostDisplay(['arrows', 'wasd']);
+  check(JSON.stringify(d1.playerIds) === JSON.stringify([0, 1]), 'hostDisplay 全員人間 playerIds=[0,1]（実際=' + JSON.stringify(d1.playerIds) + '）');
+  check(JSON.stringify(d1.humanControls) === JSON.stringify({ 0: 'arrows', 1: 'wasd' }),
+    'hostDisplay 全員人間 humanControls（実際=' + JSON.stringify(d1.humanControls) + '）');
+
+  // hostDisplay: 一部 cpu
+  var d2 = users.hostDisplay(['arrows', 'cpu', 'numpad']);
+  check(JSON.stringify(d2.playerIds) === JSON.stringify([0, 2]), 'hostDisplay 一部 cpu playerIds=[0,2]（実際=' + JSON.stringify(d2.playerIds) + '）');
+  check(JSON.stringify(d2.humanControls) === JSON.stringify({ 0: 'arrows', 2: 'numpad' }),
+    'hostDisplay 一部 cpu humanControls（実際=' + JSON.stringify(d2.humanControls) + '）');
+
+  // hostDisplay: 先頭が cpu
+  var d3 = users.hostDisplay(['cpu', 'wasd']);
+  check(JSON.stringify(d3.playerIds) === JSON.stringify([1]), 'hostDisplay 先頭が cpu playerIds=[1]（実際=' + JSON.stringify(d3.playerIds) + '）');
+  check(JSON.stringify(d3.humanControls) === JSON.stringify({ 1: 'wasd' }),
+    'hostDisplay 先頭が cpu humanControls（実際=' + JSON.stringify(d3.humanControls) + '）');
+  check(d3.humanControls[0] === undefined, 'hostDisplay 先頭が cpu は humanControls に 0 が無い');
+
+  // hostDisplay: 全員 cpu（観戦表示）
+  var d4 = users.hostDisplay(['cpu', 'cpu']);
+  check(JSON.stringify(d4.playerIds) === JSON.stringify([0]), 'hostDisplay 全員 cpu playerIds=[0]（実際=' + JSON.stringify(d4.playerIds) + '）');
+  check(JSON.stringify(d4.humanControls) === JSON.stringify({}), 'hostDisplay 全員 cpu humanControls={}（実際=' + JSON.stringify(d4.humanControls) + '）');
+  var dEmpty = users.hostDisplay([]);
+  check(JSON.stringify(dEmpty.playerIds) === JSON.stringify([0]) && JSON.stringify(dEmpty.humanControls) === JSON.stringify({}),
+    'hostDisplay 空配列は観戦表示（実際=' + JSON.stringify(dEmpty.playerIds) + ' ' + JSON.stringify(dEmpty.humanControls) + '）');
+
+  // hostDisplay は入力を書き換えない
+  var hcIn = ['arrows', 'cpu'];
+  var hcInCopy = JSON.stringify(hcIn);
+  users.hostDisplay(hcIn);
+  check(JSON.stringify(hcIn) === hcInCopy, 'hostDisplay は入力の controls を書き換えない');
+});
+
 // ---------------- まとめ ----------------
 console.log('検証項目数=' + checked + ' 違反=' + violations);
 if (violations > 0) {

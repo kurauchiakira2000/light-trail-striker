@@ -52,6 +52,7 @@ LTS.main = (function () {
     var roomStatsHandle = null; // 実行中の部屋用 stats 呼び出し（cancel 用）
     var roomStatsTimer = null; // 取り直しのタイマー ID（1 本だけ保持する）
     var ROOM_STATS_RETRY_MAX_MS = 5000; // ゲストが試合から部屋に戻った後にもう1回取り直すまでの時間(ms)
+    var hostSlotCount = 1; // 段階7-B8b: ホストのローカルプレイヤー行数 L（部屋を開くときに1回だけ決める）
     // ゲスト結果画面の自動閉じタイマーを解除する。冪等（複数回呼んでも安全）。
     // カウントダウン表示を出していたとき(guestAutoCloseShown !== null)だけ ui.hideMessage() を呼ぶ。
     function clearGuestAutoClose() {
@@ -570,6 +571,20 @@ LTS.main = (function () {
             return; // 試合中は開設しない
         if (iceLoading)
             return; // ICE 取得中は二重押しを無視
+        // 段階7-B8b: ホストのローカルプレイヤー数 L を、部屋を開くときに usersStore の参加人数から1回だけ決める。
+        // usersStore がない、または 0 人の場合は 1。
+        var joinCount = 1;
+        if (usersStore !== null) {
+            var joinedLen = usersStore.state().joined.length;
+            if (joinedLen > 0)
+                joinCount = joinedLen;
+        }
+        if (joinCount >= C.ROOM_MAX_PLAYERS) {
+            // 6人(ROOM_MAX_PLAYERS)以上はホストになれない。ICE の取得も部屋の開設もしない。
+            LTS.ui.showMessage('ネット対戦のホストは5人までです。ユーザー管理で参加を5人以下にしてください');
+            return;
+        }
+        hostSlotCount = joinCount;
         if (!LTS.ice) {
             // LTS.ice が無い環境では ICE 取得をスキップして従来どおり開設する
             openHostAfterIce();
@@ -595,11 +610,24 @@ LTS.main = (function () {
     }
     // ICE 取得後（または LTS.ice 未定義時）にホストロビーを開設する。openHost のガード済み前提。
     function openHostAfterIce() {
+        // 段階7-B8b: ホストの行数 L に応じてゲストの上限を ROOM_MAX_PLAYERS - L にする。
         var lobby = LTS.netlobby.createHostLobby({
-            maxGuests: 5,
-            // ホスト1人分のスロット（name / control / colorIdx）。getSettings().players[0] は PlayerRowData で
-            // name: string / control: string / colorIdx: number なので、型変換は不要。
+            maxGuests: C.ROOM_MAX_PLAYERS - hostSlotCount,
+            // ホストのローカルプレイヤー行（name / control / colorIdx）。LTS.users がある場合は hostSlots の結果を使う。
+            // LTS.users がない場合は従来どおり getSettings().players[0] の1行を返す。
             getHostSlots: function () {
+                var usersMod = null;
+                if (typeof LTS.users === 'object' && LTS.users !== null && typeof LTS.users.hostSlots === 'function') {
+                    usersMod = LTS.users;
+                }
+                if (usersMod !== null) {
+                    // タッチ端末判定は LTS.input.isTouch（無い場合は false）
+                    var isTouch = false;
+                    if (typeof LTS.input !== 'undefined' && LTS.input !== null && typeof LTS.input.isTouch === 'boolean') {
+                        isTouch = LTS.input.isTouch;
+                    }
+                    return usersMod.hostSlots(LTS.ui.getSettings().players, hostSlotCount, isTouch);
+                }
                 var p = LTS.ui.getSettings().players[0];
                 return [{ name: p.name, control: p.control, colorIdx: p.colorIdx }];
             },
@@ -666,23 +694,52 @@ LTS.main = (function () {
                 // requestReadyStart で準備確認つき開始を予約する（5-11d-3 の流れ）。
                 var settings = LTS.ui.getSettings();
                 var settingsCopy = JSON.parse(JSON.stringify(settings));
-                var control = hostLobby.roomState().slots[0].control;
-                settingsCopy.players[0].control = control;
-                settingsCopy.players[0].isHuman = control !== 'cpu';
-                // players[1] 以降は CPU 行（ネット対戦のゲスト枠は netlobby.launch で上書きする）
-                for (var k = 1; k < settingsCopy.players.length; k++) {
+                // 段階7-B8b: ホストの行数 L と各行の control は、部屋の kind==='host' の行から取る。
+                var roomSlots = hostLobby.roomState().slots;
+                var hostLen = 0;
+                while (hostLen < roomSlots.length && roomSlots[hostLen].kind === 'host') {
+                    hostLen = hostLen + 1;
+                }
+                var hostControls = [];
+                var h = 0;
+                while (h < hostLen) {
+                    var rowControl = roomSlots[h].control;
+                    hostControls.push(rowControl);
+                    if (settingsCopy.players[h]) {
+                        // 添字 0〜L-1 は部屋の control を反映し、isHuman は control が 'cpu' 以外。name は変えない。
+                        settingsCopy.players[h].control = rowControl;
+                        settingsCopy.players[h].isHuman = rowControl !== 'cpu';
+                    }
+                    h = h + 1;
+                }
+                // 添字 L 以降は CPU 行（ネット対戦のゲスト枠は netlobby.launch で上書きする）
+                for (var k = hostLen; k < settingsCopy.players.length; k++) {
                     if (settingsCopy.players[k]) {
-                        settingsCopy.players[k].name = 'CPU-' + k;
+                        settingsCopy.players[k].name = 'CPU-' + (k - hostLen + 1);
                         settingsCopy.players[k].isHuman = false;
                         settingsCopy.players[k].control = 'cpu';
                     }
                 }
-                // ホストを CPU にしているときは player 0 に入力を貼らず観戦表示にする（playerIds:[0] は残す。
-                // launch 側で players[0].isHuman=false に上書きされ、host の AI が操作する）。
-                var humanControls = settingsCopy.players[0].isHuman ? { 0: settingsCopy.players[0].control } : {};
+                // ホストの行が全部 CPU のときは入力を貼らず観戦表示にする（playerIds:[0] は残す。
+                // launch 側で players[..].isHuman=false に上書きされ、host の AI が操作する）。
+                // playerIds / humanControls は LTS.users.hostDisplay の結果を使う（無い環境は従来どおり player 0 のみ）。
+                var hd;
+                var usersMod = null;
+                if (typeof LTS.users === 'object' && LTS.users !== null && typeof LTS.users.hostDisplay === 'function') {
+                    usersMod = LTS.users;
+                }
+                if (usersMod !== null) {
+                    hd = usersMod.hostDisplay(hostControls);
+                }
+                else {
+                    hd = { playerIds: [0], humanControls: {} };
+                    if (hostControls.length > 0 && hostControls[0] !== 'cpu') {
+                        hd.humanControls[0] = hostControls[0];
+                    }
+                }
                 var d = {
-                    playerIds: [0],
-                    humanControls: humanControls,
+                    playerIds: hd.playerIds.slice(),
+                    humanControls: hd.humanControls,
                     showPersonality: settingsCopy.showPersonality
                 };
                 if (!hostLobby.requestReadyStart(settingsCopy)) {
@@ -772,9 +829,9 @@ LTS.main = (function () {
                     }
                 });
             },
-            onSetOwn: function (msg) {
-                // 6-10d-2: ホスト自身の操作タイプ/色を変更する。ホスト名は変更不可＝ログイン名固定。
-                var ok = hostLobby !== null && hostLobby.setHostOwn(msg);
+            onSetOwn: function (msg, slotIndex) {
+                // 6-10d-2 / 段階7-B8b: ホスト自身(対象のホスト行)の操作タイプ/色を変更する。ホスト名は変更不可＝ログイン名固定。
+                var ok = hostLobby !== null && hostLobby.setHostOwn(msg, slotIndex);
                 // 結果にかかわらず部屋画面を再描画する
                 if (hostLobby !== null && roomUi !== null) {
                     roomUi.render(buildHostRoomInput(hostLobby));

@@ -197,6 +197,116 @@ function guestJoinName(joinedNames: string[]): string | null {
   return joinedNames.length === 1 ? joinedNames[0] : null;
 }
 
+  // ---------------- LTS.users.hostSlots（段階7-B8b） ----------------
+  // ホストのローカルプレイヤー行を作る純関数（入力の players は書き換えない）。
+  // 行数 L は joinedCount を 1 以上 ROOM_MAX_PLAYERS - 1 以下に丸め、players.length 以下にした値。
+  // players の先頭 L 件を使う。
+  // control は resolveControls(先頭 L 件の control, isTouch) の結果。
+  // colorIdx は 0 以上 ROOM_COLOR_COUNT 未満の整数で前の行が使っていなければそのまま。
+  // それ以外は、ほかの行が指定している色を奪わないように、未使用の最小の色にする。
+  function hostSlots(players: LTS.HostSlotInput[], joinedCount: number, isTouch: boolean): LTS.HostSlot[] {
+    var maxLen = config.ROOM_MAX_PLAYERS - 1;
+    var l = joinedCount;
+    if (typeof l !== 'number' || !isFinite(l)) l = 1;
+    l = Math.floor(l);
+    if (l < 1) l = 1;
+    if (l > maxLen) l = maxLen;
+    if (l > players.length) l = players.length;
+    // 先頭 L 件の control を resolveControls に渡す（文字列でない値は null として扱う）
+    var preferred: (string | null)[] = [];
+    var i = 0;
+    while (i < l) {
+      var p = players[i];
+      var ctrl = p ? p.control : null;
+      preferred.push(typeof ctrl === 'string' ? ctrl : null);
+      i = i + 1;
+    }
+    var controls = resolveControls(preferred, isTouch);
+    // 1巡目: 有効な色で前の行が使っていないものをそのまま採用する。
+    // あわせて「ほかの行が指定している色」を reserved に入れて、2巡目で奪わないようにする。
+    var reserved: { [colorIdx: number]: boolean } = {};
+    var colors: number[] = [];
+    i = 0;
+    while (i < l) {
+      var row = players[i];
+      var ci = row ? row.colorIdx : undefined;
+      if (typeof ci === 'number' && isFinite(ci) && Math.floor(ci) === ci && ci >= 0 && ci < config.ROOM_COLOR_COUNT) {
+        reserved[ci] = true;
+        colors.push(ci);
+      } else {
+        colors.push(-1);   // 未採用（2巡目で割り当てる）
+      }
+      i = i + 1;
+    }
+    var used: { [colorIdx: number]: boolean } = {};
+    i = 0;
+    while (i < l) {
+      var want = colors[i];
+      if (want >= 0 && !used[want]) {
+        used[want] = true;
+      } else {
+        colors[i] = -1;   // 重複は 2巡目で割り当てる
+      }
+      i = i + 1;
+    }
+    // 2巡目: 残りに reserved（ほかの行が指定している色）と used を避けた最小の色を割り当てる。
+    i = 0;
+    while (i < l) {
+      if (colors[i] < 0) {
+        var k = 0;
+        while (k < config.ROOM_COLOR_COUNT && (used[k] || reserved[k])) {
+          k = k + 1;
+        }
+        if (k >= config.ROOM_COLOR_COUNT) {
+          // 全色が埋まった場合（通常は起こらない）は未使用の最小の色、それも無ければ 0
+          k = 0;
+          while (k < config.ROOM_COLOR_COUNT && used[k]) {
+            k = k + 1;
+          }
+          if (k >= config.ROOM_COLOR_COUNT) k = 0;
+        }
+        colors[i] = k;
+        used[k] = true;
+        reserved[k] = true;
+      }
+      i = i + 1;
+    }
+    var out: LTS.HostSlot[] = [];
+    i = 0;
+    while (i < l) {
+      var pr = players[i];
+      out.push({
+        name: pr && typeof pr.name === 'string' ? pr.name : '',
+        control: controls[i],
+        colorIdx: colors[i]
+      });
+      i = i + 1;
+    }
+    return out;
+  }
+
+  // ---------------- LTS.users.hostDisplay（段階7-B8b） ----------------
+  // ホストの操作タイプ配列から試合表示用の { playerIds, humanControls } を作る純関数。
+  // 添字 i の control が 'cpu' 以外なら i を playerIds に入れ、humanControls[i] に control を入れる。
+  // 全員が 'cpu' の場合は観戦表示として playerIds=[0]、humanControls={}。入力は書き換えない。
+  function hostDisplay(controls: string[]): LTS.HostDisplay {
+    var playerIds: number[] = [];
+    var humanControls: { [id: number]: string } = {};
+    var i = 0;
+    while (i < controls.length) {
+      var c = controls[i];
+      if (typeof c === 'string' && c !== 'cpu') {
+        playerIds.push(i);
+        humanControls[i] = c;
+      }
+      i = i + 1;
+    }
+    if (playerIds.length === 0) {
+      return { playerIds: [0], humanControls: {} };
+    }
+    return { playerIds: playerIds, humanControls: humanControls };
+  }
+
   // ---------------- LTS.users.localRecordInput（段階7-B6a） ----------------
   // ローカル試合の GameState から戦績記録の入力(MatchRecordInput)を作る。
   // 各項目の作り方は netlobby.ts の buildLastMatchRecord と同じ。
@@ -708,6 +818,8 @@ function guestJoinName(joinedNames: string[]): string | null {
     assignSlots: assignSlots,
     resolveControls: resolveControls,
     guestJoinName: guestJoinName,
+    hostSlots: hostSlots,
+    hostDisplay: hostDisplay,
     localRecordInput: localRecordInput,
     resultParams: resultParams,
     statsNames: statsNames,
